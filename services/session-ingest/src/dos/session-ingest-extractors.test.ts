@@ -10,6 +10,9 @@ import {
   extractSessionPrLink,
   extractStatusOccurredAtFromItem,
   extractStatusTransitionIdFromItem,
+  PR_LINK_CHANGE_KEYS,
+  hasPrLinkChange,
+  emptyPrLinkIncoming,
 } from './session-ingest-extractors';
 
 function sessionItem(data: Record<string, unknown>): IngestBatch[number] {
@@ -401,5 +404,26 @@ describe('extractSessionPrLink', () => {
       prHeadRef: null,
       prHeadSha: null,
     });
+  });
+});
+
+describe('PR_LINK_CHANGE_KEYS', () => {
+  it('matches the extracted PR-link keys and detects each as a change', () => {
+    const extracted = extractSessionPrLink({
+      type: 'session_pr_link',
+      data: {
+        platform: 'github',
+        prUrl: 'https://github.com/acme/widgets/pull/42',
+        prNumber: 42,
+      },
+    } as IngestBatch[number]);
+
+    expect(extracted).toBeDefined();
+    expect(Object.keys(extracted!).sort()).toEqual([...PR_LINK_CHANGE_KEYS].sort());
+    expect(Object.keys(emptyPrLinkIncoming())).toEqual([...PR_LINK_CHANGE_KEYS]);
+    for (const key of PR_LINK_CHANGE_KEYS) {
+      expect(hasPrLinkChange(new Map([[key, null]]))).toBe(true);
+    }
+    expect(hasPrLinkChange(new Map([['title', 'x']]))).toBe(false);
   });
 });

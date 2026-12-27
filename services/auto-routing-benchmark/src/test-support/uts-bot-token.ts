@@ -1,6 +1,6 @@
 import {
   BENCHMARK_BOT,
-  UTS_BOT_TOKEN_MINT_SCOPE,
+  UTS_BOT_TOKEN_MINT,
   UTS_BOT_TOKEN_PATH,
   UTS_ENDPOINTS,
   type BotTokenRequest,
@@ -22,10 +22,7 @@ function requestBody(init: RequestInit | undefined): string {
 }
 
 /** The one STS request a benchmark mint makes before it calls UTS. */
-export const UTS_MINT_STS_REQUEST = {
-  audience: 'uts',
-  scope: UTS_BOT_TOKEN_MINT_SCOPE,
-} as const;
+export const UTS_MINT_STS_REQUEST = UTS_BOT_TOKEN_MINT;
 
 /** The JWT claims every benchmark bot token carries. */
 const BENCHMARK_BOT_CLAIMS = {

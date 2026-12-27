@@ -1,5 +1,8 @@
 import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
-import type { SecurityFindingNotificationKind } from '@kilocode/db/schema-types';
+import {
+  SecurityFindingNotificationStatus,
+  type SecurityFindingNotificationKind,
+} from '@kilocode/db/schema-types';
 import {
   agent_configs,
   security_findings,
@@ -70,6 +73,22 @@ const INELIGIBLE_EVALUATION_LIMIT = 5000;
 const PENDING_SELECTION_LIMIT = MAX_DISPATCH_PER_TICK * 2;
 const MAX_ATTEMPTS = 4;
 
+const ACTIVE_NOTIFICATION_STATUSES = [
+  SecurityFindingNotificationStatus.Staged,
+  SecurityFindingNotificationStatus.Pending,
+  SecurityFindingNotificationStatus.Sending,
+] as const;
+
+// Status values are closed enum members, so their SQL literal forms are derived
+// from the canonical status contract rather than repeated as raw strings.
+const ACTIVE_NOTIFICATION_STATUS_SQL = sql.raw(
+  ACTIVE_NOTIFICATION_STATUSES.map(status => `'${status}'`).join(', ')
+);
+const PENDING_NOTIFICATION_STATUS_SQL = sql.raw(`'${SecurityFindingNotificationStatus.Pending}'`);
+const CANCELLED_NOTIFICATION_STATUS_SQL = sql.raw(
+  `'${SecurityFindingNotificationStatus.Cancelled}'`
+);
+
 export type SecurityNotificationSweepEnv = SecuritySyncSecretsEnv &
   WebInternalAuthEnv &
   Partial<Pick<CloudflareEnv, 'HYPERDRIVE' | 'BACKEND_API_URL' | 'INTERNAL_API_SECRET'>>;
@@ -89,7 +108,7 @@ type NotificationFindingRow = {
   findingId: string;
   recipientUserId: string;
   kind: SecurityFindingNotificationKind;
-  status: 'staged' | 'pending' | 'sending' | 'sent' | 'failed' | 'cancelled';
+  status: SecurityFindingNotificationStatus;
   attemptCount: number;
   ownedByOrganizationId: string | null;
   ownedByUserId: string | null;
@@ -102,7 +121,7 @@ type NotificationFindingRow = {
 
 type KindCount = {
   kind: SecurityFindingNotificationKind;
-  status: 'staged' | 'pending' | 'sending' | 'sent' | 'failed' | 'cancelled';
+  status: SecurityFindingNotificationStatus;
   count: number;
 };
 
@@ -170,7 +189,7 @@ async function loadBacklogObservability(
 > {
   const result = await db.execute<{
     kind: SecurityFindingNotificationKind;
-    status: 'staged' | 'pending' | 'sending' | 'sent' | 'failed' | 'cancelled';
+    status: SecurityFindingNotificationStatus;
     count: number;
     oldestCreatedAt: string | Date | null;
   }>(sql`
@@ -180,7 +199,7 @@ async function loadBacklogObservability(
       count(*)::int AS count,
       min(created_at) AS "oldestCreatedAt"
     FROM security_finding_notifications
-    WHERE status IN ('staged', 'pending', 'sending')
+    WHERE status IN (${ACTIVE_NOTIFICATION_STATUS_SQL})
     GROUP BY kind, status
     ORDER BY kind, status
   `);
@@ -190,10 +209,10 @@ async function loadBacklogObservability(
   const countsByKindAndStatus = result.rows.map(row => {
     const count = Number(row.count);
     const ageMs = getAgeMs(now, row.oldestCreatedAt);
-    if (row.status === 'staged') {
+    if (row.status === SecurityFindingNotificationStatus.Staged) {
       recordOldestAge(oldestStagedAgeMsByKind, row.kind, ageMs);
     }
-    if (row.status === 'pending') {
+    if (row.status === SecurityFindingNotificationStatus.Pending) {
       recordOldestAge(oldestPendingAgeMsByKind, row.kind, ageMs);
     }
     return { kind: row.kind, status: row.status, count };
@@ -232,7 +251,7 @@ async function countPendingNotifications(
     FROM security_finding_notifications
     INNER JOIN security_findings
       ON security_findings.id = security_finding_notifications.finding_id
-    WHERE security_finding_notifications.status = 'pending'
+    WHERE security_finding_notifications.status = ${PENDING_NOTIFICATION_STATUS_SQL}
       AND security_finding_notifications.next_attempt_at <= now()
       AND ${ownerCondition}
   `);
@@ -357,10 +376,14 @@ function classifyNotificationEligibility(
 async function recoverStuckClaims(db: WorkerDb): Promise<number> {
   const rows = await db
     .update(security_finding_notifications)
-    .set({ status: 'pending', claimed_at: null, updated_at: sql`now()` })
+    .set({
+      status: SecurityFindingNotificationStatus.Pending,
+      claimed_at: null,
+      updated_at: sql`now()`,
+    })
     .where(
       and(
-        eq(security_finding_notifications.status, 'sending'),
+        eq(security_finding_notifications.status, SecurityFindingNotificationStatus.Sending),
         sql`${security_finding_notifications.claimed_at} < now() - (${STUCK_CLAIM_RECOVERY_MINUTES} * interval '1 minute')`
       )
     )
@@ -375,7 +398,11 @@ async function recoverStagedRows(
   now: Date,
   maxPublish: number
 ): Promise<{ stagedRecovered: number; cancelled: number }> {
-  const rows = await selectNotificationRows(db, ['staged'], STAGED_RECOVERY_LIMIT);
+  const rows = await selectNotificationRows(
+    db,
+    [SecurityFindingNotificationStatus.Staged],
+    STAGED_RECOVERY_LIMIT
+  );
   let stagedRecovered = 0;
   const cancellations = new Map<NotificationCancellationReason, string[]>();
 
@@ -396,11 +423,11 @@ async function recoverStagedRows(
     if (stagedRecovered >= maxPublish) continue;
     const updated = await db
       .update(security_finding_notifications)
-      .set({ status: 'pending', updated_at: sql`now()` })
+      .set({ status: SecurityFindingNotificationStatus.Pending, updated_at: sql`now()` })
       .where(
         and(
           eq(security_finding_notifications.id, row.notificationId),
-          eq(security_finding_notifications.status, 'staged')
+          eq(security_finding_notifications.status, SecurityFindingNotificationStatus.Staged)
         )
       )
       .returning({ id: security_finding_notifications.id });
@@ -478,7 +505,7 @@ function selectNotificationFindings(db: WorkerDb) {
 
 async function selectNotificationRows(
   db: WorkerDb,
-  statuses: Array<'staged' | 'pending' | 'sending'>,
+  statuses: SecurityFindingNotificationStatus[],
   limit: number
 ): Promise<NotificationFindingRow[]> {
   return selectNotificationFindings(db)
@@ -493,7 +520,11 @@ async function cancelIneligibleRows(
   recipients: Map<OwnerKey, Set<string>>,
   now: Date
 ): Promise<number> {
-  const rows = await selectNotificationRows(db, ['pending'], INELIGIBLE_EVALUATION_LIMIT);
+  const rows = await selectNotificationRows(
+    db,
+    [SecurityFindingNotificationStatus.Pending],
+    INELIGIBLE_EVALUATION_LIMIT
+  );
   const cancellations = new Map<NotificationCancellationReason, string[]>();
   for (const row of rows) {
     const decision = classifyNotificationEligibility(row, states, recipients, now);
@@ -518,7 +549,7 @@ async function cancelNotificationsByReason(
     const rows = await db
       .update(security_finding_notifications)
       .set({
-        status: 'cancelled',
+        status: SecurityFindingNotificationStatus.Cancelled,
         claimed_at: null,
         error_message: reason,
         updated_at: sql`now()`,
@@ -526,7 +557,7 @@ async function cancelNotificationsByReason(
       .where(
         and(
           inArray(security_finding_notifications.id, notificationIds),
-          inArray(security_finding_notifications.status, ['staged', 'pending', 'sending'])
+          inArray(security_finding_notifications.status, [...ACTIVE_NOTIFICATION_STATUSES])
         )
       )
       .returning({ id: security_finding_notifications.id });
@@ -542,11 +573,16 @@ async function cancelNotification(
 ): Promise<number> {
   const rows = await db
     .update(security_finding_notifications)
-    .set({ status: 'cancelled', claimed_at: null, error_message: reason, updated_at: sql`now()` })
+    .set({
+      status: SecurityFindingNotificationStatus.Cancelled,
+      claimed_at: null,
+      error_message: reason,
+      updated_at: sql`now()`,
+    })
     .where(
       and(
         eq(security_finding_notifications.id, notificationId),
-        inArray(security_finding_notifications.status, ['staged', 'pending', 'sending'])
+        inArray(security_finding_notifications.status, [...ACTIVE_NOTIFICATION_STATUSES])
       )
     )
     .returning({ id: security_finding_notifications.id });
@@ -759,7 +795,7 @@ async function materializeSlaNotifications(
             AND COALESCE(${security_findings.ignored_reason}, '') NOT LIKE ${SECURITY_FINDING_SUPERSEDED_REASON_LIKE_PATTERN}
             AND ${severityRankSql} <= org_owner.min_severity_rank
             AND (${orgKindSql}) IS NOT NULL
-            AND (n.id IS NULL OR n.status = 'cancelled')
+            AND (n.id IS NULL OR n.status = ${CANCELLED_NOTIFICATION_STATUS_SQL})
           ORDER BY
             ${security_findings.sla_due_at},
             ${security_findings.id},
@@ -795,7 +831,7 @@ async function materializeSlaNotifications(
             AND COALESCE(${security_findings.ignored_reason}, '') NOT LIKE ${SECURITY_FINDING_SUPERSEDED_REASON_LIKE_PATTERN}
             AND ${severityRankSql} <= user_owner.min_severity_rank
             AND (${userKindSql}) IS NOT NULL
-            AND (n.id IS NULL OR n.status = 'cancelled')
+            AND (n.id IS NULL OR n.status = ${CANCELLED_NOTIFICATION_STATUS_SQL})
           ORDER BY
             ${security_findings.sla_due_at},
             ${security_findings.id},
@@ -894,7 +930,7 @@ async function materializeSlaNotifications(
     const reactivatedRows = await db
       .update(security_finding_notifications)
       .set({
-        status: 'pending',
+        status: SecurityFindingNotificationStatus.Pending,
         attempt_count: 0,
         next_attempt_at: nowIso,
         claimed_at: null,
@@ -905,7 +941,7 @@ async function materializeSlaNotifications(
       .where(
         and(
           inArray(security_finding_notifications.id, cancelledIds),
-          eq(security_finding_notifications.status, 'cancelled')
+          eq(security_finding_notifications.status, SecurityFindingNotificationStatus.Cancelled)
         )
       )
       .returning({ id: security_finding_notifications.id });
@@ -920,7 +956,7 @@ async function materializeSlaNotifications(
           finding_id: candidate.findingId,
           recipient_user_id: candidate.recipientUserId,
           kind: candidate.kind,
-          status: 'pending' as const,
+          status: SecurityFindingNotificationStatus.Pending,
           next_attempt_at: nowIso,
         }))
       )
@@ -949,7 +985,7 @@ async function selectPendingDue(db: WorkerDb): Promise<NotificationFindingRow[]>
   return selectNotificationFindings(db)
     .where(
       and(
-        eq(security_finding_notifications.status, 'pending'),
+        eq(security_finding_notifications.status, SecurityFindingNotificationStatus.Pending),
         lte(security_finding_notifications.next_attempt_at, sql`now()`)
       )
     )
@@ -966,11 +1002,16 @@ async function selectPendingDue(db: WorkerDb): Promise<NotificationFindingRow[]>
 async function claimNotification(db: WorkerDb, notificationId: string): Promise<boolean> {
   const rows = await db
     .update(security_finding_notifications)
-    .set({ status: 'sending', claimed_at: sql`now()`, error_message: null, updated_at: sql`now()` })
+    .set({
+      status: SecurityFindingNotificationStatus.Sending,
+      claimed_at: sql`now()`,
+      error_message: null,
+      updated_at: sql`now()`,
+    })
     .where(
       and(
         eq(security_finding_notifications.id, notificationId),
-        eq(security_finding_notifications.status, 'pending'),
+        eq(security_finding_notifications.status, SecurityFindingNotificationStatus.Pending),
         lte(security_finding_notifications.next_attempt_at, sql`now()`)
       )
     )
@@ -1024,7 +1065,7 @@ async function markSent(db: WorkerDb, notificationId: string): Promise<void> {
   await db
     .update(security_finding_notifications)
     .set({
-      status: 'sent',
+      status: SecurityFindingNotificationStatus.Sent,
       sent_at: sql`now()`,
       claimed_at: null,
       error_message: null,
@@ -1033,7 +1074,7 @@ async function markSent(db: WorkerDb, notificationId: string): Promise<void> {
     .where(
       and(
         eq(security_finding_notifications.id, notificationId),
-        eq(security_finding_notifications.status, 'sending')
+        eq(security_finding_notifications.status, SecurityFindingNotificationStatus.Sending)
       )
     );
 }
@@ -1042,7 +1083,7 @@ async function markDeferredInvalidPolicy(db: WorkerDb, notificationId: string): 
   await db
     .update(security_finding_notifications)
     .set({
-      status: 'pending',
+      status: SecurityFindingNotificationStatus.Pending,
       claimed_at: null,
       error_message: 'invalid_notification_config',
       next_attempt_at: sql`now() + (${INVALID_POLICY_RETRY_DELAY_MINUTES} * interval '1 minute')`,
@@ -1051,7 +1092,7 @@ async function markDeferredInvalidPolicy(db: WorkerDb, notificationId: string): 
     .where(
       and(
         eq(security_finding_notifications.id, notificationId),
-        eq(security_finding_notifications.status, 'sending')
+        eq(security_finding_notifications.status, SecurityFindingNotificationStatus.Sending)
       )
     );
 }
@@ -1068,7 +1109,7 @@ async function markFailure(
     await db
       .update(security_finding_notifications)
       .set({
-        status: 'failed',
+        status: SecurityFindingNotificationStatus.Failed,
         attempt_count: attemptCount,
         claimed_at: null,
         error_message: reason,
@@ -1077,7 +1118,7 @@ async function markFailure(
       .where(
         and(
           eq(security_finding_notifications.id, row.notificationId),
-          eq(security_finding_notifications.status, 'sending')
+          eq(security_finding_notifications.status, SecurityFindingNotificationStatus.Sending)
         )
       );
     return 'failed';
@@ -1086,7 +1127,7 @@ async function markFailure(
   await db
     .update(security_finding_notifications)
     .set({
-      status: 'pending',
+      status: SecurityFindingNotificationStatus.Pending,
       attempt_count: attemptCount,
       claimed_at: null,
       error_message: reason,
@@ -1098,7 +1139,7 @@ async function markFailure(
     .where(
       and(
         eq(security_finding_notifications.id, row.notificationId),
-        eq(security_finding_notifications.status, 'sending')
+        eq(security_finding_notifications.status, SecurityFindingNotificationStatus.Sending)
       )
     );
   return 'retried';

@@ -112,9 +112,17 @@ export const RUNTIME_PROXY_ORIGIN_HEADER = 'x-kilo-runtime-proxy-origin';
 
 export const SESSION_SYNC_LIVE_AUDIENCE = 'session-sync-live';
 export const SESSION_SYNC_LIVE_PURPOSE = 'stream';
-export const SESSION_SYNC_NOTIFICATION_RESOURCE = 'notifications:viewer';
 export const sessionSyncLiveRoleSchema = z.enum(['runner', 'viewer', 'controller']);
 export type SessionSyncLiveRole = z.infer<typeof sessionSyncLiveRoleSchema>;
+/** The single audience/role contract for notification tickets and sockets. */
+export const NOTIFICATION_SOCKET_CONTRACT = {
+  audience: 'session-notifications',
+  role: 'viewer',
+} as const satisfies {
+  audience: string;
+  role: SessionSyncLiveRole;
+};
+export const SESSION_SYNC_NOTIFICATION_RESOURCE = `notifications:${NOTIFICATION_SOCKET_CONTRACT.role}`;
 
 export function sessionSyncPresenceResource(role: SessionSyncLiveRole): string {
   return `presence:${role}`;

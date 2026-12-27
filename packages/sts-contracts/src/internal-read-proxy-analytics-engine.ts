@@ -11,13 +11,19 @@ export const INTERNAL_AUTH_ANALYTICS_DATASET = 'kilo_internal_auth';
 /** The auto-routing classifier metrics dataset (v2 slim-mirror schema). */
 export const AUTO_ROUTING_CLASSIFIER_METRICS_DATASET = 'auto_routing_classifier_metrics_v2';
 
+/** The API metrics dataset written by the gateway and queried by o11y alerting. */
+export const O11Y_API_METRICS_DATASET = 'o11y_api_metrics';
+
+/** The session metrics dataset written by session-ingest and queried by o11y. */
+export const O11Y_SESSION_METRICS_DATASET = 'o11y_session_metrics';
+
 export const INTERNAL_READ_PROXY_AE_ALLOWED_DATASETS = [
   AUTO_ROUTING_CLASSIFIER_METRICS_DATASET,
   'kiloclaw_events',
   'kiloclaw_controller_telemetry',
   INTERNAL_AUTH_ANALYTICS_DATASET,
-  'o11y_api_metrics',
-  'o11y_session_metrics',
+  O11Y_API_METRICS_DATASET,
+  O11Y_SESSION_METRICS_DATASET,
   'session_sync_metrics',
 ] as const;
 

@@ -10,7 +10,7 @@ import {
 import { openPaidDatabase } from '../test/paid-benchmark-d1';
 import { sqliteD1 } from '../test/sqlite-d1';
 import { exactPairKey } from './db';
-import { PARKED_REQUESTED_AT } from './db-schema';
+import { PARKED_REQUESTED_AT, type PaidCaseRunRowStatus } from './db-schema';
 import type { MeasuredCase } from './measurement-revision';
 import {
   PaidBenchmarkPlanSchema,
@@ -22,6 +22,7 @@ import {
   planSlotCount,
   planSlotIsCovered,
   planSlotIsMissing,
+  type OpenCaseRun,
   readOpenCaseRuns,
   readPlatformRequestedPairs,
   readPairsOpenCaseRuns,
@@ -2946,6 +2947,14 @@ describe('batched pair evidence slot filters', () => {
       expect(query.params.some(param => param === JSON.stringify(['case-a']))).toBe(true);
       expect(query.params.some(param => param === JSON.stringify([0]))).toBe(true);
     }
+  });
+});
+
+describe('OpenCaseRun status contract', () => {
+  it('accepts every canonical stored case-run status, including paused', () => {
+    const status: PaidCaseRunRowStatus = 'paused';
+    const openCaseRun: OpenCaseRun['status'] = status;
+    expect(openCaseRun).toBe('paused');
   });
 });
 

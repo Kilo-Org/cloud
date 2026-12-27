@@ -1,4 +1,7 @@
-import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
+import {
+  NonByteStreamChunkError,
+  readBoundedStream,
+} from '@kilocode/worker-utils/bounded-stream-reader';
 
 /**
  * Why a response body was not returned: `too_large` when the declared or observed body exceeds
@@ -28,7 +31,7 @@ export async function readBoundedResponse(
     const result = await readBoundedStream(response.body, limit);
     return result.ok ? result : { ok: false, reason: 'too_large' };
   } catch (error) {
-    if (error instanceof TypeError && error.message === 'Expected a byte stream') {
+    if (error instanceof NonByteStreamChunkError) {
       return { ok: false, reason: 'body' };
     }
     return { ok: false, reason: 'failed', error };

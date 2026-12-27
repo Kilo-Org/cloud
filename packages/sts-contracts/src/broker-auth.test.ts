@@ -1,13 +1,17 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   BROKER_CALLER_BUCKET_MS,
+  BROKER_PROOF_CONFIG_ERROR_MESSAGES,
   BrokerCallerKeySchema,
   BrokerCallerProofSchema,
+  BrokerProofConfigError,
   brokerProofFromEnv,
   matchBrokerCallerProof,
   mintBrokerCallerProof,
+  validateBrokerProofOptions,
   verifyBrokerCallerProof,
 } from './broker-auth';
+import type { BROKER_PROOF_CONFIG_ERROR_CODES } from './broker-auth';
 
 const KEY = 'broker-test-key-that-is-long-enough-0123456789';
 const PREVIOUS_KEY = 'broker-previous-key-that-is-long-enough-98765';
@@ -373,5 +377,57 @@ describe('brokerProofFromEnv', () => {
       caller: 'o11y',
       environment: 'production',
     });
+  });
+
+  it('throws structured configuration errors with exact messages and bounded codes', () => {
+    const cases: Array<{
+      code: (typeof BROKER_PROOF_CONFIG_ERROR_CODES)[number];
+      run: () => unknown;
+    }> = [
+      { code: 'BROKER_PROOF_KEY_MISSING', run: () => brokerProofFromEnv({}, 'o11y', 'production') },
+      {
+        code: 'BROKER_PROOF_KEY_MALFORMED',
+        run: () =>
+          brokerProofFromEnv({ STS_BROKER_CALLER_HMAC_KEY: 'short' }, 'o11y', 'production'),
+      },
+      {
+        code: 'BROKER_PROOF_CALLER_INVALID',
+        run: () =>
+          validateBrokerProofOptions({
+            key: KEY,
+            caller: 'invalid caller',
+            environment: 'production',
+          }),
+      },
+      {
+        code: 'BROKER_PROOF_ENVIRONMENT_INVALID',
+        run: () =>
+          validateBrokerProofOptions({
+            key: KEY,
+            caller: 'o11y',
+            environment: 'staging' as never,
+          }),
+      },
+    ];
+    for (const { code, run } of cases) {
+      let caught: unknown;
+      try {
+        run();
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toBeInstanceOf(Error);
+      expect(caught).toBeInstanceOf(BrokerProofConfigError);
+      expect((caught as BrokerProofConfigError).name).toBe('BrokerProofConfigError');
+      expect((caught as BrokerProofConfigError).code).toBe(code);
+      expect((caught as BrokerProofConfigError).message).toBe(
+        BROKER_PROOF_CONFIG_ERROR_MESSAGES[code]
+      );
+      expect(code).toMatch(/^[A-Z][A-Z0-9_]{1,31}$/);
+    }
+    const foreign = Object.assign(new Error('foreign'), {
+      [Symbol.for('kilocode.sts.BrokerProofConfigError')]: true,
+    });
+    expect(foreign).toBeInstanceOf(BrokerProofConfigError);
   });
 });

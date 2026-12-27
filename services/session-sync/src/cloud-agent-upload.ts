@@ -8,6 +8,7 @@ import {
   type CloudAgentSyncAuthorizationBinding,
   type CloudAgentRunnerAuthorization,
   type HostedProducer,
+  type SessionSyncLiveRole,
 } from '@kilocode/worker-utils/cloud-agent-session-sync';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import { clientGeoContext, networkIdentity } from '@kilocode/worker-utils/client-geo';
@@ -248,7 +249,7 @@ export async function authorizeCloudAgentPresenceRunner(
   request: Request,
   env: CloudAgentUploadEnv,
   handle: string,
-  role: 'viewer' | 'runner' | 'controller',
+  role: SessionSyncLiveRole,
   ctx?: SecretsExecutionContext
 ): Promise<
   | {

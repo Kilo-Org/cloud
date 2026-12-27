@@ -9,6 +9,7 @@ import { z } from 'zod';
 import { REFRESH_HISTORY_TTL_MS } from './session-lifetime';
 import { REFRESH_TOKEN_REUSE_DETAIL } from '../analytics';
 import type { McpAnalytics } from '../analytics';
+import type { RefreshTokenRole } from '../db/sqlite-schema';
 
 export const TOKEN_ENDPOINT_PATH = '/token';
 
@@ -16,7 +17,7 @@ export const TOKEN_ENDPOINT_PATH = '/token';
 export const TOKEN_REQUEST_MAX_BYTES = 16 * 1024;
 
 export type RefreshTokenParts = { userId: string; grantId: string };
-export type IssuedRefreshToken = RefreshTokenParts & { current: boolean; previous: boolean };
+export type IssuedRefreshToken = RefreshTokenParts & { role: RefreshTokenRole };
 
 /** Request-scoped facts the guard hands to the provider handler it forwards to. */
 export type TokenRequestContext = {
@@ -221,7 +222,7 @@ export async function detectRefreshTokenReuse(
   // A mismatch with the latest token is NOT proof of replay. Only a full hash
   // of a previously issued token authenticates the stored grant identity, and
   // the provider still accepts the one it rotated away from last.
-  if (!issued || issued.current || issued.previous) return null;
+  if (!issued || issued.role !== 'superseded') return null;
   await deps.revokeGrant(issued.grantId, issued.userId);
   // The grant is revoked now, so no hash of it can authenticate another replay:
   // forget the history rather than leaving it for the history TTL.

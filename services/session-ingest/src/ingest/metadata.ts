@@ -4,6 +4,7 @@ import { getWorkerDb } from '@kilocode/db/client';
 import { cli_sessions_v2 } from '@kilocode/db/schema';
 import {
   sessionLiveSummarySchema,
+  statusTransitionIdSchema,
   type PublishCloudAgentSessionStatusParams,
 } from '@kilocode/session-ingest-contracts';
 import {
@@ -28,6 +29,11 @@ import { isWorktreeDeleting } from '../services/worktree-deletion';
 import { sessionRetirementForCreation } from '../services/session-creation-fence';
 import { recordWorkspaceCheckout } from '../services/workspace-checkout';
 import { lockScopedUploadAccess } from './scoped-upload';
+import {
+  hasPrLinkChange,
+  PR_LINK_CHANGE_KEYS,
+  type PrLinkChangeKey,
+} from '../dos/session-ingest-extractors';
 
 /** Stored status written when a CLI disconnects while the session is waiting on input. */
 export const CLI_DISCONNECT_ATTENTION_RESET_STATUS = 'retry' as const;
@@ -80,6 +86,14 @@ type SessionMetadataUpdates = Partial<
     | 'live_summary'
   >
 >;
+
+const PR_LINK_UPDATE_COLUMNS: Record<PrLinkChangeKey, keyof SessionMetadataUpdates> = {
+  prPlatform: 'platform',
+  prUrl: 'pr_url',
+  prNumber: 'pr_number',
+  prHeadRef: 'pr_head_ref',
+  prHeadSha: 'pr_head_sha',
+};
 
 /**
  * Reduce a pull/merge request URL to its repository URL by dropping the
@@ -146,12 +160,11 @@ export function computeSessionMetadataUpdates(
     updates.status_transition_id =
       occurredAt &&
       Number.isFinite(Date.parse(occurredAt)) &&
-      transitionId &&
-      /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(transitionId)
+      statusTransitionIdSchema.safeParse(transitionId).success
         ? transitionId
         : null;
   }
-  // PR-link triple. `platform` here is the PR host (not created_on_platform); the
+  // PR-link fields. `platform` here is the PR host (not created_on_platform); the
   // change-map string for prNumber is converted back to an integer, or null on clear.
   if (mergedChanges.has('prPlatform')) updates.platform = mergedChanges.get('prPlatform') ?? null;
   if (mergedChanges.has('prUrl')) updates.pr_url = mergedChanges.get('prUrl') ?? null;
@@ -168,13 +181,7 @@ export function computeSessionMetadataUpdates(
   // Any link or head-field change invalidates a prior GitHub verification: the
   // stored evidence no longer describes what the PR was checked against, so the
   // link must be re-verified (and hidden in the meantime) before it is shown.
-  if (
-    mergedChanges.has('prPlatform') ||
-    mergedChanges.has('prUrl') ||
-    mergedChanges.has('prNumber') ||
-    mergedChanges.has('prHeadRef') ||
-    mergedChanges.has('prHeadSha')
-  ) {
+  if (hasPrLinkChange(mergedChanges)) {
     updates.pr_link_verified_at = null;
   }
 
@@ -471,13 +478,7 @@ export async function applyMetadataChanges(
     // git_url this write will store, else the stored one; the effective PR URL
     // is the one this write carries, else the stored one (so a head-only update
     // is still checked against the existing link).
-    const hasPrLinkChange =
-      mergedChanges.has('prPlatform') ||
-      mergedChanges.has('prUrl') ||
-      mergedChanges.has('prNumber') ||
-      mergedChanges.has('prHeadRef') ||
-      mergedChanges.has('prHeadSha');
-    if (hasPrLinkChange) {
+    if (hasPrLinkChange(mergedChanges)) {
       const effectiveGitUrl = updates.git_url !== undefined ? updates.git_url : currentRow.gitUrl;
       const effectivePrUrl = updates.pr_url !== undefined ? updates.pr_url : currentRow.prUrl;
       if (effectivePrUrl != null && !prUrlMatchesGitUrl(effectivePrUrl, effectiveGitUrl)) {
@@ -485,11 +486,9 @@ export async function applyMetadataChanges(
           kiloUserId,
           sessionId,
         });
-        delete updates.pr_url;
-        delete updates.pr_number;
-        delete updates.platform;
-        delete updates.pr_head_ref;
-        delete updates.pr_head_sha;
+        for (const key of PR_LINK_CHANGE_KEYS) {
+          delete updates[PR_LINK_UPDATE_COLUMNS[key]];
+        }
         delete updates.pr_link_verified_at;
       } else {
         prLinkWriteApplied = true;

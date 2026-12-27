@@ -29,6 +29,14 @@ export const workloadDefaults = Object.freeze({
 export const maxShards = 64;
 export const maxShardIndex = 63;
 export const maxShardsPerNode = 16;
+const rateLimitPolicyTable = JSON.parse(
+  readFileSync(new URL('../src/rate-limit-policies.json', import.meta.url), 'utf8')
+);
+export const rateLimitPolicies = Object.freeze(
+  rateLimitPolicyTable.policies.map(({ name, limit }) =>
+    Object.freeze({ name, limit, period: rateLimitPolicyTable.periodSeconds })
+  )
+);
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const positive = z.number().int().positive();
 const receiptSchema = z.strictObject({
@@ -435,16 +443,10 @@ export function limiterConfig(runID) {
   assert(/^[a-z0-9-]{3,32}$/.test(runID));
   // Five adjacent IDs in the positive signed-31-bit range; inventory still refuses collisions.
   const base = 1000000000 + (Number.parseInt(sha256(runID).slice(0, 8), 16) % 143435456) * 8;
-  return [
-    ['EXCHANGE_IP_LIMITER', 120],
-    ['EXCHANGE_ACCOUNT_LIMITER', 60],
-    ['USER_REQUEST_LIMITER', 1200],
-    ['USER_BLOB_LIMITER', 300],
-    ['USER_DATA_BLOCK_LIMITER', 120],
-  ].map(([name, limit], index) => ({
+  return rateLimitPolicies.map(({ name, limit, period }, index) => ({
     name,
     namespace_id: String(base + index),
-    simple: { limit, period: 60 },
+    simple: { limit, period },
   }));
 }
 

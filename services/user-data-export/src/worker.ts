@@ -27,6 +27,11 @@ import { STS_SESSION_INGEST_USER_DATA_EXPORT_READ } from '@kilocode/sts-contract
 import { readStsToken } from '@kilocode/worker-utils/sts-sender';
 import { readBoundedBody } from '@kilocode/worker-utils/bounded-stream-reader';
 import {
+  isUserDataExportSessionTranscriptNotFoundError as isNotFoundError,
+  USER_DATA_EXPORT_SESSION_TRANSCRIPT_PATH as TRANSCRIPT_PATH,
+  type UserDataExportSessionTranscriptRequest,
+} from '@kilocode/worker-utils';
+import {
   createSourceAdapters,
   findPresentWarehouseTables,
   warehouseRequirements,
@@ -228,7 +233,7 @@ const MAX_SESSION_TRANSCRIPT_BYTES = 16 * 1024 * 1024;
  */
 async function fetchSessionTranscript(
   env: SessionTranscriptExportEnv,
-  input: { sessionId: string; kiloUserId: string; organizationId?: string }
+  input: UserDataExportSessionTranscriptRequest
 ): Promise<string | null> {
   if (!env.SESSION_INGEST) throw new Error('session transcript service binding unavailable');
   const read = await readStsToken(env.STS, STS_SESSION_INGEST_USER_DATA_EXPORT_READ, undefined, {
@@ -238,7 +243,7 @@ async function fetchSessionTranscript(
 
   const signal = AbortSignal.timeout(SESSION_TRANSCRIPT_TIMEOUT_MS);
   const response = await env.SESSION_INGEST.fetch(
-    new Request('https://session-ingest/internal/user-data-export/session-transcript', {
+    new Request(`https://session-ingest${TRANSCRIPT_PATH}`, {
       method: 'POST',
       headers: {
         authorization: `Bearer ${read.token}`,
@@ -277,7 +282,7 @@ async function fetchSessionTranscript(
     if (
       typeof payload === 'object' &&
       payload !== null &&
-      (payload as { error?: unknown }).error === 'session_transcript_not_found'
+      isNotFoundError((payload as { error?: unknown }).error)
     ) {
       return null;
     }

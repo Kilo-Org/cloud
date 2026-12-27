@@ -449,18 +449,16 @@ function webJestDependencyEntries() {
   return entries;
 }
 
-test('every neutral web Jest dependency input matches the web test gate filter', () => {
+test('every web Jest dependency input matches the web test gate filter', () => {
   const filter = loadFilters().kilocode_backend;
-  const representative = entry => entry.replace(/\*\*/g, 'a').replace(/\*/g, 'a');
-  const neutralEntries = webJestDependencyEntries().filter(entry =>
-    isNeutral(representative(entry))
-  );
-  assert.ok(neutralEntries.length > 0, 'the dependency list has neutral inputs to check');
-  for (const entry of neutralEntries) {
+  const representative = entry => entry.replace(/\*\*/g, 'a/b').replace(/\*/g, 'a');
+  const entries = webJestDependencyEntries();
+  assert.ok(entries.length > 0, 'the dependency list has inputs to check');
+  for (const entry of entries) {
     const sample = representative(entry);
     assert.ok(
       filter.some(pattern => matchesFilterPattern(sample, pattern)),
-      `neutral web Jest dependency ${entry} must match kilocode_backend`
+      `web Jest dependency ${entry} must match kilocode_backend`
     );
   }
 });

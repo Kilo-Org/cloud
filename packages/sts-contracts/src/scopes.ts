@@ -188,17 +188,6 @@ export const STS_O11Y_ALERTING_READ = stsScope('o11y', 'alerting.read');
 export const STS_O11Y_ALERTING_WRITE = stsScope('o11y', 'alerting.write');
 
 /**
- * The workloads each mapped scope may be granted to: the single allowlist shared by STS policy
- * validation and the receivers that admit these tokens. A policy granting a mapped scope to any
- * other workload is refused, and a receiver checks the same list as defense in depth.
- */
-export const STS_SCOPE_WORKLOADS = {
-  [STS_O11Y_API_METRICS_WRITE.scope]: ['ai-gateway', 'web'],
-  [STS_O11Y_ALERTING_READ.scope]: ['web'],
-  [STS_O11Y_ALERTING_WRITE.scope]: ['web'],
-} as const satisfies Readonly<Record<string, readonly string[]>>;
-
-/**
  * The web app's AI attribution debug page reads one file's attribution events and debug data
  * (`GET /admin/attribution-events`, `GET /admin/debug-data`) from the AI Attribution Worker
  * (`apps/web/src/lib/ai-attribution-service.ts`). The Worker's `GET /admin/health` and
@@ -211,6 +200,19 @@ export const STS_AI_ATTRIBUTION_ADMIN_READ = stsScope(AI_ATTRIBUTION_AUDIENCE, '
  * (`DELETE /admin/attribution/{id}`). Only the `web` workload may send it.
  */
 export const STS_AI_ATTRIBUTION_ADMIN_WRITE = stsScope(AI_ATTRIBUTION_AUDIENCE, 'admin.write');
+
+/**
+ * The workloads each mapped scope may be granted to: the single allowlist shared by STS policy
+ * validation and the receivers that admit these tokens. A policy granting a mapped scope to any
+ * other workload is refused, and a receiver checks the same list as defense in depth.
+ */
+export const STS_SCOPE_WORKLOADS = {
+  [STS_O11Y_API_METRICS_WRITE.scope]: ['ai-gateway', 'web'],
+  [STS_O11Y_ALERTING_READ.scope]: ['web'],
+  [STS_O11Y_ALERTING_WRITE.scope]: ['web'],
+  [STS_AI_ATTRIBUTION_ADMIN_READ.scope]: ['web'],
+  [STS_AI_ATTRIBUTION_ADMIN_WRITE.scope]: ['web'],
+} as const satisfies Readonly<Record<string, readonly string[]>>;
 
 /** The web app asks Security Sync to enqueue a manual sync. Only the `web` workload may send it. */
 export const STS_SECURITY_SYNC_MANUAL_SYNC = stsScope('security-sync', 'manual-sync.enqueue');

@@ -53,6 +53,22 @@ CAP = CAMPAIGN.CAP
 # Nested capped-exploration ceilings inside the cumulative new authorization.
 PILOT_CAP_USD = CAMPAIGN.PILOT_CAP_USD
 RUN_CAP_USD = CAMPAIGN.RUN_CAP_USD
+GLOBAL_RESERVATION_CAPS = frozenset({
+    "phase_money_reservation",
+    "aggregate_money_reservation",
+    "cost_forecast_reservation",
+    "pilot_cap_reservation",
+})
+GLOBAL_BUDGET_CAPS = frozenset({
+    "recorded_stop",
+    "unknown_charge_stop",
+    "dispatch_stop",
+    "never_retry",
+    "global_candidate_cap",
+    "admitted_envelope_reservation",
+    "whole_plan_financing_reservation",
+    "financed_envelope_reservation",
+}) | GLOBAL_RESERVATION_CAPS
 MODES = CAMPAIGN.MODES
 GATEWAY_MODELS = {mode: f"kilo-auto/{mode}" for mode in MODES}
 
@@ -785,15 +801,6 @@ def load_financing(out, batch, manifest):
     return financing
 
 
-def accounting_tables(db):
-    db.execute("CREATE TABLE IF NOT EXISTS router_accounting (request_id TEXT PRIMARY KEY,old_row_json TEXT NOT NULL,new_row_json TEXT NOT NULL,evidence_sha256 TEXT NOT NULL,at REAL NOT NULL)")
-    db.execute("CREATE TABLE IF NOT EXISTS router_stop_cleared (stop_reason_rowids TEXT NOT NULL,reason TEXT NOT NULL,at REAL NOT NULL)")
-    db.execute("CREATE TABLE IF NOT EXISTS router_dispatches (request_id TEXT PRIMARY KEY,run TEXT NOT NULL,request_sha256 TEXT NOT NULL,created REAL NOT NULL)")
-    for table in ("router_accounting", "router_stop_cleared", "router_dispatches"):
-        for operation in ("UPDATE", "DELETE"):
-            db.execute(f"CREATE TRIGGER IF NOT EXISTS {table}_no_{operation.lower()} BEFORE {operation} ON {table} BEGIN SELECT RAISE(ABORT,'append-only'); END")
-
-
 def active_stops(db, phase=None):
     cleared = {}
     for rowids, at in db.execute("SELECT stop_reason_rowids,at FROM router_stop_cleared"):
@@ -835,7 +842,7 @@ def account_unknown(out, request_id, evidence_path, modules):
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         with sqlite3.connect(out / "budget.sqlite", timeout=60) as db:
             db.execute("BEGIN IMMEDIATE")
-            accounting_tables(db)
+            CAMPAIGN.accounting_tables(db)
             row = next((row for row in modules["study"].request_rows(db) if row["id"] == request_id), None)
             if row is None or row["state"] != "unknown" or row["actual"] is not None:
                 raise ValueError("Accounting requires an unknown request with no known actual charge")
@@ -869,7 +876,7 @@ def clear_stop(out, reason, modules):
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         with sqlite3.connect(out / "budget.sqlite", timeout=60) as db:
             db.execute("BEGIN IMMEDIATE")
-            accounting_tables(db)
+            CAMPAIGN.accounting_tables(db)
             rows = modules["study"].request_rows(db)
             if any(row["state"] != "settled" and not accounted_row_valid(db, row) and not CAMPAIGN.historical_commitment(db, row) for row in rows):
                 raise ValueError("Stop clearing requires all charges settled or append-audited at their full unknown bounds")
@@ -907,7 +914,7 @@ class Budget:
         self._admitted_rows = {}
         with self.connect() as db:
             CAMPAIGN.metadata(db)
-            accounting_tables(db)
+            CAMPAIGN.accounting_tables(db)
             self.authorization = CAMPAIGN.effective_authorization(db)
             self.grant = CAMPAIGN.prospective_grant(db)
             if self.grant is not None and (auto_run is not None or self.pilot_cap <= 0 or self.pilot_cap > PILOT_CAP_USD):
@@ -1076,7 +1083,7 @@ class Budget:
                     caps.append("run_token_reservation")
                 if caps:
                     diagnostics = {"caps": caps, "settled_plus_held_usd": str(held), "run_settled_plus_held_usd": str(run_held), "next_money_bound_usd": str(bound), "kind": kind}
-                    if {"phase_money_reservation", "aggregate_money_reservation", "cost_forecast_reservation", "pilot_cap_reservation"} & set(caps):
+                    if GLOBAL_RESERVATION_CAPS & set(caps):
                         raise self.limited(out, run, "BudgetLimited: reservation exceeds a frozen global cap", diagnostics)
                     raise study.BudgetLimited("BudgetLimited: reservation exceeds a frozen run cap", diagnostics)
                 request_id = uuid.uuid4().hex
@@ -1556,10 +1563,10 @@ def outcome(out, row, bills, kinds, accounted_ids=(), task=None):
     result = load(result_path)
     evaluation = load(evaluation_path) if evaluation_path.is_file() else {}
     status = result.get("status")
-    global_caps = {"recorded_stop", "unknown_charge_stop", "dispatch_stop", "never_retry", "global_candidate_cap", "phase_money_reservation", "aggregate_money_reservation", "admitted_envelope_reservation", "whole_plan_financing_reservation", "financed_envelope_reservation", "cost_forecast_reservation", "pilot_cap_reservation"}
+    global_caps = GLOBAL_BUDGET_CAPS
     caps = list((result.get("resources") or {}).get("caps_fired", []))
     caps += [cap for path in (Path(out) / "resource-limits" / row["run"]).glob("*.json") for cap in load(path).get("caps", [])]
-    if status == "budget_limited" and global_caps.intersection(caps):
+    if status == "budget_limited" and global_caps & set(caps):
         return None, "global_stop_truncated"
     report = evaluation.get("result")
     case = report[1].get(row["instance_id"], {}) if isinstance(report, list) and len(report) > 1 and isinstance(report[1], dict) else {}

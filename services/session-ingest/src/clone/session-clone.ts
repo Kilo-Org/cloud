@@ -21,7 +21,7 @@ import {
   type StageCloneVerificationResult,
 } from '../dos/SessionIngestDO';
 import { chainCloneRowDigest, cloneSourceDigestLine, utf8ByteLength } from '../util/clone-window';
-import { parsePartItemIdentity } from '../util/compaction';
+import { parseMessageItemIdentity, parsePartItemIdentity } from '../util/compaction';
 import { isItemWithinMessageCut } from '../util/message-cut';
 
 const CLONE_BATCH_MAX_ROWS = 100;
@@ -126,10 +126,8 @@ function parseItemJson(value: string): unknown {
 }
 
 function parseMessageItemId(itemId: string): string | null {
-  const prefix = 'message/';
-  if (!itemId.startsWith(prefix)) return null;
-  const id = itemId.slice(prefix.length);
-  return messageIdSchema.safeParse(id).success ? id : null;
+  const id = parseMessageItemIdentity(itemId);
+  return id !== null && messageIdSchema.safeParse(id).success ? id : null;
 }
 
 function parsePartItemId(itemId: string): { messageId: string; partId: string } | null {

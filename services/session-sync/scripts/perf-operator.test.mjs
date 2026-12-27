@@ -24,6 +24,7 @@ import {
 import {
   finalizeClusterResult,
   limiterConfig,
+  rateLimitPolicies,
   sha256,
   validateAttestation,
 } from './perf-common.mjs';
@@ -900,8 +901,12 @@ test('portable reviewed generator paths and signed-31-bit unchanged limiter poli
       rows.every(row => Number(row.namespace_id) > 0 && Number(row.namespace_id) <= 2147483647)
     );
     assert.deepEqual(
+      rows.map(row => row.name),
+      rateLimitPolicies.map(row => row.name)
+    );
+    assert.deepEqual(
       rows.map(row => row.simple),
-      [120, 60, 1200, 300, 120].map(limit => ({ limit, period: 60 }))
+      rateLimitPolicies.map(({ limit, period }) => ({ limit, period }))
     );
   }
 });

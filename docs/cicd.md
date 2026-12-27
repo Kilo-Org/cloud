@@ -86,17 +86,27 @@ because a filtered fetch turns the checkout into a partial clone that the local
 `file://` clone the scanner uses cannot lazily fetch from.
 
 An entry's selection is not guaranteed to be a superset of an earlier entry's.
-Related web-test mode obeys one rule: a changed file is ignored only when it
-alone selects no web test run. A neutral file that alone matches the web-test
-gate filter keeps full mode beside a web source, neutral files outside that
-filter stay related with the file-reading guard suites in `web_test_files`, and
-graph-verified web-disjoint workspaces remain ignored because web Jest does not
-read them. Neutral files that web Jest declares as inputs are in the web-test
-gate filter, and a test keeps the two lists in step. The cloud-agent-next
-targeted mode similarly runs only the named leaf test files beside files in its
+Related web-test mode ignores a neutral file unless it matches the
+`kilocode_backend` path filter (`selectsWebTestsAlone`), which is only one of the
+three triggers of the web-test job (the path filter, `affected.packages`
+containing `web`, and `web_test_from_test_only`). A neutral file that starts web
+tests alone through the detector (for example
+`.github/actions/pnpm-store/action.yml`, `scripts/affected-workspaces.mjs`,
+`dev/discord-gateway-cron.ts`, or `scripts/spend-writer-audit.mjs`) is
+therefore still ignored beside a web source file, so a later entry can run fewer
+web shards than an earlier one; the one web Jest suite that reads one of these
+scripts (`apps/web/src/lib/spend-writer-audit.test.ts`) is in the guard list. A
+neutral file that alone matches the filter keeps full mode beside a web source,
+and neutral files outside the filter stay related with the file-reading guard
+suites in `web_test_files`. Graph-verified web-disjoint workspaces remain
+ignored, but `apps/web/src/routers/trpc-parity-manifest.test.ts` reads
+`services/*/src`; that suite is in the guard list, so every narrowed web run
+includes it. Every path that web Jest declares as an input is in the web-test
+gate filter, and a test keeps the list in step. The cloud-agent-next targeted
+mode similarly runs only the named leaf test files beside files in its
 graph-verified disjoint workspaces; any other file fails closed to the full
-mode. Narrow test modes do not combine, so a one-component web entry followed
-by a `services/cloud-agent-next` entry runs all web shards.
+mode. Narrow test modes do not combine, so a one-component web entry followed by
+a `services/cloud-agent-next` entry runs all web shards.
 
 ## Aggregators
 

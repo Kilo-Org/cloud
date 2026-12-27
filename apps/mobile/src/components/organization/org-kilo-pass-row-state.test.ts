@@ -111,6 +111,19 @@ describe('getOrgKiloPassRowState', () => {
     ).toBe('Activating');
   });
 
+  it('surfaces requires_action as needing payment attention', () => {
+    expect(
+      getOrgKiloPassRowState({
+        data: summary({ state: 'requires_action', commercialState: null }),
+        isError: false,
+      })
+    ).toMatchObject({
+      subtitle: 'Payment needs attention',
+      attention: true,
+      tone: 'warn',
+    });
+  });
+
   it('distinguishes cancel-at-period-end, with the paid-through date when present', () => {
     expect(
       getOrgKiloPassRowState({

@@ -61,8 +61,12 @@ import type { IngestBatch } from '../types/session-sync';
 import { lockScopedUploadAccess } from '../ingest/scoped-upload';
 import type { SessionDataItem } from '../types/session-sync';
 import {
+  MESSAGE_ITEM_ID_PREFIX,
+  getAgentNotificationItemIdentity,
   getItemIdentity,
+  getMessageItemIdentity,
   getPreviousPartItemIdentity,
+  parseMessageItemIdentity,
   streamMessagePartRows,
 } from '../util/compaction';
 import { isItemWithinMessageCut } from '../util/message-cut';
@@ -79,6 +83,9 @@ import {
   extractStatusFromItem,
   extractStatusOccurredAtFromItem,
   extractStatusTransitionIdFromItem,
+  assignExtractedPrLink,
+  emptyPrLinkIncoming,
+  type PrLinkChangeKey,
 } from './session-ingest-extractors';
 import {
   assistantExcerptIsComplete,
@@ -198,11 +205,7 @@ type ExtractableMetaKey =
   | 'status'
   | 'statusOccurredAt'
   | 'statusTransitionId'
-  | 'prPlatform'
-  | 'prUrl'
-  | 'prNumber'
-  | 'prHeadRef'
-  | 'prHeadSha';
+  | PrLinkChangeKey;
 
 function writeIngestMetaIfChanged(
   db: DrizzleSqliteDODatabase,
@@ -1167,11 +1170,7 @@ export class SessionIngestDO extends DurableObject<Env> {
       status: undefined,
       statusOccurredAt: undefined,
       statusTransitionId: undefined,
-      prPlatform: undefined,
-      prUrl: undefined,
-      prNumber: undefined,
-      prHeadRef: undefined,
-      prHeadSha: undefined,
+      ...emptyPrLinkIncoming(),
     };
 
     const lifecycleEvents: IngestLifecycleEvent[] = [];
@@ -1385,7 +1384,7 @@ export class SessionIngestDO extends DurableObject<Env> {
         // the caller reports a terminal local decision. The ingest response will emit the
         // signal below whenever this row's state is `pending`.
         if (item.type === 'agent_notification') {
-          const identity = `agent_notification/${item.data.id}`;
+          const identity = getAgentNotificationItemIdentity(item.data.id);
           const inserted = this.db
             .insert(agentNotificationDispatch)
             .values({ identity, state: 'pending', created_at: Date.now() })
@@ -1451,11 +1450,7 @@ export class SessionIngestDO extends DurableObject<Env> {
         // map always receives all five keys together.
         const prLink = extractSessionPrLink(item);
         if (prLink !== undefined) {
-          incomingByKey.prPlatform = prLink.prPlatform;
-          incomingByKey.prUrl = prLink.prUrl;
-          incomingByKey.prNumber = prLink.prNumber;
-          incomingByKey.prHeadRef = prLink.prHeadRef;
-          incomingByKey.prHeadSha = prLink.prHeadSha;
+          assignExtractedPrLink(incomingByKey, prLink);
         }
 
         if (ingestVersion >= 1) {
@@ -2059,7 +2054,7 @@ export class SessionIngestDO extends DurableObject<Env> {
    */
   markAgentNotificationDispatched(notificationId: string): void {
     if (!this.hasStoredSchema()) return;
-    const identity = `agent_notification/${notificationId}`;
+    const identity = getAgentNotificationItemIdentity(notificationId);
     this.db
       .update(agentNotificationDispatch)
       .set({ state: 'dispatched' })
@@ -2146,7 +2141,7 @@ export class SessionIngestDO extends DurableObject<Env> {
         .from(ingestItems)
         .where(
           and(
-            eq(ingestItems.item_id, `message/${messageId}`),
+            eq(ingestItems.item_id, getMessageItemIdentity(messageId)),
             isNull(ingestItems.item_data_r2_key),
             sql`length(${ingestItems.item_data}) <= ${BRIEFING_MAX_INLINE_BYTES}`
           )
@@ -3943,7 +3938,10 @@ export class SessionIngestDO extends DurableObject<Env> {
       .select({ id: ingestItems.id })
       .from(ingestItems)
       .where(
-        and(eq(ingestItems.item_type, 'message'), eq(ingestItems.item_id, `message/${messageId}`))
+        and(
+          eq(ingestItems.item_type, 'message'),
+          eq(ingestItems.item_id, getMessageItemIdentity(messageId))
+        )
       )
       .get();
     return row !== undefined;
@@ -4293,7 +4291,9 @@ function* iterateExportEntries(
       }
       yield { kind: 'message', row: msgRow };
 
-      const msgId = msgRow.item_id.slice('message/'.length);
+      const msgId =
+        parseMessageItemIdentity(msgRow.item_id) ??
+        msgRow.item_id.slice(MESSAGE_ITEM_ID_PREFIX.length);
       for (const partRow of streamMessagePartRows<PartExportRow>({
         messageId: msgId,
         order: 'ingest',

@@ -58,11 +58,20 @@ import {
 import { manualAssertions } from './transition-schema';
 import type { KFactoryWorkflowDefinition } from './workflows';
 
-export function kfactoryEnabled() {
+function isLocalKFactoryDevelopment() {
+  const unsetOrBlank = (value: string | undefined) => value === undefined || value === '';
+  const unsetOrDevelopment = (value: string | undefined) =>
+    unsetOrBlank(value) || value === 'development';
   return (
-    process.env.FACTORY_ENABLED === 'true' &&
-    (process.env.VERCEL !== '1' || isConfirmedVercelProduction(process.env))
+    process.env.NODE_ENV !== 'production' &&
+    unsetOrBlank(process.env.VERCEL) &&
+    unsetOrDevelopment(process.env.VERCEL_ENV) &&
+    unsetOrDevelopment(process.env.VERCEL_TARGET_ENV)
   );
+}
+
+export function kfactoryEnabled() {
+  return isConfirmedVercelProduction(process.env) || isLocalKFactoryDevelopment();
 }
 
 type KFactoryDatabasePool = ReturnType<typeof openKFactoryDatabase> & {

@@ -1655,6 +1655,20 @@ describe('classifyKiloDelegationCredential', () => {
     });
   });
 
+  it('rejects modern device-access credentials with missing pepper', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    const context = await verifyKiloTokenForPolicy(
+      await sign(deviceAccessClaims({ apiTokenPepper: undefined })),
+      SECRET,
+      API_POLICY
+    );
+    expect(classifyKiloDelegationCredential(context)).toEqual({
+      eligible: false,
+      reason: 'missing_pepper',
+    });
+  });
+
   it.each<[string, Record<string, unknown>, string]>([
     ['missing device session', { deviceSessionId: undefined }, 'missing_device_session'],
     ['empty device session', { deviceSessionId: '' }, 'missing_device_session'],

@@ -75,6 +75,9 @@ export const CLOUD_AGENT_SANDBOX_DIND_SERVICE = `${CLOUD_AGENT_SERVICE}-sandbox-
 export const CLOUD_AGENT_SANDBOX_CODE_REVIEW_SERVICE = `${CLOUD_AGENT_SERVICE}-sandbox-code-review`;
 export const CLOUD_AGENT_SANDBOX_CODE_REVIEW_CONTAINMENT_SERVICE = `${CLOUD_AGENT_SANDBOX_CODE_REVIEW_SERVICE}-containment`;
 
+export const CODE_REVIEW_ORIGIN = 'code-review';
+export const CODE_REVIEW_SANDBOX_ID_PREFIX = 'crv-';
+
 export function isCloudAgentService(service: string): boolean {
   return service === CLOUD_AGENT_SERVICE || service.startsWith(CLOUD_AGENT_SERVICE_PREFIX);
 }

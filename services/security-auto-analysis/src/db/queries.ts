@@ -7,7 +7,8 @@ import {
   kilocode_users,
   organization_memberships,
 } from '@kilocode/db/schema';
-import { and, asc, eq, inArray, isNull, not, like, or, sql } from 'drizzle-orm';
+import type { SecurityAnalysisQueueStatus } from '@kilocode/db/schema-types';
+import { and, asc, eq, inArray, isNull, not, like, or, sql, type SQL } from 'drizzle-orm';
 import { UNCONFIRMED_SESSION_REGISTRATION_MESSAGE } from '@kilocode/worker-utils/cloud-agent-next-client';
 import { SECURITY_FINDING_SUPERSEDED_REASON_LIKE_PATTERN } from '@kilocode/worker-utils/security-finding-audit';
 import {
@@ -23,6 +24,10 @@ import {
   SECURITY_ANALYSIS_OWNER_CAP,
   safeParseSecurityAgentConfig,
 } from '@kilocode/worker-utils/security-auto-analysis-policy';
+
+function queueStatusSql(status: SecurityAnalysisQueueStatus): SQL {
+  return sql.raw(`'${status}'`);
+}
 
 export type ClaimedQueueRow = {
   id: string;
@@ -108,7 +113,7 @@ export async function discoverDueOwners(db: WorkerDb, limit: number): Promise<Qu
       (
         SELECT q.owned_by_organization_id AS owner_id, 1 AS depth
         FROM security_analysis_queue AS q
-        WHERE q.queue_status = 'queued'
+        WHERE q.queue_status = ${queueStatusSql('queued')}
           AND q.owned_by_organization_id IS NOT NULL
           AND coalesce(q.next_retry_at, '-infinity'::timestamptz) <= now()
           AND NOT EXISTS (
@@ -127,7 +132,7 @@ export async function discoverDueOwners(db: WorkerDb, limit: number): Promise<Qu
       CROSS JOIN LATERAL (
         SELECT q.owned_by_organization_id AS owner_id
         FROM security_analysis_queue AS q
-        WHERE q.queue_status = 'queued'
+        WHERE q.queue_status = ${queueStatusSql('queued')}
           AND q.owned_by_organization_id > current_owner.owner_id
           AND coalesce(q.next_retry_at, '-infinity'::timestamptz) <= now()
           AND NOT EXISTS (
@@ -161,7 +166,7 @@ export async function discoverDueOwners(db: WorkerDb, limit: number): Promise<Qu
       (
         SELECT q.owned_by_user_id AS owner_id, 1 AS depth
         FROM security_analysis_queue AS q
-        WHERE q.queue_status = 'queued'
+        WHERE q.queue_status = ${queueStatusSql('queued')}
           AND q.owned_by_user_id IS NOT NULL
           AND coalesce(q.next_retry_at, '-infinity'::timestamptz) <= now()
           AND NOT EXISTS (
@@ -180,7 +185,7 @@ export async function discoverDueOwners(db: WorkerDb, limit: number): Promise<Qu
       CROSS JOIN LATERAL (
         SELECT q.owned_by_user_id AS owner_id
         FROM security_analysis_queue AS q
-        WHERE q.queue_status = 'queued'
+        WHERE q.queue_status = ${queueStatusSql('queued')}
           AND q.owned_by_user_id > current_owner.owner_id
           AND coalesce(q.next_retry_at, '-infinity'::timestamptz) <= now()
           AND NOT EXISTS (
@@ -267,7 +272,7 @@ export async function claimRowsForOwner(
             SELECT count(*)::int
             FROM security_analysis_queue
             WHERE ${ownerMatch}
-              AND queue_status IN ('pending', 'running')
+              AND queue_status IN (${queueStatusSql('pending')}, ${queueStatusSql('running')})
           )
         END AS auto_inflight
       FROM (SELECT 1) AS anchor
@@ -310,7 +315,7 @@ export async function claimRowsForOwner(
     const claimedRows = await tx.execute<ClaimedQueueRow>(sql`
       UPDATE security_analysis_queue
       SET
-        queue_status = 'pending',
+        queue_status = ${queueStatusSql('pending')},
         claimed_at = now(),
         claimed_by_job_id = ${params.jobId},
         claim_token = gen_random_uuid()::text,
@@ -318,7 +323,7 @@ export async function claimRowsForOwner(
       WHERE id IN (
         SELECT id
         FROM security_analysis_queue
-        WHERE queue_status = 'queued'
+        WHERE queue_status = ${queueStatusSql('queued')}
           AND ${ownerMatch}
           AND coalesce(next_retry_at, '-infinity'::timestamptz) <= now()
         ORDER BY severity_rank ASC, queued_at ASC, id ASC
@@ -349,7 +354,7 @@ export async function updateQueueFromPending(
   params: {
     rowId: string;
     claimToken: string;
-    status: 'queued' | 'running' | 'completed' | 'failed';
+    status: Exclude<SecurityAnalysisQueueStatus, 'pending'>;
     failureCode: string | null;
     errorMessage: string | null;
     incrementAttempt: boolean;
@@ -369,20 +374,20 @@ export async function updateQueueFromPending(
       last_error_redacted = ${params.errorMessage},
       next_retry_at = ${params.nextRetryAt},
       claimed_at = CASE
-        WHEN ${params.status} = 'queued' THEN NULL
+        WHEN ${params.status} = ${queueStatusSql('queued')} THEN NULL
         ELSE claimed_at
       END,
       claimed_by_job_id = CASE
-        WHEN ${params.status} = 'queued' THEN NULL
+        WHEN ${params.status} = ${queueStatusSql('queued')} THEN NULL
         ELSE claimed_by_job_id
       END,
       claim_token = CASE
-        WHEN ${params.status} = 'queued' THEN NULL
+        WHEN ${params.status} = ${queueStatusSql('queued')} THEN NULL
         ELSE claim_token
       END,
       updated_at = now()
     WHERE id = ${params.rowId}::uuid
-      AND queue_status = 'pending'
+      AND queue_status = ${queueStatusSql('pending')}
       AND claim_token = ${params.claimToken}
       AND (
         NOT ${params.preserveUnconfirmedRegistrationMarker ?? false}
@@ -410,7 +415,7 @@ export async function markScheduledAnalysisRegistrationUnconfirmed(
       last_error_redacted = ${UNCONFIRMED_SESSION_REGISTRATION_MESSAGE},
       updated_at = now()
     WHERE id = ${claim.queueRowId}::uuid
-      AND queue_status = 'pending'
+      AND queue_status = ${queueStatusSql('pending')}
       AND claim_token = ${claim.claimToken}
     RETURNING id
   `);
@@ -581,7 +586,7 @@ export async function transitionManualAnalysisQueueFromStart(
   params: {
     findingId: string;
     claimToken: string;
-    status: 'running' | 'completed' | 'failed';
+    status: Exclude<SecurityAnalysisQueueStatus, 'queued' | 'pending'>;
     failureCode: string | null;
     errorMessage: string | null;
   }
@@ -597,7 +602,7 @@ export async function transitionManualAnalysisQueueFromStart(
         updated_at = now()
       WHERE finding_id = ${params.findingId}::uuid
         AND claim_token = ${params.claimToken}
-        AND queue_status = 'pending'
+        AND queue_status = ${queueStatusSql('pending')}
       RETURNING finding_id
     )
     UPDATE security_findings
@@ -629,12 +634,12 @@ export async function settlePreparedActiveRestartClaim(
     WITH queue_update AS (
       UPDATE security_analysis_queue
       SET
-        queue_status = 'failed',
+        queue_status = ${queueStatusSql('failed')},
         failure_code = ${params.failureCode},
         last_error_redacted = ${params.errorMessage},
         updated_at = now()
       WHERE finding_id = ${params.findingId}::uuid
-        AND queue_status = 'pending'
+        AND queue_status = ${queueStatusSql('pending')}
         AND (claimed_by_job_id = ${jobId} OR claim_token = ${jobId})
       RETURNING finding_id
     )
@@ -974,7 +979,7 @@ export async function clearSupersededAnalysisStatus(
           FROM ${security_analysis_queue}
           WHERE ${security_analysis_queue.finding_id} = ${security_findings.id}
             AND ${security_analysis_queue.claim_token} = ${params.claimToken}
-            AND ${security_analysis_queue.queue_status} IN ('pending', 'running')
+            AND ${security_analysis_queue.queue_status} IN (${queueStatusSql('pending')}, ${queueStatusSql('running')})
         )`
       )
     );
@@ -1004,7 +1009,7 @@ export async function releaseOrphanedStartReservation(
           SELECT 1
           FROM ${security_analysis_queue}
           WHERE ${security_analysis_queue.finding_id} = ${security_findings.id}
-            AND ${security_analysis_queue.queue_status} IN ('pending', 'running')
+            AND ${security_analysis_queue.queue_status} IN (${queueStatusSql('pending')}, ${queueStatusSql('running')})
         )`
       )
     );
@@ -1023,11 +1028,11 @@ export async function reconcileStaleAnalysisQueueRows(db: WorkerDb): Promise<{
     WITH unconfirmed_rows AS (
       UPDATE security_analysis_queue
       SET
-        queue_status = 'failed',
+        queue_status = ${queueStatusSql('failed')},
         attempt_count = attempt_count + 1,
         next_retry_at = NULL,
         updated_at = now()
-      WHERE queue_status = 'pending'
+      WHERE queue_status = ${queueStatusSql('pending')}
         AND claimed_at <= now() - interval '15 minutes'
         AND failure_code = 'START_CALL_AMBIGUOUS'
         AND last_error_redacted = ${UNCONFIRMED_SESSION_REGISTRATION_MESSAGE}
@@ -1047,7 +1052,7 @@ export async function reconcileStaleAnalysisQueueRows(db: WorkerDb): Promise<{
     WITH requeued_rows AS (
       UPDATE security_analysis_queue
       SET
-        queue_status = 'queued',
+        queue_status = ${queueStatusSql('queued')},
         claim_token = NULL,
         claimed_at = NULL,
         claimed_by_job_id = NULL,
@@ -1055,7 +1060,7 @@ export async function reconcileStaleAnalysisQueueRows(db: WorkerDb): Promise<{
         last_error_redacted = NULL,
         next_retry_at = NULL,
         updated_at = now()
-      WHERE queue_status = 'pending'
+      WHERE queue_status = ${queueStatusSql('pending')}
         AND claimed_at <= now() - interval '15 minutes'
         AND (
           failure_code IS DISTINCT FROM 'START_CALL_AMBIGUOUS'
@@ -1075,11 +1080,11 @@ export async function reconcileStaleAnalysisQueueRows(db: WorkerDb): Promise<{
     WITH failed_rows AS (
       UPDATE security_analysis_queue
       SET
-        queue_status = 'failed',
+        queue_status = ${queueStatusSql('failed')},
         failure_code = 'RUN_LOST',
         last_error_redacted = 'Automated stale running reconciliation',
         updated_at = now()
-      WHERE queue_status = 'running'
+      WHERE queue_status = ${queueStatusSql('running')}
         AND updated_at <= now() - interval '2 hours'
       RETURNING finding_id
     ),

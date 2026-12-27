@@ -8,7 +8,8 @@ import {
 import { after, NextResponse, type NextRequest } from 'next/server';
 import { z } from 'zod';
 import { and, eq, inArray, isNotNull, isNull, or } from 'drizzle-orm';
-import { unblockedAccountSql } from '@kilocode/db';
+import { activeOrganizationOwnerSql, unblockedAccountSql } from '@kilocode/db';
+import { isBlockedAccount } from '@kilocode/app-shared/auth';
 import {
   agent_configs,
   kilocode_users,
@@ -120,7 +121,14 @@ async function recipientStillAuthorized(row: {
   ownedByOrganizationId: string | null;
   ownedByUserId: string | null;
 }): Promise<boolean> {
-  if (row.recipientBlockedAt !== null || row.recipientBlockedReason !== null) return false;
+  if (
+    isBlockedAccount({
+      blockedAt: row.recipientBlockedAt,
+      blockedReason: row.recipientBlockedReason,
+    })
+  ) {
+    return false;
+  }
   if (row.ownedByUserId) return row.recipientUserId === row.ownedByUserId;
   if (!row.ownedByOrganizationId) return false;
 
@@ -132,8 +140,7 @@ async function recipientStillAuthorized(row: {
       and(
         eq(organization_memberships.organization_id, row.ownedByOrganizationId),
         eq(organization_memberships.kilo_user_id, row.recipientUserId),
-        eq(organization_memberships.role, 'owner'),
-        isNull(organizations.deleted_at)
+        activeOrganizationOwnerSql()
       )
     )
     .limit(1);
@@ -174,8 +181,7 @@ async function authorizedLifecycleAudience(
       .where(
         and(
           eq(organization_memberships.organization_id, organizationId),
-          eq(organization_memberships.role, 'owner'),
-          isNull(organizations.deleted_at),
+          activeOrganizationOwnerSql(),
           requestedAndUnblocked
         )
       );

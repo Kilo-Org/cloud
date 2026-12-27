@@ -396,7 +396,6 @@ describe('KFactory local planning routes', () => {
     routes = await loadRoutes();
     const env = jest.replaceProperty(process, 'env', {
       ...process.env,
-      FACTORY_ENABLED: 'true',
       FACTORY_DATABASE_URL: databaseName,
     });
     restoreEnv = () => env.restore();

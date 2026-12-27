@@ -34,8 +34,15 @@ describe('dimensionKey', () => {
     expect(dimensionKey('', '', '')).toBe('::');
   });
 
-  it('preserves colons in values', () => {
-    expect(dimensionKey('a:b', 'c', 'd')).toBe('a:b:c:d');
+  it('escapes colons and percent signs in values', () => {
+    expect(dimensionKey('a:b', 'c', 'd')).toBe('a%3Ab:c:d');
+    expect(dimensionKey('a%3Ab', 'c', 'd')).toBe('a%253Ab:c:d');
+    expect(dimensionKey('openai', 'gpt-4', 'kilo/gateway')).toBe('openai:gpt-4:kilo/gateway');
+  });
+
+  it('keeps distinct dimension tuples distinct when values contain colons', () => {
+    expect(dimensionKey('a:b', 'c', 'd')).not.toBe(dimensionKey('a', 'b:c', 'd'));
+    expect(dimensionKey('a:b', 'c', 'd')).not.toBe(dimensionKey('a', 'b', 'c:d'));
   });
 });
 
@@ -53,6 +60,16 @@ describe('rowsToMap', () => {
 
   it('returns empty map for empty input', () => {
     expect(rowsToMap([]).size).toBe(0);
+  });
+
+  it('keeps rows from distinct tuples with colons separate', () => {
+    const map = rowsToMap([
+      { provider: 'a:b', model: 'c', client_name: 'd', value: 1 },
+      { provider: 'a', model: 'b:c', client_name: 'd', value: 2 },
+    ]);
+    expect(map.size).toBe(2);
+    expect(map.get(dimensionKey('a:b', 'c', 'd'))?.value).toBe(1);
+    expect(map.get(dimensionKey('a', 'b:c', 'd'))?.value).toBe(2);
   });
 
   it('last row wins for duplicate dimensions', () => {

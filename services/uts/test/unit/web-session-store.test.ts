@@ -658,6 +658,12 @@ describe('identityStoreWebSessions mint observe-mode domain SSO deferral', () =>
     const stalled = Promise.withResolvers<UtsSsoResolveResponse>();
     const sso = vi.fn(() => stalled.promise);
     const sessionId = '55555555-5555-4555-8555-555555555555';
+    const captured: Array<Promise<unknown>> = [];
+    const waitUntil: WaitUntil = {
+      waitUntil: promise => {
+        captured.push(promise);
+      },
+    };
 
     try {
       await observePersonalDomainSso(
@@ -668,19 +674,72 @@ describe('identityStoreWebSessions mint observe-mode domain SSO deferral', () =>
           proof: { connection: null, organization: null },
           meta: { flow: 'browser_token', clientKind: 'first_party', grantId: sessionId },
           timeoutMs: 10,
+          waitUntil,
         }
       );
 
       expect(sso).toHaveBeenCalledTimes(1);
       expect(warn).toHaveBeenCalledTimes(1);
+      const line = String(warn.mock.calls[0]?.[0]);
+      expect(JSON.parse(line)).toEqual({
+        event: 'uts.grant.personal_domain_sso_timeout',
+        flow: 'browser_token',
+        mode: 'observe',
+        hasProof: false,
+        clientKind: 'first_party',
+        timeoutMs: 10,
+      });
+      expect(line).not.toContain('alice@target.example');
+      expect(line).not.toContain('target.example');
+      expect(line).not.toContain(sessionId);
+      expect(captured).toHaveLength(1);
+      expect(warn).not.toHaveBeenCalledWith(
+        expect.stringContaining('uts.grant.personal_domain_sso_unavailable')
+      );
+
+      stalled.resolve(ssoAuthority());
+      await captured[0];
+      expect(warn).toHaveBeenCalledTimes(1);
+    } finally {
+      stalled.reject(new Error('late failure after timeout'));
+      await Promise.resolve();
+      warn.mockRestore();
+    }
+  });
+
+  it('still logs authority unavailability when the domain lookup answers unavailable', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const sso = vi.fn(async () => ({ outcome: 'retry' as const }));
+    const captured: Array<Promise<unknown>> = [];
+    const waitUntil: WaitUntil = {
+      waitUntil: promise => {
+        captured.push(promise);
+      },
+    };
+
+    try {
+      await observePersonalDomainSso(
+        { sso },
+        {
+          primaryEmail: 'alice@target.example',
+          sessionSso: null,
+          proof: { connection: null, organization: null },
+          meta: { flow: 'browser_token', clientKind: 'first_party' },
+          timeoutMs: 10,
+          waitUntil,
+        }
+      );
+
+      expect(warn).toHaveBeenCalledTimes(1);
       expect(JSON.parse(String(warn.mock.calls[0]?.[0]))).toMatchObject({
         event: 'uts.grant.personal_domain_sso_unavailable',
         flow: 'browser_token',
         mode: 'observe',
+        hasProof: false,
+        clientKind: 'first_party',
       });
+      expect(captured).toHaveLength(0);
     } finally {
-      stalled.reject(new Error('late failure after timeout'));
-      await Promise.resolve();
       warn.mockRestore();
     }
   });

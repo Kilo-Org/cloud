@@ -1,6 +1,6 @@
 import path from 'node:path';
 
-export type KFactoryViewerMode = 'enabled' | 'disabled' | 'missing-stores';
+export type KFactoryViewerMode = 'enabled' | 'missing-stores';
 
 export type KFactoryViewerPorts = {
   primary: number;
@@ -9,9 +9,9 @@ export type KFactoryViewerPorts = {
 
 export function kfactoryViewerMode(): KFactoryViewerMode {
   const raw = process.env.KFACTORY_VIEWER_MODE ?? 'enabled';
-  if (raw !== 'enabled' && raw !== 'disabled' && raw !== 'missing-stores') {
+  if (raw !== 'enabled' && raw !== 'missing-stores') {
     throw new Error(
-      `Unsupported KFACTORY_VIEWER_MODE "${raw}"; expected enabled, disabled or missing-stores`
+      `Unsupported KFACTORY_VIEWER_MODE "${raw}"; expected enabled or missing-stores`
     );
   }
   return raw;

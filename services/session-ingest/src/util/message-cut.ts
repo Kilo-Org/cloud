@@ -1,4 +1,8 @@
-import { parsePartItemIdentity } from './compaction';
+import {
+  MESSAGE_ITEM_ID_PREFIX,
+  parseMessageItemIdentity,
+  parsePartItemIdentity,
+} from './compaction';
 
 /**
  * Inclusive message cut shared by session clone and session export.
@@ -20,8 +24,11 @@ export function isItemWithinMessageCut(
   switch (item.itemType) {
     case 'session':
       return true;
-    case 'message':
-      return item.itemId.slice('message/'.length) <= upToMessageId;
+    case 'message': {
+      const messageId =
+        parseMessageItemIdentity(item.itemId) ?? item.itemId.slice(MESSAGE_ITEM_ID_PREFIX.length);
+      return messageId <= upToMessageId;
+    }
     case 'part': {
       // An id this build cannot split still compares on its first segment, as it always has.
       const messageId =

@@ -14,6 +14,7 @@ import {
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
   ORGANIZATION_ID_HEADER,
   UTS_AUTOMATION_REQUEST_HEADER,
+  isInteractiveLegacyCredential,
   isInteractiveUserUtsGrant,
   orgPendingInteractionsGrant,
 } from '@kilocode/uts-contracts';
@@ -397,43 +398,6 @@ function interactiveSessionSso(
     ...interactiveOrganizationSsoProof(claims),
     ...(admittedOrganizationId !== null && { admittedOrganizationId }),
   };
-}
-
-/**
- * Token sources minted by a service or automation workflow rather than an interactive user
- * client. A legacy credential that names one of these carries its own admission and does not
- * follow the organization's live SSO policy.
- */
-const nonInteractiveLegacyTokenSources: ReadonlySet<string> = new Set([
-  'cloud-agent',
-  'webhook-trigger',
-  'code-review',
-  'security-agent',
-  'kilo-bot',
-  'mcp-catalog',
-  'internal-bot',
-  'discord-bot',
-]);
-
-/**
- * Whether a verified legacy Kilo credential represents an interactive user rather than a
- * service, automation or delegated workload. Only those credentials follow the organization's
- * live SSO policy; every other credential carries its own admission.
- */
-function isInteractiveLegacyCredential(
-  result: Extract<Awaited<ReturnType<typeof validateKiloToken>>, { success: true }>
-): boolean {
-  if (result.botId !== undefined || result.cloudAgentAuthority !== undefined) return false;
-  if (result.internalApiUse === true) return false;
-  if (result.tokenPurpose !== undefined) {
-    return result.tokenPurpose === 'human-api' || result.tokenPurpose === 'device-access';
-  }
-  if (result.runtimeAdmissionSource === 'automation') return false;
-  if (result.runtimeAdmissionSource === 'user') return true;
-  if (result.tokenSource !== undefined) {
-    return !nonInteractiveLegacyTokenSources.has(result.tokenSource);
-  }
-  return true;
 }
 
 type CloudAgentGateRoute = Parameters<typeof cloudAgentGate.decide>[2];

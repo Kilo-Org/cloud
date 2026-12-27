@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { queryAnalyticsEngine, sqlDateTime, sqlString } from '@/lib/cloudflare/analytics-engine';
 import {
   MODELS_HEALTH_OUTCOME_HEADER,
+  O11Y_API_METRICS_DATASET,
   WEB_HEALTH_OUTCOME_STATUS,
   type WebHealthOutcome,
 } from '@kilocode/sts-contracts';
@@ -88,7 +89,7 @@ function buildHealthQuery(anchorMs: number, modelIds: readonly string[]): string
         if(timestamp >= ${previousStart}, 'previous', 'baseline')) AS bucket,
       SUM(_sample_interval) AS requests,
       count(DISTINCT ${API_METRICS_BLOB_COLUMNS.kiloUserId}) AS unique_users
-    FROM o11y_api_metrics
+    FROM ${O11Y_API_METRICS_DATASET}
     WHERE timestamp >= ${baselineStart}
       AND timestamp <= ${end}
       AND ${API_METRICS_BLOB_COLUMNS.isError} = '0'

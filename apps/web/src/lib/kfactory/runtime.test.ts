@@ -16,7 +16,6 @@ beforeEach(() => {
   jest.resetAllMocks();
   jest.mocked(canCurrentUserAccessKFactory).mockResolvedValue(true);
   jest.replaceProperty(process, 'env', { ...process.env, VERCEL: '1' });
-  delete process.env.FACTORY_ENABLED;
   delete process.env.VERCEL_ENV;
   delete process.env.VERCEL_TARGET_ENV;
 });
@@ -24,7 +23,6 @@ beforeEach(() => {
 afterEach(() => jest.restoreAllMocks());
 
 function enableKFactoryInProduction() {
-  process.env.FACTORY_ENABLED = 'true';
   process.env.VERCEL_ENV = 'production';
   process.env.VERCEL_TARGET_ENV = 'production';
 }
@@ -40,15 +38,85 @@ function mockKFactoryDatabase() {
 }
 
 it.each([
-  ['production', 'production', undefined],
-  ['preview', 'staging', 'true'],
-  ['preview', 'preview', 'true'],
-  ['production', undefined, 'true'],
-])('does not initialize storage in %s/%s with switch %s', async (env, target, enabled) => {
+  ['preview', 'staging'],
+  ['preview', 'preview'],
+  ['production', undefined],
+])('does not initialize storage outside confirmed production in %s/%s', async (env, target) => {
   process.env.VERCEL_ENV = env;
   if (target) process.env.VERCEL_TARGET_ENV = target;
-  if (enabled) process.env.FACTORY_ENABLED = enabled;
   const { getKFactoryAccess } = await import('./runtime');
+  await expect(getKFactoryAccess('tester')).resolves.toBe('denied');
+  expect(canCurrentUserAccessKFactory).not.toHaveBeenCalled();
+  expect(readServerSecret).not.toHaveBeenCalled();
+  expect(openKFactoryDatabase).not.toHaveBeenCalled();
+  expect(kfactoryBlobStore).not.toHaveBeenCalled();
+  expect(attachDatabasePool).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['preview', 'preview'],
+  ['preview', 'production'],
+  ['staging', 'staging'],
+  ['production', undefined],
+  ['development', 'production'],
+])(
+  'does not initialize storage outside Vercel with non-local labels %s/%s',
+  async (env, target) => {
+    delete process.env.VERCEL;
+    process.env.VERCEL_ENV = env;
+    if (target) process.env.VERCEL_TARGET_ENV = target;
+    const { getKFactoryAccess } = await import('./runtime');
+    await expect(getKFactoryAccess('tester')).resolves.toBe('denied');
+    expect(canCurrentUserAccessKFactory).not.toHaveBeenCalled();
+    expect(readServerSecret).not.toHaveBeenCalled();
+    expect(openKFactoryDatabase).not.toHaveBeenCalled();
+    expect(kfactoryBlobStore).not.toHaveBeenCalled();
+    expect(attachDatabasePool).not.toHaveBeenCalled();
+  }
+);
+
+it.each([
+  [
+    'absent',
+    () => {
+      delete process.env.VERCEL;
+    },
+  ],
+  [
+    'blank',
+    () => {
+      const runtime = process.env as Record<string, string | undefined>;
+      runtime.VERCEL = '';
+      runtime.VERCEL_ENV = '';
+      runtime.VERCEL_TARGET_ENV = '';
+    },
+  ],
+  [
+    'development label',
+    () => {
+      delete process.env.VERCEL;
+      process.env.VERCEL_ENV = 'development';
+    },
+  ],
+])(
+  'allows local development outside Vercel when deployment markers are %s',
+  async (label, configure) => {
+    configure();
+    jest.mocked(readServerSecret).mockResolvedValue(`local-development-${label}-credential`);
+    const storage = mockKFactoryDatabase();
+    const { getKFactoryAccess } = await import('./runtime');
+
+    await expect(getKFactoryAccess('tester')).resolves.toBe('allowed');
+    expect(storage.query).toHaveBeenCalledTimes(1);
+    expect(attachDatabasePool).not.toHaveBeenCalled();
+  }
+);
+
+it('does not initialize storage in an unlabeled production build outside Vercel', async () => {
+  delete process.env.VERCEL;
+  (process.env as Record<string, string | undefined>).NODE_ENV = 'production';
+  const { getKFactoryAccess } = await import('./runtime');
+
   await expect(getKFactoryAccess('tester')).resolves.toBe('denied');
   expect(canCurrentUserAccessKFactory).not.toHaveBeenCalled();
   expect(readServerSecret).not.toHaveBeenCalled();

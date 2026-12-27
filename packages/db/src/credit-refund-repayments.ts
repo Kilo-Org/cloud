@@ -1,6 +1,6 @@
 import type { WorkerDb } from './client';
 import { credit_transactions, type CreditTransaction } from './schema';
-import type { CreditOwner } from './credit-expiration';
+import { creditOwnerCondition, type CreditOwner } from './credit-expiration';
 import {
   and,
   asc,
@@ -31,15 +31,6 @@ function creditTransactionOwnerKey(
   return row.organization_id
     ? creditOwnerKey({ type: 'organization', id: row.organization_id })
     : creditOwnerKey({ type: 'user', id: row.kilo_user_id });
-}
-
-function ownerCondition(owner: CreditOwner) {
-  return owner.type === 'organization'
-    ? eq(credit_transactions.organization_id, owner.id)
-    : and(
-        eq(credit_transactions.kilo_user_id, owner.id),
-        isNull(credit_transactions.organization_id)
-      );
 }
 
 export type OutstandingRefundDebt = {
@@ -164,7 +155,7 @@ export async function outstandingRefundDebts(
   tx: DrizzleTransaction,
   owner: CreditOwner
 ): Promise<OutstandingRefundDebt[]> {
-  return loadOutstandingRefundDebts(tx, ownerCondition(owner));
+  return loadOutstandingRefundDebts(tx, creditOwnerCondition(owner));
 }
 
 export async function outstandingRefundDebtsForOwners(

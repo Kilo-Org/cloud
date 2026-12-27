@@ -371,25 +371,46 @@ function captureDurableObjectException(
 const preparedDurableObjectPrototypes = new WeakSet<object>();
 const instrumentedDurableObjectContexts = new WeakSet<object>();
 
-function instrumentDurableObjectWaitUntil(ctx: DurableObjectState): void {
+function instrumentDurableObjectContext(ctx: DurableObjectState): void {
   if (instrumentedDurableObjectContexts.has(ctx)) return;
   instrumentedDurableObjectContexts.add(ctx);
-  if (typeof ctx.waitUntil !== 'function') return;
-  const callWaitUntil = ctx.waitUntil.bind(ctx);
-  try {
-    Object.defineProperty(ctx, 'waitUntil', {
-      configurable: true,
-      writable: true,
-      value(promise: Promise<unknown>) {
-        const nativePromise = prepareDurableObjectWaitUntilPromise(
-          promise,
-          captureDurableObjectException
-        );
-        return callWaitUntil(nativePromise as Promise<unknown>);
-      },
-    });
-  } catch {
-    // A non-writable context method leaves waitUntil promises unmarked.
+  if (typeof ctx.waitUntil === 'function') {
+    const callWaitUntil = ctx.waitUntil.bind(ctx);
+    try {
+      Object.defineProperty(ctx, 'waitUntil', {
+        configurable: true,
+        writable: true,
+        value(promise: Promise<unknown>) {
+          const nativePromise = prepareDurableObjectWaitUntilPromise(
+            promise,
+            captureDurableObjectException
+          );
+          return callWaitUntil(nativePromise as Promise<unknown>);
+        },
+      });
+    } catch {
+      // A non-writable context method leaves waitUntil promises unmarked.
+    }
+  }
+  if (typeof ctx.blockConcurrencyWhile === 'function') {
+    const callBlockConcurrencyWhile = ctx.blockConcurrencyWhile.bind(ctx);
+    try {
+      Object.defineProperty(ctx, 'blockConcurrencyWhile', {
+        configurable: true,
+        writable: true,
+        value<T>(callback: () => Promise<T>): Promise<T> {
+          return callBlockConcurrencyWhile(() => {
+            const nativePromise = prepareDurableObjectWaitUntilPromise(
+              callback(),
+              captureDurableObjectException
+            );
+            return nativePromise as Promise<T>;
+          });
+        },
+      });
+    } catch {
+      // A non-writable context method leaves blockConcurrencyWhile promises unmarked.
+    }
   }
 }
 
@@ -417,7 +438,7 @@ export function instrumentCloudAgentDurableObject<
       const config = getSentryConfig(env);
       if (!config) return Reflect.construct(target, args, newTarget) as T;
       ensureDurableObjectSentryClient(env);
-      instrumentDurableObjectWaitUntil(ctx);
+      instrumentDurableObjectContext(ctx);
       const name = ctx.id.name;
       const identity =
         component === 'session' || component === 'legacy-session'
@@ -426,6 +447,7 @@ export function instrumentCloudAgentDurableObject<
             ? { sandboxId: name }
             : {};
       const prototype = (newTarget as { prototype: object }).prototype;
+      prepareDurableObjectPrototype(prototype);
       const instanceRef: { current?: T } = {};
       const sentryContext: DurableObjectSentryContext = {
         component,
@@ -451,7 +473,6 @@ export function instrumentCloudAgentDurableObject<
       });
       instanceRef.current = created;
       registerDurableObjectSentryContext(created, sentryContext);
-      prepareDurableObjectPrototype(prototype);
       wrapDurableObjectBuiltInHandlers(created, captureDurableObjectException);
       if (newTarget !== (instrumentedRef.current as unknown)) {
         // A subclass constructor runs after this trap returns, so its field

@@ -1451,7 +1451,8 @@ export const adminRouter = createTRPCRouter({
               dbOrTx: tx,
             });
           } else {
-            didTransition = Boolean(current?.blocked_reason);
+            const wasBlocked = Boolean(current && isBlockedAccount(current));
+            didTransition = wasBlocked;
             if (isGoneOrDeletingBlockedReason(current?.blocked_reason ?? null)) {
               throw new TRPCError({
                 code: 'FORBIDDEN',
@@ -1478,7 +1479,7 @@ export const adminRouter = createTRPCRouter({
                 blocked_by_kilo_user_id: null,
               })
               .where(eq(kilocode_users.id, input.userId));
-            if (current && isBlockedAccount(current)) {
+            if (wasBlocked) {
               await enqueueUserAuthority(tx, input.userId, {
                 kind: 'unblock',
                 body: { actor: `admin:${ctx.user.id}`, reason: 'access_unblock' },

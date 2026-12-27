@@ -4,12 +4,16 @@ import { dehydrate, HydrationBoundary, isCancelledError, QueryClient } from '@ta
 import { createTRPCOptionsProxy } from '@trpc/tanstack-react-query';
 import { TRPCError } from '@trpc/server';
 import { createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
+import { PageLayout } from '@/components/PageLayout';
+import { Skeleton } from '@/components/ui/skeleton';
 import { getServerComponentUserOrRedirect } from '@/lib/auth/server-component-auth';
 import { rootRouter } from '@/routers/root-router';
 import { PersonalBYOKPageClient } from './PersonalBYOKPageClient';
 
 /** A slow backend must not hold the page; the client loads what the server did not. */
 const BYOK_PAGE_PREFETCH_TIMEOUT_MS = 1500;
+
+type ResolvedAuth = Awaited<ReturnType<typeof getServerComponentUserOrRedirect>>['auth'];
 
 function reportPrefetchError(error: unknown) {
   // Cancellation is expected when the prefetch deadline aborts in-flight queries.
@@ -24,9 +28,35 @@ function reportPrefetchError(error: unknown) {
   Sentry.captureException(error);
 }
 
-export default async function PersonalBYOKPage() {
-  const { auth } = await getServerComponentUserOrRedirect();
+function PersonalBYOKPageLoading() {
+  return (
+    <PageLayout title="Bring Your Own Key">
+      <div className="mx-auto flex w-full max-w-4xl flex-col gap-6" aria-busy="true">
+        <span role="status" className="sr-only">
+          Loading Bring Your Own Key…
+        </span>
+        <div className="space-y-2" aria-hidden="true">
+          <Skeleton className="h-8 w-64 max-w-full" />
+          <Skeleton className="h-4 w-full max-w-prose" />
+          <Skeleton className="h-4 w-2/3" />
+        </div>
+        <div className="bg-card border-border rounded-xl border p-6" aria-hidden="true">
+          <Skeleton className="mb-4 h-5 w-40" />
+          <div className="space-y-3">
+            <Skeleton className="h-10 w-full" />
+            <Skeleton className="h-10 w-full" />
+          </div>
+        </div>
+        <div className="bg-card border-border rounded-xl border p-6" aria-hidden="true">
+          <Skeleton className="mb-4 h-5 w-48" />
+          <Skeleton className="h-16 w-full" />
+        </div>
+      </div>
+    </PageLayout>
+  );
+}
 
+async function PersonalBYOKPageContent({ auth }: { auth: ResolvedAuth }) {
   // Seed the keys, connections, and fallback queries so the loaded page paints
   // on first render instead of flashing loading skeletons. A failed or slow
   // prefetch is non-fatal: the client queries still fetch and retry.
@@ -85,5 +115,15 @@ export default async function PersonalBYOKPage() {
         <PersonalBYOKPageClient />
       </Suspense>
     </HydrationBoundary>
+  );
+}
+
+export default async function PersonalBYOKPage() {
+  const { auth } = await getServerComponentUserOrRedirect();
+
+  return (
+    <Suspense fallback={<PersonalBYOKPageLoading />}>
+      <PersonalBYOKPageContent auth={auth} />
+    </Suspense>
   );
 }

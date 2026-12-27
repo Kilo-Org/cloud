@@ -1,6 +1,14 @@
 import React from 'react';
-import { HydrationBoundary, QueryClient, hydrate } from '@tanstack/react-query';
+import { Writable } from 'node:stream';
+import { renderToPipeableStream } from 'react-dom/server';
+import {
+  HydrationBoundary,
+  QueryClient,
+  QueryClientProvider,
+  hydrate,
+} from '@tanstack/react-query';
 import { TRPCError } from '@trpc/server';
+import { parseHTML } from 'linkedom';
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
@@ -36,7 +44,7 @@ const mockGetServerComponentUserOrRedirect =
 const mockCreateTRPCContext =
   jest.fn<(opts?: Record<string, unknown>) => Promise<Record<string, unknown>>>();
 const mockCaptureException = jest.fn();
-const mockPersonalBYOKPageClient = jest.fn(() => null);
+const mockPersonalBYOKPageClient = jest.fn<() => React.ReactElement | null>(() => null);
 const mockByokListQueryOptions = jest.fn<
   (_input: unknown) => {
     queryKey: unknown[];
@@ -90,6 +98,14 @@ const mockCreateTRPCOptionsProxy = jest.fn((_args: unknown) => ({
   },
 }));
 
+jest.mock('@/components/PageLayout', () => ({
+  PageLayout: ({ title, children }: { title: React.ReactNode; children: React.ReactNode }) =>
+    React.createElement('div', { 'data-page-title': title }, children),
+}));
+jest.mock('@/components/ui/skeleton', () => ({
+  Skeleton: (props: Record<string, unknown>) =>
+    React.createElement('div', { 'data-slot': 'skeleton', ...props }),
+}));
 jest.mock('@sentry/nextjs', () => ({ captureException: mockCaptureException }));
 jest.mock('@/routers/root-router', () => ({ rootRouter: {} }));
 jest.mock('@trpc/tanstack-react-query', () => ({
@@ -127,9 +143,165 @@ async function loadPage() {
   return (await import('./page')).default;
 }
 
+function findDeferredContent(page: PageElement): PageElement | undefined {
+  if (page.type !== React.Suspense) return undefined;
+  return React.Children.toArray(page.props.children).find(
+    (child): child is PageElement =>
+      React.isValidElement<PageElementProps>(child) && typeof child.type === 'function'
+  );
+}
+
+async function startPageContent() {
+  const PersonalBYOKPage = await loadPage();
+  const page = (await PersonalBYOKPage()) as PageElement;
+  const deferred = findDeferredContent(page);
+  const contentPromise = deferred
+    ? (deferred.type as (props: PageElementProps) => Promise<React.ReactNode>)(deferred.props)
+    : Promise.resolve<React.ReactNode>(page);
+  return { page, contentPromise };
+}
+
+async function renderPageContent() {
+  const { contentPromise } = await startPageContent();
+  return contentPromise;
+}
+
+function createDeferredContent(promise: Promise<React.ReactNode>) {
+  let status: 'pending' | 'fulfilled' | 'rejected' = 'pending';
+  let value: React.ReactNode = null;
+  let error: unknown;
+  const settled = promise.then(
+    result => {
+      status = 'fulfilled';
+      value = result;
+    },
+    reason => {
+      status = 'rejected';
+      error = reason;
+    }
+  );
+  return function DeferredContent() {
+    if (status === 'pending') throw settled;
+    if (status === 'rejected') throw error;
+    return value;
+  };
+}
+
+function toStreamableTree(element: PageElement): React.ReactElement {
+  if (element.type !== React.Suspense) return element;
+  const children = React.Children.toArray(element.props.children).map(child => {
+    if (React.isValidElement<PageElementProps>(child) && typeof child.type === 'function') {
+      const content = (child.type as (props: PageElementProps) => Promise<React.ReactNode>)(
+        child.props
+      );
+      return React.createElement(createDeferredContent(Promise.resolve(content)));
+    }
+    return child;
+  });
+  return React.cloneElement(element, undefined, ...children);
+}
+
+type StreamedShell = {
+  shell: Promise<string>;
+  allReady: Promise<string>;
+  abort: () => void;
+};
+
+function renderStreamedShell(element: PageElement): StreamedShell {
+  const chunks: string[] = [];
+  let resolveShell: (html: string) => void = () => {};
+  let rejectShell: (error: unknown) => void = () => {};
+  let resolveAllReady: (html: string) => void = () => {};
+  let rejectAllReady: (error: unknown) => void = () => {};
+  const shell = new Promise<string>((resolve, reject) => {
+    resolveShell = resolve;
+    rejectShell = reject;
+  });
+  const allReady = new Promise<string>((resolve, reject) => {
+    resolveAllReady = resolve;
+    rejectAllReady = reject;
+  });
+  let shellSettled = false;
+  let allReadySettled = false;
+  const settleShell = () => {
+    if (shellSettled) return;
+    shellSettled = true;
+    resolveShell(chunks.join(''));
+  };
+  const settleAllReady = () => {
+    if (allReadySettled) return;
+    allReadySettled = true;
+    resolveAllReady(chunks.join(''));
+  };
+  const writable = new Writable({
+    write(chunk, _encoding, callback) {
+      chunks.push(chunk.toString());
+      callback();
+    },
+  });
+  writable.on('finish', () => {
+    settleShell();
+    settleAllReady();
+  });
+  writable.on('error', error => {
+    if (!shellSettled) {
+      shellSettled = true;
+      rejectShell(error);
+    }
+    if (!allReadySettled) {
+      allReadySettled = true;
+      rejectAllReady(error);
+    }
+  });
+  const tree = React.createElement(
+    'html',
+    null,
+    React.createElement('head'),
+    React.createElement(
+      'body',
+      null,
+      React.createElement(
+        QueryClientProvider,
+        { client: new QueryClient() },
+        toStreamableTree(element)
+      )
+    )
+  );
+  const handle = renderToPipeableStream(tree, {
+    onShellReady() {
+      queueMicrotask(() => {
+        handle.pipe(writable);
+        setImmediate(settleShell);
+      });
+    },
+    onAllReady() {
+      setImmediate(settleAllReady);
+    },
+    onShellError(error) {
+      if (!shellSettled) {
+        shellSettled = true;
+        rejectShell(error);
+      }
+      if (!allReadySettled) {
+        allReadySettled = true;
+        rejectAllReady(error);
+      }
+    },
+    onError(error) {
+      if (!shellSettled) {
+        shellSettled = true;
+        rejectShell(error);
+      }
+    },
+  });
+  return { shell, allReady, abort: () => handle.abort() };
+}
+
 describe('PersonalBYOKPage prefetch', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockPersonalBYOKPageClient.mockReset();
+    mockPersonalBYOKPageClient.mockImplementation(() => null);
     mockGetServerComponentUserOrRedirect.mockResolvedValue({
       auth: AUTH_RESPONSE,
       user: { id: 'user-1' },
@@ -138,33 +310,37 @@ describe('PersonalBYOKPage prefetch', () => {
   });
 
   it('seeds keys, connections, and fallback so the loaded page paints first', async () => {
-    const PersonalBYOKPage = await loadPage();
-    const page = await PersonalBYOKPage();
+    const content = await renderPageContent();
 
     expect(mockGetServerComponentUserOrRedirect).toHaveBeenCalledWith();
     expect(mockGetServerComponentUserOrRedirect).toHaveBeenCalledTimes(1);
     expect(mockCreateTRPCContext).toHaveBeenCalledWith({ resolvedAuth: AUTH_RESPONSE });
+    expect(mockCreateTRPCContext).toHaveBeenCalledTimes(1);
     expect(mockByokListQueryOptions).toHaveBeenCalledWith({});
+    expect(mockByokListQueryOptions).toHaveBeenCalledTimes(1);
     expect(mockByokPrivateProvidersEnabledQueryOptions).not.toHaveBeenCalled();
     expect(mockOpenAiStatusQueryOptions).toHaveBeenCalledWith({});
+    expect(mockOpenAiStatusQueryOptions).toHaveBeenCalledTimes(1);
     expect(mockClaudeStatusQueryOptions).toHaveBeenCalledWith({ organizationId: undefined });
+    expect(mockClaudeStatusQueryOptions).toHaveBeenCalledTimes(1);
     expect(mockByokFallbackQueryOptions).toHaveBeenCalledWith({ organizationId: undefined });
-    expect(hydratedQueryData(page, ['byok', 'list', {}])).toEqual(LIST_DATA);
+    expect(mockByokFallbackQueryOptions).toHaveBeenCalledTimes(1);
+    expect(hydratedQueryData(content, ['byok', 'list', {}])).toEqual(LIST_DATA);
     expect(mockByokSupportedModelsQueryOptions).not.toHaveBeenCalled();
     expect(mockByokCatalogModelsQueryOptions).not.toHaveBeenCalled();
-    expect(hydratedQueryData(page, ['byok', 'supported-models'])).toBeUndefined();
-    expect(hydratedQueryData(page, ['byok', 'catalog-mode-supported-models'])).toBeUndefined();
-    expect(hydratedQueryData(page, ['byok', 'private-providers-enabled', {}])).toBeUndefined();
-    expect(hydratedQueryData(page, ['openAiChatGpt', 'status', {}])).toEqual(OPENAI_STATUS_DATA);
+    expect(hydratedQueryData(content, ['byok', 'supported-models'])).toBeUndefined();
+    expect(hydratedQueryData(content, ['byok', 'catalog-mode-supported-models'])).toBeUndefined();
+    expect(hydratedQueryData(content, ['byok', 'private-providers-enabled', {}])).toBeUndefined();
+    expect(hydratedQueryData(content, ['openAiChatGpt', 'status', {}])).toEqual(OPENAI_STATUS_DATA);
     expect(
-      hydratedQueryData(page, ['claudeBilling', 'status', { organizationId: undefined }])
+      hydratedQueryData(content, ['claudeBilling', 'status', { organizationId: undefined }])
     ).toEqual(CLAUDE_STATUS_DATA);
     expect(
-      hydratedQueryData(page, ['byok', 'getKiloCreditsFallback', { organizationId: undefined }])
+      hydratedQueryData(content, ['byok', 'getKiloCreditsFallback', { organizationId: undefined }])
     ).toEqual(FALLBACK_DATA);
-    expect(collectElements(page).some(element => element.type === mockPersonalBYOKPageClient)).toBe(
-      true
-    );
+    expect(
+      collectElements(content).some(element => element.type === mockPersonalBYOKPageClient)
+    ).toBe(true);
   });
 
   it('propagates the unauthenticated redirect before prefetching', async () => {
@@ -178,28 +354,26 @@ describe('PersonalBYOKPage prefetch', () => {
 
   it('renders the client page without hydration when prefetch context fails', async () => {
     mockCreateTRPCContext.mockRejectedValue(new Error('context unavailable'));
-    const PersonalBYOKPage = await loadPage();
-    const page = await PersonalBYOKPage();
+    const content = await renderPageContent();
 
     expect(mockCaptureException).toHaveBeenCalledWith(expect.any(Error));
-    expect(collectElements(page).some(element => element.type === mockPersonalBYOKPageClient)).toBe(
-      true
-    );
-    expect(hydratedQueryData(page, ['byok', 'list', {}])).toBeUndefined();
+    expect(
+      collectElements(content).some(element => element.type === mockPersonalBYOKPageClient)
+    ).toBe(true);
+    expect(hydratedQueryData(content, ['byok', 'list', {}])).toBeUndefined();
   });
 
   it.each(['UNAUTHORIZED', 'FORBIDDEN'] as const)(
     'does not report expected %s refusals from the prefetch context to Sentry',
     async code => {
       mockCreateTRPCContext.mockRejectedValue(new TRPCError({ code }));
-      const PersonalBYOKPage = await loadPage();
-      const page = await PersonalBYOKPage();
+      const content = await renderPageContent();
 
       expect(mockCaptureException).not.toHaveBeenCalled();
       expect(
-        collectElements(page).some(element => element.type === mockPersonalBYOKPageClient)
+        collectElements(content).some(element => element.type === mockPersonalBYOKPageClient)
       ).toBe(true);
-      expect(hydratedQueryData(page, ['byok', 'list', {}])).toBeUndefined();
+      expect(hydratedQueryData(content, ['byok', 'list', {}])).toBeUndefined();
     }
   );
 
@@ -213,20 +387,19 @@ describe('PersonalBYOKPage prefetch', () => {
             resolveContext = resolve;
           })
       );
-      const PersonalBYOKPage = await loadPage();
-      const pagePromise = PersonalBYOKPage();
+      const { contentPromise } = await startPageContent();
 
       await jest.advanceTimersByTimeAsync(0);
       expect(mockCreateTRPCContext).toHaveBeenCalledTimes(1);
 
       await jest.advanceTimersByTimeAsync(1500);
-      const page = await pagePromise;
+      const content = await contentPromise;
       resolveContext({ user: { id: 'user-1' } });
       await jest.advanceTimersByTimeAsync(0);
 
       expect(mockCreateTRPCOptionsProxy).not.toHaveBeenCalled();
       expect(mockCaptureException).not.toHaveBeenCalled();
-      expect(hydratedQueryData(page, ['byok', 'list', {}])).toBeUndefined();
+      expect(hydratedQueryData(content, ['byok', 'list', {}])).toBeUndefined();
     } finally {
       jest.useRealTimers();
     }
@@ -242,20 +415,19 @@ describe('PersonalBYOKPage prefetch', () => {
             rejectContext = reject;
           })
       );
-      const PersonalBYOKPage = await loadPage();
-      const pagePromise = PersonalBYOKPage();
+      const { contentPromise } = await startPageContent();
 
       await jest.advanceTimersByTimeAsync(0);
       expect(mockCreateTRPCContext).toHaveBeenCalledTimes(1);
 
       await jest.advanceTimersByTimeAsync(1500);
-      const page = await pagePromise;
+      const content = await contentPromise;
       rejectContext(new Error('late context failure'));
       await jest.advanceTimersByTimeAsync(0);
 
       expect(mockCreateTRPCOptionsProxy).not.toHaveBeenCalled();
       expect(mockCaptureException).not.toHaveBeenCalled();
-      expect(hydratedQueryData(page, ['byok', 'list', {}])).toBeUndefined();
+      expect(hydratedQueryData(content, ['byok', 'list', {}])).toBeUndefined();
     } finally {
       jest.useRealTimers();
     }
@@ -275,28 +447,78 @@ describe('PersonalBYOKPage prefetch', () => {
             });
           }),
       }));
-      const PersonalBYOKPage = await loadPage();
-      const pagePromise = PersonalBYOKPage();
+      const { contentPromise } = await startPageContent();
 
       await jest.advanceTimersByTimeAsync(0);
       expect(mockByokListQueryOptions).toHaveBeenCalledTimes(1);
       expect(signalAborted).toBe(false);
 
       await jest.advanceTimersByTimeAsync(1500);
-      const page = await pagePromise;
+      const content = await contentPromise;
 
       expect(signalAborted).toBe(true);
       expect(mockCaptureException).not.toHaveBeenCalled();
-      expect(hydratedQueryData(page, ['byok', 'list', {}])).toBeUndefined();
-      expect(hydratedQueryData(page, ['openAiChatGpt', 'status', {}])).toEqual(OPENAI_STATUS_DATA);
+      expect(hydratedQueryData(content, ['byok', 'list', {}])).toBeUndefined();
+      expect(hydratedQueryData(content, ['openAiChatGpt', 'status', {}])).toEqual(
+        OPENAI_STATUS_DATA
+      );
       expect(
-        hydratedQueryData(page, ['claudeBilling', 'status', { organizationId: undefined }])
+        hydratedQueryData(content, ['claudeBilling', 'status', { organizationId: undefined }])
       ).toEqual(CLAUDE_STATUS_DATA);
       expect(
-        hydratedQueryData(page, ['byok', 'getKiloCreditsFallback', { organizationId: undefined }])
+        hydratedQueryData(content, [
+          'byok',
+          'getKiloCreditsFallback',
+          { organizationId: undefined },
+        ])
       ).toEqual(FALLBACK_DATA);
     } finally {
       jest.useRealTimers();
+    }
+  });
+
+  it('streams a non-interactive loading shell before the deferred prefetch resolves', async () => {
+    let resolveList: (value: typeof LIST_DATA) => void = () => {};
+    mockByokListQueryOptions.mockImplementationOnce(() => ({
+      queryKey: ['byok', 'list', {}],
+      queryFn: () =>
+        new Promise(resolve => {
+          resolveList = resolve;
+        }),
+    }));
+    mockPersonalBYOKPageClient.mockImplementationOnce(() =>
+      React.createElement('div', { 'data-testid': 'byok-client' })
+    );
+    const PersonalBYOKPage = await loadPage();
+    const pagePromise = PersonalBYOKPage();
+    const raced = await Promise.race([
+      pagePromise.then(element => ({ kind: 'page' as const, element: element as PageElement })),
+      new Promise<{ kind: 'blocked' }>(resolve => {
+        setImmediate(() => resolve({ kind: 'blocked' }));
+      }),
+    ]);
+    expect(raced.kind).toBe('page');
+    if (raced.kind !== 'page') return;
+
+    const streamed = renderStreamedShell(raced.element);
+    try {
+      const shell = await streamed.shell;
+      const { document } = parseHTML(shell);
+      expect(document.querySelector('[aria-busy="true"]')).not.toBeNull();
+      expect(document.querySelector('[role="status"]')?.textContent).toContain(
+        'Loading Bring Your Own Key'
+      );
+      expect(document.querySelector('button, input, textarea, select, a, [tabindex]')).toBeNull();
+      expect(mockByokListQueryOptions).toHaveBeenCalledTimes(1);
+      expect(mockCreateTRPCContext).toHaveBeenCalledTimes(1);
+
+      resolveList(LIST_DATA);
+      const html = await streamed.allReady;
+      expect(html).toContain('data-testid="byok-client"');
+    } finally {
+      resolveList(LIST_DATA);
+      streamed.abort();
+      await pagePromise;
     }
   });
 });

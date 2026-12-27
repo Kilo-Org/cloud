@@ -4,7 +4,14 @@ import { IdentityStore } from '../../src/db/client';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { UNRELAYED_AGE, maintainRows } from '../../src/audit/outbox';
-import { RELAY_READ, TestDatabase, auditEvent, insertAudit, sqlStateOf } from './harness';
+import {
+  RELAY_READ,
+  TestDatabase,
+  assertMigrationSeededAuditRunway,
+  auditEvent,
+  insertAudit,
+  sqlStateOf,
+} from './harness';
 
 /**
  * Partition maintenance and the relay read at volume (design section 8.1). The database holds an
@@ -23,7 +30,10 @@ const LOCK_TIMEOUT_MS = 200;
 /**
  * Runs `insert` over `total` generated rows in bounded statements. A single bulk statement holds
  * its transaction id in the cluster-wide visibility horizon until it commits, stalling other test
- * files' relay reads, so each batch commits on its own.
+ * files' relay reads, so each batch commits on its own. The new-row seeding is the exception: its
+ * batches share one transaction so `created_at` (the `now()` column default, transaction time) is
+ * identical for all rows and a midnight crossing cannot split them; measured seeding was 2.6 s
+ * idle and at most 5.3 s with 10 busy loops on 8 cores.
  */
 async function inBatches(total: number, insert: (from: number, to: number) => Promise<unknown>) {
   for (let from = 1; from <= total; from += SEED_BATCH_ROWS) {
@@ -40,15 +50,15 @@ async function inBatches(total: number, insert: (from: number, to: number) => Pr
 const DROP_WAIT_SLACK_MS = 50;
 const QUEUED_INSERT_SLACK_MS = 250;
 
-const now = new Date();
+let now: Date;
+let OLD_PARTITION: string;
+let TODAY_PARTITION: string;
+let newRowTimestamps: number;
 
 function partitionFor(daysFromToday: number): string {
   const day = new Date(now.getTime() + daysFromToday * DAY_MS);
   return `audit_events_${day.toISOString().slice(0, 10).replaceAll('-', '')}`;
 }
-
-const OLD_PARTITION = partitionFor(-9);
-const TODAY_PARTITION = partitionFor(0);
 
 /** `(txid, id) > (last_txid, last_id)`, as EXPLAIN prints it inside an index condition. */
 const ROW_COMPARISON =
@@ -110,17 +120,31 @@ function milliseconds(values: number[]): string {
 beforeAll(async () => {
   db = await TestDatabase.create();
   owner = await db.connectAsOwner();
-  // The two old partitions, created the way the cron creates partitions: one call per partition.
+  const ledger = await db.connect();
+  await assertMigrationSeededAuditRunway(ledger);
+  now = (await owner.query<{ now: Date }>('SELECT now() AS now')).rows[0].now;
+  OLD_PARTITION = partitionFor(-9);
+  // Create the coming partitions the way the cron does, so maintenance reaches the old ones.
   let created = true;
   while (created) {
     const step = await owner.query(
-      `SELECT 1 FROM uts.audit_partition_maintenance_at(now() - interval '9 days', 1)
-       WHERE action = 'created'`
+      `SELECT 1 FROM uts.audit_partition_maintenance_at($1, 7) WHERE action = 'created'`,
+      [now]
+    );
+    created = step.rowCount === 1;
+  }
+  // The two old partitions, created the way the cron creates partitions: one call per partition.
+  created = true;
+  const oldAt = new Date(now.getTime() - 9 * DAY_MS);
+  while (created) {
+    const step = await owner.query(
+      `SELECT 1 FROM uts.audit_partition_maintenance_at($1, 1) WHERE action = 'created'`,
+      [oldAt]
     );
     created = step.rowCount === 1;
   }
   const event = auditEvent();
-  const oldCreatedAt = new Date(now.getTime() - 9 * DAY_MS).toISOString();
+  const oldCreatedAt = oldAt.toISOString();
   await inBatches(OLD_ROWS, (from, to) =>
     owner.query(
       `INSERT INTO uts.audit_events (created_at, event_id, event_type, event)
@@ -139,19 +163,64 @@ beforeAll(async () => {
   );
   await owner.query(`VACUUM (ANALYZE) uts.${OLD_PARTITION}`);
   const app = await db.connect('uts_app_a');
-  await inBatches(NEW_ROWS, (from, to) =>
-    app.query(
-      `INSERT INTO uts.audit_events (event_id, event_type, event)
-       SELECT ids.id, $1, jsonb_set($2::jsonb, '{id}', to_jsonb(ids.id::text))
-       FROM (SELECT gen_random_uuid() AS id FROM generate_series($3::int, $4::int)) AS ids`,
-      [event.type, event, from, to]
-    )
+  // `created_at` defaults to transaction-time `now()`, so one transaction keeps all new rows on
+  // one day even when 00:00 UTC passes during the inserts. Relay and watermark tests only need
+  // `(txid, id)` order, not several transaction ids.
+  await app.query('BEGIN');
+  // The role defaults are 5 s statement, 10 s idle-in-transaction and 10 s transaction; a slow
+  // runner can reach any of these while seeding, so disarm all three for this transaction.
+  await app.query('SET LOCAL transaction_timeout = 0');
+  await app.query('SET LOCAL statement_timeout = 0');
+  await app.query('SET LOCAL idle_in_transaction_session_timeout = 0');
+  let committed = false;
+  try {
+    await inBatches(NEW_ROWS, (from, to) =>
+      app.query(
+        `INSERT INTO uts.audit_events (event_id, event_type, event)
+         SELECT ids.id, $1, jsonb_set($2::jsonb, '{id}', to_jsonb(ids.id::text))
+         FROM (SELECT gen_random_uuid() AS id FROM generate_series($3::int, $4::int)) AS ids`,
+        [event.type, event, from, to]
+      )
+    );
+    await app.query('COMMIT');
+    committed = true;
+  } finally {
+    if (!committed) await app.query('ROLLBACK').catch(() => undefined);
+  }
+  const seeded = await owner.query<{
+    partition: string;
+    rows: number;
+    timestamps: number;
+  }>(
+    `SELECT partition.relname AS partition, count(*)::int AS rows,
+            count(DISTINCT event.created_at)::int AS timestamps
+     FROM uts.audit_events AS event
+     JOIN pg_class AS partition ON partition.oid = event.tableoid
+     WHERE event.created_at >= $1::timestamptz
+     GROUP BY partition.relname
+     ORDER BY partition.relname`,
+    [now]
   );
+  const [only] = seeded.rows;
+  if (only === undefined || seeded.rows.length !== 1 || only.rows !== NEW_ROWS) {
+    throw new Error(
+      `the ${NEW_ROWS} new audit rows must fall in one partition, got ${JSON.stringify(seeded.rows)}`
+    );
+  }
+  newRowTimestamps = only.timestamps;
+  TODAY_PARTITION = only.partition;
   await owner.query(`ANALYZE uts.${TODAY_PARTITION}`);
 }, 180_000);
 afterAll(() => db.drop());
 
 describe('audit reads at volume', () => {
+  it('seeds the new audit rows with one transaction timestamp', () => {
+    if (newRowTimestamps !== 1) {
+      throw new Error(
+        `the ${NEW_ROWS} new audit rows must share one transaction timestamp, got ${newRowTimestamps}`
+      );
+    }
+  });
   it('read past the watermark with the row comparison as the index condition of every partition', async () => {
     await owner.query('SET plan_cache_mode = force_generic_plan');
     await owner.query(`PREPARE relay_read(smallint, integer) AS ${RELAY_READ}`);
@@ -391,7 +460,8 @@ describe('partition maintenance under insert load', () => {
     try {
       const started = performance.now();
       const result = await maintainer.query(
-        'SELECT * FROM uts.audit_partition_maintenance_at(now(), 7)'
+        'SELECT * FROM uts.audit_partition_maintenance_at($1, 7)',
+        [now]
       );
       const callMs = performance.now() - started;
       expect(result.rows).toEqual([{ action: 'truncated', partition_name: OLD_PARTITION }]);
@@ -438,7 +508,7 @@ describe('partition maintenance under insert load', () => {
     try {
       const started = performance.now();
       const call = sqlStateOf(() =>
-        maintainer.query('SELECT * FROM uts.audit_partition_maintenance_at(now(), 7)')
+        maintainer.query('SELECT * FROM uts.audit_partition_maintenance_at($1, 7)', [now])
       );
       // The DROP now waits for the parent's lock, and every new insert queues behind it.
       await vi.waitFor(
@@ -489,7 +559,9 @@ describe('partition maintenance under insert load', () => {
     await vi.waitFor(() => expect(during.length).toBeGreaterThan(20));
 
     const started = performance.now();
-    const result = await owner.query('SELECT * FROM uts.audit_partition_maintenance_at(now(), 7)');
+    const result = await owner.query('SELECT * FROM uts.audit_partition_maintenance_at($1, 7)', [
+      now,
+    ]);
     const callMs = performance.now() - started;
     const settled = during.length + 20;
     await vi.waitFor(() => expect(during.length).toBeGreaterThan(settled));

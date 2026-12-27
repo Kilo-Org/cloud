@@ -1,12 +1,13 @@
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { TestDatabase, auditEvent, sqlStateOf } from './harness';
+import { TestDatabase, assertMigrationSeededAuditRunway, auditEvent, sqlStateOf } from './harness';
 
 const DAY_MS = 86_400_000;
 
 let db: TestDatabase;
 let owner: pg.Client;
-const now = new Date();
+let ledger: pg.Client;
+let now: Date;
 
 function partitionFor(daysFromToday: number): string {
   const day = new Date(now.getTime() + daysFromToday * DAY_MS);
@@ -24,6 +25,12 @@ async function maintain(at: Date, daysAhead = 7) {
     [at, daysAhead]
   );
   return result.rows;
+}
+
+/** Asserts the migration seeded its runway, then fills the runway for this file's instant. */
+async function ensureRunway(): Promise<void> {
+  await assertMigrationSeededAuditRunway(ledger);
+  await createPartitions(now, 7);
 }
 
 /** Calls maintenance until it creates nothing more, the way the cron does, and returns the names. */
@@ -73,16 +80,19 @@ async function advanceWatermark(row: { id: bigint; txid: bigint; shard: number }
 beforeAll(async () => {
   db = await TestDatabase.create();
   owner = await db.connectAsOwner();
+  ledger = await db.connect();
+  const result = await owner.query<{ now: Date }>('SELECT now() AS now');
+  now = result.rows[0].now;
 });
 afterAll(() => db.drop());
 
 describe('audit partition maintenance', () => {
   it('has partitions for today and the next 7 days after migration', async () => {
-    const names = await partitions();
-    for (let day = 0; day <= 7; day++) expect(names).toContain(partitionFor(day));
+    await assertMigrationSeededAuditRunway(ledger);
   });
 
   it('creates only the missing days, one per call', async () => {
+    await ensureRunway();
     expect(await maintain(now)).toEqual([]);
     expect(await maintain(new Date(now.getTime() + DAY_MS))).toEqual([
       { action: 'created', partition_name: partitionFor(8) },
@@ -96,6 +106,7 @@ describe('audit partition maintenance', () => {
   });
 
   it('truncates, then drops, an old partition only after every shard relayed every row in it', async () => {
+    await ensureRunway();
     expect(await createPartitions(daysAgo(10), 1)).toEqual([partitionFor(-10), partitionFor(-9)]);
     const old = partitionFor(-10);
     const rows = await insertRowsAt(new Date(daysAgo(10).setUTCHours(12, 0, 0, 0)));
@@ -119,6 +130,7 @@ describe('audit partition maintenance', () => {
   });
 
   it('keeps a relayed partition until its newest row is 7 days old', async () => {
+    await ensureRunway();
     await createPartitions(daysAgo(8), 1);
     expect(await maintain(now)).toEqual([{ action: 'dropped', partition_name: partitionFor(-8) }]);
     expect(await maintain(now)).toEqual([]);
@@ -126,6 +138,7 @@ describe('audit partition maintenance', () => {
   });
 
   it('drops one partition per call, oldest first', async () => {
+    await ensureRunway();
     expect(await createPartitions(daysAgo(20), 2)).toHaveLength(3);
     for (const day of [-20, -19, -18]) {
       expect(await maintain(now)).toEqual([
@@ -136,6 +149,7 @@ describe('audit partition maintenance', () => {
   });
 
   it('leaves a partition whose name carries no day alone', async () => {
+    await ensureRunway();
     await owner.query(
       `CREATE TABLE uts.audit_events_archive PARTITION OF uts.audit_events
        FOR VALUES FROM ('2020-01-01 00:00:00+00') TO ('2020-01-02 00:00:00+00')`
@@ -149,6 +163,7 @@ describe('audit partition maintenance', () => {
   });
 
   it('judges age by the bound a partition is attached with, not by its name', async () => {
+    await ensureRunway();
     // An older day's name on a partition that holds rows from 3 days ago. DDL takes no bind
     // parameters; both bounds are ISO strings this test builds.
     const from = new Date(daysAgo(3).setUTCHours(0, 0, 0, 0));
@@ -170,6 +185,7 @@ describe('audit partition maintenance', () => {
   });
 
   it('drops a partition 168 hours after its upper bound, whatever the session time zone', async () => {
+    await ensureRunway();
     await owner.query(
       `CREATE TABLE uts.audit_events_20260303 PARTITION OF uts.audit_events
        FOR VALUES FROM ('2026-03-03 00:00:00+00') TO ('2026-03-04 00:00:00+00')`

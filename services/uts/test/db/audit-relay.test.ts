@@ -28,7 +28,14 @@ import {
   type IdentityStore as IdentityStoreType,
   withIdentityStore,
 } from '../../src/db/client';
-import { TestDatabase, auditEvent, insertAudit } from './harness';
+import {
+  TestDatabase,
+  assertMigrationSeededAuditRunway,
+  auditEvent,
+  fillAuditPartitions,
+  insertAudit,
+  withUtcDayTransaction,
+} from './harness';
 
 const INVALID_PARAMETER = '22023';
 
@@ -233,12 +240,18 @@ describe('audit outbox relay against the identity store', () => {
   });
 
   it('runs partition and OAuth maintenance through the app login', async () => {
-    await withStore(async store => {
-      const steps = await maintainAuditPartitions(store);
-      expect(steps.filter(step => step.action !== 'kept_unrelayed')).toEqual([]);
-      expect(PARTITION_LEAD_DAYS).toBe(7);
-      expect(PARTITION_RUNWAY_DAYS).toBe(8);
-      expect(await partitionRunwayDays(store)).toBe(PARTITION_RUNWAY_DAYS);
+    await assertMigrationSeededAuditRunway(await db.connect());
+    const login = await db.connect('uts_app_b');
+    const store = new IdentityStore(login);
+    try {
+      await withUtcDayTransaction(login, async day => {
+        await fillAuditPartitions(owner, day, PARTITION_LEAD_DAYS);
+        const steps = await maintainAuditPartitions(store);
+        expect(steps.filter(step => step.action !== 'kept_unrelayed')).toEqual([]);
+        expect(PARTITION_LEAD_DAYS).toBe(7);
+        expect(PARTITION_RUNWAY_DAYS).toBe(8);
+        expect(await partitionRunwayDays(store)).toBe(PARTITION_RUNWAY_DAYS);
+      });
       const kinds = await maintainRows(store, 'oauth_rows');
       expect(kinds.map(row => row.kind).sort()).toEqual([
         'authorization_codes',
@@ -250,7 +263,9 @@ describe('audit outbox relay against the identity store', () => {
         'third_party_refresh_tokens',
         'third_party_rotated_tokens',
       ]);
-    });
+    } finally {
+      await login.end();
+    }
   });
 });
 

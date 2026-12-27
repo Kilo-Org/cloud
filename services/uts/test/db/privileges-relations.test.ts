@@ -7,7 +7,9 @@ import { IdentityStore } from '../../src/db/client';
 import { thirdPartyGrantFamilies } from '../../src/db/schema';
 import { revokeThirdPartyFamilies } from '../../src/grants/end';
 import {
+  assertMigrationSeededAuditRunway,
   auditEvent,
+  fillAuditPartitions,
   insertAccount,
   insertAudit,
   insertBotKey,
@@ -15,6 +17,7 @@ import {
   loginPassword,
   randomHash,
   sqlStateOf,
+  withUtcDayTransaction,
 } from './harness';
 import {
   APP_SELECT_TABLES,
@@ -31,6 +34,19 @@ import {
 } from './privileges-helpers';
 
 usePrivilegesDatabase();
+
+/** Inserts an audit row and runs maintenance on a complete runway of one pinned UTC day. */
+async function appOnCompleteRunway(login: 'uts_app_a' | 'uts_app_b'): Promise<void> {
+  await assertMigrationSeededAuditRunway(await db.connect());
+  const owner = await db.connectAsOwner();
+  const app = await db.connect(login);
+  await withUtcDayTransaction(app, async day => {
+    await fillAuditPartitions(owner, day, 7);
+    await insertAudit(app);
+    const maintenance = await app.query('SELECT * FROM uts.maintain_audit_partitions()');
+    expect(maintenance.rows).toEqual([]);
+  });
+}
 
 describe('role attributes', () => {
   it('cancel a statement that runs for 5 seconds', async () => {
@@ -169,10 +185,7 @@ describe('app login uts_app_a', () => {
   });
 
   it('inserts audit rows and runs partition maintenance', async () => {
-    const app = await db.connect(login);
-    await insertAudit(app);
-    const maintenance = await app.query('SELECT * FROM uts.maintain_audit_partitions()');
-    expect(maintenance.rows).toEqual([]);
+    await appOnCompleteRunway(login);
   });
 
   it.each([
@@ -320,10 +333,7 @@ describe('app login uts_app_b', () => {
   });
 
   it('inserts audit rows and runs partition maintenance', async () => {
-    const app = await db.connect(login);
-    await insertAudit(app);
-    const maintenance = await app.query('SELECT * FROM uts.maintain_audit_partitions()');
-    expect(maintenance.rows).toEqual([]);
+    await appOnCompleteRunway(login);
   });
 
   it('changes its own password, which the rotation job needs', async () => {

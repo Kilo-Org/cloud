@@ -127,6 +127,144 @@ export async function sqlStateOf(work: () => Promise<unknown>): Promise<string> 
   throw new Error('expected the statement to fail');
 }
 
+/**
+ * Runs the SQLSTATE of a statement that may fail inside an open transaction, rolling back a
+ * savepoint so the transaction can continue.
+ */
+export async function sqlStateInSavepoint(
+  client: pg.Client,
+  work: () => Promise<unknown>
+): Promise<string> {
+  await client.query('SAVEPOINT test_statement');
+  try {
+    await work();
+  } catch (error) {
+    await client.query('ROLLBACK TO SAVEPOINT test_statement');
+    await client.query('RELEASE SAVEPOINT test_statement');
+    if (error instanceof pg.DatabaseError && error.code !== undefined) return error.code;
+    throw error;
+  }
+  await client.query('RELEASE SAVEPOINT test_statement');
+  throw new Error('expected the statement to fail');
+}
+
+/** Asserts migration 0002 seeded the UTC days of its own instant and the next seven. */
+export async function assertMigrationSeededAuditRunway(ledger: pg.Client): Promise<void> {
+  const expected = await ledger.query<{ partition: string }>(
+    `SELECT 'audit_events_' ||
+            to_char((applied_at AT TIME ZONE 'UTC')::date + ahead, 'YYYYMMDD') AS partition
+     FROM uts_migrations.applied, generate_series(0, 7) AS ahead
+     WHERE name = '0002_audit_outbox.sql'
+     ORDER BY ahead`
+  );
+  expect(expected.rows).toHaveLength(8);
+  const actual = await ledger.query<{ relname: string }>(
+    `SELECT child.relname FROM pg_inherits
+     JOIN pg_class AS child ON child.oid = pg_inherits.inhrelid
+     JOIN pg_class AS parent ON parent.oid = pg_inherits.inhparent
+     JOIN pg_namespace AS namespace ON namespace.oid = parent.relnamespace
+     WHERE namespace.nspname = 'uts' AND parent.relname = 'audit_events'
+     ORDER BY child.relname`
+  );
+  const names = actual.rows.map(row => row.relname);
+  for (const { partition } of expected.rows) expect(names).toContain(partition);
+}
+
+const NESTED_TRANSACTION_CONTROL =
+  /^\s*(?:begin|start\s+transaction|commit|end|abort|prepare\s+transaction|rollback(?!(?:\s+(?:work|transaction))?\s+to\b))\b/i;
+
+function statementText(query: unknown): string | undefined {
+  if (typeof query === 'string') return query;
+  if (query !== null && typeof query === 'object' && 'text' in query) {
+    return typeof query.text === 'string' ? query.text : undefined;
+  }
+  return undefined;
+}
+
+async function withDayTransaction<Result>(
+  client: pg.Client,
+  timeZone: string,
+  work: (day: string) => Promise<Result>
+): Promise<Result> {
+  await client.query(`BEGIN; SET LOCAL transaction_timeout = 0`);
+  try {
+    const { rows } = await client.query<{ day: string }>(
+      `SELECT (now() AT TIME ZONE $1::text)::date::text AS day`,
+      [timeZone]
+    );
+    const day = rows[0]?.day;
+    if (day === undefined) throw new Error(`expected the ${timeZone} day`);
+    const originalQuery = client.query.bind(client) as (...args: unknown[]) => unknown;
+    const guardedQuery = (...args: unknown[]) => {
+      const text = statementText(args[0]);
+      if (text !== undefined && NESTED_TRANSACTION_CONTROL.test(text)) {
+        return Promise.reject(new Error('withDayTransaction forbids nested transaction control'));
+      }
+      return originalQuery(...args);
+    };
+    client.query = guardedQuery as typeof client.query;
+    let result: Result;
+    try {
+      result = await work(day);
+    } finally {
+      client.query = originalQuery as unknown as typeof client.query;
+    }
+    const committed = await client.query('COMMIT');
+    if (committed.command !== 'COMMIT') throw new Error(`COMMIT answered ${committed.command}`);
+    return result;
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => undefined);
+    throw error;
+  }
+}
+
+/**
+ * Runs `work` in a transaction whose PostgreSQL `now()` is one instant, passing the Pacific day
+ * of that instant. A statement that starts with BEGIN, START TRANSACTION, COMMIT, END, ABORT,
+ * PREPARE TRANSACTION, or ROLLBACK without TO from `work` throws; SAVEPOINT, RELEASE and
+ * ROLLBACK [WORK|TRANSACTION] TO are allowed.
+ * Only the leading keyword is checked, so these are not caught:
+ * `/* x *\/ COMMIT`, `-- x\nCOMMIT`, `SELECT 1; COMMIT`.
+ */
+export function withPacificDayTransaction<Result>(
+  client: pg.Client,
+  work: (day: string) => Promise<Result>
+): Promise<Result> {
+  return withDayTransaction(client, 'America/Los_Angeles', work);
+}
+
+/**
+ * Runs `work` in a transaction whose PostgreSQL `now()` is one instant, passing its UTC day.
+ * A statement that starts with BEGIN, START TRANSACTION, COMMIT, END, ABORT,
+ * PREPARE TRANSACTION, or ROLLBACK without TO from `work` throws; SAVEPOINT, RELEASE and
+ * ROLLBACK [WORK|TRANSACTION] TO are allowed.
+ * Only the leading keyword is checked, so these are not caught:
+ * `/* x *\/ COMMIT`, `-- x\nCOMMIT`, `SELECT 1; COMMIT`.
+ */
+export function withUtcDayTransaction<Result>(
+  client: pg.Client,
+  work: (day: string) => Promise<Result>
+): Promise<Result> {
+  return withDayTransaction(client, 'UTC', work);
+}
+
+/** Creates `day` and the next `daysAhead` audit partitions through the explicit-day function. */
+export async function fillAuditPartitions(
+  client: pg.Client,
+  day: string,
+  daysAhead: number
+): Promise<void> {
+  for (;;) {
+    const step = await client.query(
+      `SELECT 1 FROM uts.audit_partition_maintenance_at(
+         ($1::date + time '12:00') AT TIME ZONE 'UTC', $2)
+       WHERE action = 'created'`,
+      [day, daysAhead]
+    );
+    if (step.rowCount !== 1) return;
+  }
+}
+
 export function randomHash(): Buffer {
   return randomBytes(32);
 }

@@ -45,6 +45,7 @@ import {
   insertGatePass,
   sqlStateOf,
   waitForLockWaiters,
+  withPacificDayTransaction,
 } from './harness';
 import { AuthorityFixture, unavailableSsoAuthority } from './sso-stub';
 
@@ -3586,32 +3587,36 @@ describe('email sign-in', () => {
 
   it('B3-30: caps the project-wide daily Play Integrity budget on the Pacific day and keeps its count one-way', async () => {
     const countDecode = () => new IdentityStore(app).drizzle(tx => countEmailStartPlayDecode(tx));
-    await owner.query(
-      `INSERT INTO uts.email_start_play_decode_budget (budget_day, decodes)
-       VALUES ((now() at time zone 'America/Los_Angeles')::date, 4999)`
-    );
-    expect(await countDecode()).toBe(true);
-    expect(await countDecode()).toBe(false);
-    expect(
-      (await owner.query('SELECT decodes FROM uts.email_start_play_decode_budget')).rows
-    ).toEqual([{ decodes: 5000 }]);
+    await withPacificDayTransaction(app, async day => {
+      await owner.query(
+        `INSERT INTO uts.email_start_play_decode_budget (budget_day, decodes)
+         VALUES ($1::date, 4999)`,
+        [day]
+      );
+      expect(await countDecode()).toBe(true);
+      expect(await countDecode()).toBe(false);
+      expect(
+        (await app.query('SELECT decodes FROM uts.email_start_play_decode_budget')).rows
+      ).toEqual([{ decodes: 5000 }]);
+    });
     await expect(
       app.query('UPDATE uts.email_start_play_decode_budget SET decodes = 1')
     ).rejects.toMatchObject({ code: '23514', constraint: 'email_start_play_budget' });
     // A new Pacific day begins its own row at one.
-    await owner.query(
-      `UPDATE uts.email_start_play_decode_budget
-         SET budget_day = (now() at time zone 'America/Los_Angeles')::date - 8`
-    );
-    expect(await countDecode()).toBe(true);
-    expect(
-      (
-        await owner.query(
-          `SELECT decodes FROM uts.email_start_play_decode_budget
-           WHERE budget_day = (now() at time zone 'America/Los_Angeles')::date`
-        )
-      ).rows
-    ).toEqual([{ decodes: 1 }]);
+    await withPacificDayTransaction(app, async day => {
+      await owner.query(`UPDATE uts.email_start_play_decode_budget SET budget_day = $1::date - 8`, [
+        day,
+      ]);
+      expect(await countDecode()).toBe(true);
+      expect(
+        (
+          await app.query(
+            `SELECT decodes FROM uts.email_start_play_decode_budget WHERE budget_day = $1::date`,
+            [day]
+          )
+        ).rows
+      ).toEqual([{ decodes: 1 }]);
+    });
   });
 
   it('answers a capped network before it touches the address, so no limit row or code stop is written', async () => {
@@ -3965,10 +3970,18 @@ describe('privileges and maintenance', () => {
        VALUES ('198.51.100.0/24', 3, now() - interval '2 hours'),
               ('203.0.113.0/24', 3, now() - interval '10 minutes')`
     );
-    await owner.query(
-      `INSERT INTO uts.email_start_play_decode_budget (budget_day, decodes)
-       VALUES ((now() at time zone 'utc')::date - 8, 5), ((now() at time zone 'utc')::date, 5)`
+    const seeded = await owner.query<{ today: string }>(
+      `WITH days AS (SELECT (now() AT TIME ZONE 'utc')::date AS today),
+            inserted AS (
+              INSERT INTO uts.email_start_play_decode_budget (budget_day, decodes)
+              SELECT days.today - 8, 5 FROM days
+              UNION ALL
+              SELECT days.today, 5 FROM days
+            )
+       SELECT days.today::text AS today FROM days`
     );
+    const today = seeded.rows[0]?.today;
+    if (today === undefined) throw new Error('expected the seeded budget day');
     const rows = await maintainProviderSignInRows(new IdentityStore(app));
     expect(rows.map(row => row.kind)).toEqual([
       'sign_in_flows',
@@ -4000,38 +4013,61 @@ describe('privileges and maintenance', () => {
     const budget = await owner.query(
       `SELECT budget_day::text AS day FROM uts.email_start_play_decode_budget`
     );
-    const today = await owner.query(`SELECT ((now() at time zone 'utc')::date)::text AS day`);
-    expect(budget.rows).toEqual(today.rows);
+    expect(budget.rows).toEqual([{ day: today }]);
   });
 
   it('B3-29 and B3-30: keeps a device-proof row while its day is live and a Play decode day for a week', async () => {
+    const accountId = await insertAccount(owner);
+    const pacificDay = async (): Promise<string> => {
+      const result = await owner.query<{ day: string }>(
+        `SELECT (now() AT TIME ZONE 'America/Los_Angeles')::date::text AS day`
+      );
+      const day = result.rows[0]?.day;
+      if (day === undefined) throw new Error('expected the Pacific day');
+      return day;
+    };
+    const before = await pacificDay();
     await owner.query(
       `INSERT INTO uts.network_email_start_attestations
          (client_network, attempts, window_started_at, day_started_at, day_attempts)
        VALUES ('192.0.2.0/24', 3, now() - interval '2 hours', now() - interval '2 hours', 3),
               ('198.51.100.0/24', 3, now() - interval '2 hours', now() - interval '25 hours', 9)`
     );
-    const accountId = await insertAccount(owner);
     await owner.query(
       `INSERT INTO uts.play_decode_budget (scope, key, day, decodes)
-       VALUES ('account', $1, (now() AT TIME ZONE 'America/Los_Angeles')::date - 8, 4),
-              ('account', $1, (now() AT TIME ZONE 'America/Los_Angeles')::date - 7, 4),
-              ('account', $1, (now() AT TIME ZONE 'America/Los_Angeles')::date, 4)`,
-      [accountId]
+       VALUES ('account', $1, $2::date - 8, 4),
+              ('account', $1, $2::date - 7, 4),
+              ('account', $1, $2::date, 4)`,
+      [accountId, before]
     );
     const rows = await maintainProviderSignInRows(new IdentityStore(app));
-    expect(rows.find(row => row.kind === 'play_decode_budget')?.deleted).toBe(1);
+    const deleted = rows.find(row => row.kind === 'play_decode_budget')?.deleted;
+    const after = await pacificDay();
     const attestations = await owner.query(
       `SELECT client_network::text AS network FROM uts.network_email_start_attestations
        WHERE client_network IN ('192.0.2.0/24', '198.51.100.0/24')`
     );
     expect(attestations.rows).toEqual([{ network: '192.0.2.0/24' }]);
-    const days = await owner.query<{ age: number }>(
-      `SELECT (now() AT TIME ZONE 'America/Los_Angeles')::date - day AS age
+    const days = await owner.query<{ age: number; decodes: number }>(
+      `SELECT $2::date - day AS age, decodes
        FROM uts.play_decode_budget WHERE scope = 'account' AND key = $1 ORDER BY day`,
-      [accountId]
+      [accountId, before]
     );
-    expect(days.rows).toEqual([{ age: 7 }, { age: 0 }]);
+    const outcome = { deleted, rows: days.rows };
+    const samePacificDay = {
+      deleted: 1,
+      rows: [
+        { age: 7, decodes: 4 },
+        { age: 0, decodes: 4 },
+      ],
+    };
+    if (after === before) {
+      expect(outcome).toEqual(samePacificDay);
+    } else {
+      expect([samePacificDay, { deleted: 2, rows: [{ age: 0, decodes: 4 }] }]).toContainEqual(
+        outcome
+      );
+    }
   });
 });
 

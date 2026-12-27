@@ -7,14 +7,11 @@ import {
   insertBrowserSession,
   insertGatePass,
   randomHash,
+  sqlStateInSavepoint,
   sqlStateOf,
+  withPacificDayTransaction,
 } from './harness';
-import {
-  INSUFFICIENT_PRIVILEGE,
-  PACIFIC_DAY,
-  db,
-  usePrivilegesDatabase,
-} from './privileges-helpers';
+import { INSUFFICIENT_PRIVILEGE, db, usePrivilegesDatabase } from './privileges-helpers';
 
 usePrivilegesDatabase();
 
@@ -63,59 +60,69 @@ describe('Wave 2 schema', () => {
     const app = await db.connect('uts_app_a');
     await owner.query(`DELETE FROM uts.play_decode_budget WHERE scope = 'project'`);
     const account = `oauth/test-${randomUUID()}`;
-    const insert = (scope: string, key: string, day: string, decodes: number) =>
-      app.query(
-        `INSERT INTO uts.play_decode_budget (scope, key, day, decodes) VALUES ($1, $2, ${day}, $3)`,
-        [scope, key, decodes]
-      );
-    await insert('account', account, PACIFIC_DAY, 1);
-    await insert('project', 'exchange', PACIFIC_DAY, 1);
-    for (const [scope, key, day, decodes] of [
-      ['project', 'other', PACIFIC_DAY, 1],
-      ['account', '', PACIFIC_DAY, 1],
-      ['account', 'x'.repeat(256), PACIFIC_DAY, 1],
-      ['device', randomUUID(), PACIFIC_DAY, 1],
-      ['account', randomUUID(), PACIFIC_DAY, 2],
-      ['account', randomUUID(), `${PACIFIC_DAY} - 1`, 1],
-      ['account', randomUUID(), `${PACIFIC_DAY} + 1`, 1],
-    ] as const) {
-      expect(await sqlStateOf(() => insert(scope, key, day, decodes))).toBe('23514');
-    }
+    await withPacificDayTransaction(app, async day => {
+      const insert = (scope: string, key: string, offset: number, decodes: number) =>
+        app.query(
+          `INSERT INTO uts.play_decode_budget (scope, key, day, decodes)
+           VALUES ($1, $2, $3::date + $4::integer, $5)`,
+          [scope, key, day, offset, decodes]
+        );
+      await insert('account', account, 0, 1);
+      await insert('project', 'exchange', 0, 1);
+      for (const [scope, key, offset, decodes] of [
+        ['project', 'other', 0, 1],
+        ['account', '', 0, 1],
+        ['account', 'x'.repeat(256), 0, 1],
+        ['device', randomUUID(), 0, 1],
+        ['account', randomUUID(), 0, 2],
+        ['account', randomUUID(), -1, 1],
+        ['account', randomUUID(), 1, 1],
+      ] as const) {
+        expect(await sqlStateInSavepoint(app, () => insert(scope, key, offset, decodes))).toBe(
+          '23514'
+        );
+      }
 
-    const raise = (by: number) =>
-      app.query(
-        `UPDATE uts.play_decode_budget SET decodes = decodes + $2
-         WHERE scope = 'account' AND key = $1`,
-        [account, by]
-      );
-    expect((await raise(1)).rowCount).toBe(1);
-    for (const by of [0, 2, -1]) expect(await sqlStateOf(() => raise(by))).toBe('23514');
-    expect(
-      await sqlStateOf(() =>
-        app.query('UPDATE uts.play_decode_budget SET key = key WHERE key = $1', [account])
-      )
-    ).toBe(INSUFFICIENT_PRIVILEGE);
+      const raise = (by: number) =>
+        app.query(
+          `UPDATE uts.play_decode_budget SET decodes = decodes + $2
+           WHERE scope = 'account' AND key = $1`,
+          [account, by]
+        );
+      expect((await raise(1)).rowCount).toBe(1);
+      for (const by of [0, 2, -1]) {
+        expect(await sqlStateInSavepoint(app, () => raise(by))).toBe('23514');
+      }
+      expect(
+        await sqlStateInSavepoint(app, () =>
+          app.query('UPDATE uts.play_decode_budget SET key = key WHERE key = $1', [account])
+        )
+      ).toBe(INSUFFICIENT_PRIVILEGE);
 
-    await owner.query(
-      `INSERT INTO uts.play_decode_budget (scope, key, day, decodes)
-       VALUES ('account', $1, ${PACIFIC_DAY} - 7, 5), ('account', $1, ${PACIFIC_DAY} - 8, 5)`,
-      [account]
-    );
-    const remove = (day: string) =>
-      app.query(`DELETE FROM uts.play_decode_budget WHERE key = $1 AND day = ${day}`, [account]);
-    for (const day of [PACIFIC_DAY, `${PACIFIC_DAY} - 7`]) {
-      expect(await sqlStateOf(() => remove(day))).toBe('23514');
-    }
-    expect((await remove(`${PACIFIC_DAY} - 8`)).rowCount).toBe(1);
-    const left = await owner.query<{ age: number; decodes: number }>(
-      `SELECT ${PACIFIC_DAY} - day AS age, decodes FROM uts.play_decode_budget
-       WHERE key = $1 ORDER BY day DESC`,
-      [account]
-    );
-    expect(left.rows).toEqual([
-      { age: 0, decodes: 2 },
-      { age: 7, decodes: 5 },
-    ]);
+      await owner.query(
+        `INSERT INTO uts.play_decode_budget (scope, key, day, decodes)
+         VALUES ('account', $1, $2::date - 7, 5), ('account', $1, $2::date - 8, 5)`,
+        [account, day]
+      );
+      const remove = (offset: number) =>
+        app.query(
+          `DELETE FROM uts.play_decode_budget WHERE key = $1 AND day = $2::date + $3::integer`,
+          [account, day, offset]
+        );
+      for (const offset of [0, -7]) {
+        expect(await sqlStateInSavepoint(app, () => remove(offset))).toBe('23514');
+      }
+      expect((await remove(-8)).rowCount).toBe(1);
+      const left = await app.query<{ age: number; decodes: number }>(
+        `SELECT $2::date - day AS age, decodes FROM uts.play_decode_budget
+         WHERE key = $1 ORDER BY day DESC`,
+        [account, day]
+      );
+      expect(left.rows).toEqual([
+        { age: 0, decodes: 2 },
+        { age: 7, decodes: 5 },
+      ]);
+    });
   });
 
   it('keeps a sidebar grant tombstone insert-only, with its binding unreadable to the app', async () => {
@@ -516,29 +523,51 @@ describe('Wave 2 Pacific calendar', () => {
     const owner = await db.connectAsOwner();
     const app = await db.connect('uts_app_b');
     await owner.query('DELETE FROM uts.email_start_play_decode_budget');
-    await app.query(
-      `INSERT INTO uts.email_start_play_decode_budget (budget_day, decodes)
-       VALUES (${PACIFIC_DAY}, 1)`
-    );
-    for (const statement of [
-      `INSERT INTO uts.email_start_play_decode_budget (budget_day, decodes)
-       VALUES (${PACIFIC_DAY} - 1, 1)`,
-      `INSERT INTO uts.email_start_play_decode_budget (budget_day, decodes)
-       VALUES (${PACIFIC_DAY} + 1, 1)`,
-      `UPDATE uts.email_start_play_decode_budget SET decodes = decodes + 2
-       WHERE budget_day = ${PACIFIC_DAY}`,
-      `UPDATE uts.email_start_play_decode_budget SET decodes = 1 WHERE budget_day = ${PACIFIC_DAY}`,
-    ]) {
-      expect(await sqlStateOf(() => app.query(statement))).toBe('23514');
-    }
-    expect(
-      (
-        await app.query(
-          `UPDATE uts.email_start_play_decode_budget SET decodes = decodes + 1
-           WHERE budget_day = ${PACIFIC_DAY}`
+    await withPacificDayTransaction(app, async day => {
+      await app.query(
+        `INSERT INTO uts.email_start_play_decode_budget (budget_day, decodes)
+         VALUES ($1::date, 1)`,
+        [day]
+      );
+      for (const offset of [-1, 1]) {
+        expect(
+          await sqlStateInSavepoint(app, () =>
+            app.query(
+              `INSERT INTO uts.email_start_play_decode_budget (budget_day, decodes)
+               VALUES ($1::date + $2::integer, 1)`,
+              [day, offset]
+            )
+          )
+        ).toBe('23514');
+      }
+      expect(
+        await sqlStateInSavepoint(app, () =>
+          app.query(
+            `UPDATE uts.email_start_play_decode_budget SET decodes = decodes + 2
+             WHERE budget_day = $1::date`,
+            [day]
+          )
         )
-      ).rowCount
-    ).toBe(1);
+      ).toBe('23514');
+      expect(
+        await sqlStateInSavepoint(app, () =>
+          app.query(
+            `UPDATE uts.email_start_play_decode_budget SET decodes = 1
+             WHERE budget_day = $1::date`,
+            [day]
+          )
+        )
+      ).toBe('23514');
+      expect(
+        (
+          await app.query(
+            `UPDATE uts.email_start_play_decode_budget SET decodes = decodes + 1
+             WHERE budget_day = $1::date`,
+            [day]
+          )
+        ).rowCount
+      ).toBe(1);
+    });
   });
 });
 

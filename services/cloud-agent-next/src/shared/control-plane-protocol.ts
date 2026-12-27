@@ -44,7 +44,10 @@ import { bitbucketReviewTargetSchema } from './bitbucket-review-target.js';
 import { AssistantUnknownSubtypeSchema } from './assistant-unknown-subtype.js';
 import { sandboxTerminalIdSchema, sandboxTerminalSizeSchema } from './sandbox-terminal-protocol.js';
 
-const cloudAgentWorktreeIdSchema = z.templateLiteral(['worktree_', z.uuid()]);
+import {
+  workspaceSessionIdSchema,
+  worktreeIdSchema as cloudAgentWorktreeIdSchema,
+} from './kilo-session-id.js';
 
 export const CONTROL_PLANE_PROTOCOL_VERSION = 3;
 
@@ -2392,7 +2395,7 @@ export const sandboxPrepareSpecSchema = z
   .object({
     workspaceId: cloudAgentWorktreeIdSchema,
     /** Session identity reserved for the workspace's first chat. */
-    sessionId: z.templateLiteral(['workspace_', z.uuid()]),
+    sessionId: workspaceSessionIdSchema,
     directory: z.string().min(1).max(1024),
     /** Canonical root alias for relative paths and the default process cwd. */
     rootAlias: z.literal('/workspace'),
@@ -2452,7 +2455,7 @@ export type SandboxPrepareResult = z.infer<typeof sandboxPrepareResultSchema>;
  */
 export const sandboxPrepareCredentialsSchema = z
   .object({
-    sessionId: z.templateLiteral(['workspace_', z.uuid()]),
+    sessionId: workspaceSessionIdSchema,
     git: z
       .object({
         token: z.string().min(1).max(4096),

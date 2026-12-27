@@ -14,9 +14,11 @@ export const sessionIdSchema = z
   .startsWith(KILO_SESSION_ID_PREFIX)
   .length(KILO_SESSION_ID_LENGTH);
 
-function escapeRegExp(value: string): string {
+export function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
+
+export const KILO_SESSION_ID_PREFIX_PATTERN = escapeRegExp(KILO_SESSION_ID_PREFIX);
 
 /**
  * `ses_`, a descending 12-hex-character time prefix, then 14 base62 characters.
@@ -68,10 +70,13 @@ export function generateKiloSessionId(): string {
 export const WORKTREE_ID_PREFIX = 'worktree_';
 export const WORKSPACE_SESSION_ID_PREFIX = 'workspace_';
 
-export const workspaceAnchorSessionIdSchema = z.templateLiteral([
-  WORKSPACE_SESSION_ID_PREFIX,
-  z.uuid(),
-]);
+export const WORKTREE_ID_PREFIX_PATTERN = escapeRegExp(WORKTREE_ID_PREFIX);
+export const WORKSPACE_SESSION_ID_PREFIX_PATTERN = escapeRegExp(WORKSPACE_SESSION_ID_PREFIX);
+
+export const workspaceSessionIdSchema = z.templateLiteral([WORKSPACE_SESSION_ID_PREFIX, z.uuid()]);
+export const worktreeIdSchema = z.templateLiteral([WORKTREE_ID_PREFIX, z.uuid()]);
+
+export const workspaceAnchorSessionIdSchema = workspaceSessionIdSchema;
 
 /**
  * The canonical ID of the first chat attached to a workspace. A worktree is

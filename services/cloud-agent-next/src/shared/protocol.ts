@@ -1,3 +1,4 @@
+import { WORKSPACE_SESSION_ID_PREFIX_PATTERN } from './kilo-session-id';
 import type { SlashCommandCatalogStatus, SlashCommandInfo } from './slash-commands.js';
 
 /**
@@ -320,5 +321,6 @@ export type CommandsAvailableData = {
  * Regex for validating session IDs (`workspace_<uuid>`).
  * Shared between worker (zod schema) and wrapper (defense-in-depth validation).
  */
-export const SESSION_ID_RE =
-  /^workspace_[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+export const SESSION_ID_RE = new RegExp(
+  `^${WORKSPACE_SESSION_ID_PREFIX_PATTERN}[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`
+);

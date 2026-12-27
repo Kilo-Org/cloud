@@ -2,22 +2,27 @@ import { z } from 'zod';
 
 import {
   KILO_SESSION_ID_PREFIX,
+  KILO_SESSION_ID_PREFIX_PATTERN,
   WORKSPACE_SESSION_ID_PREFIX,
+  WORKSPACE_SESSION_ID_PREFIX_PATTERN,
   WORKTREE_ID_PREFIX,
+  WORKTREE_ID_PREFIX_PATTERN,
+  escapeRegExp,
+  workspaceSessionIdSchema,
+  worktreeIdSchema,
 } from './kilo-session-id';
 
-export { KILO_SESSION_ID_PREFIX, WORKSPACE_SESSION_ID_PREFIX, WORKTREE_ID_PREFIX };
+export {
+  KILO_SESSION_ID_PREFIX,
+  KILO_SESSION_ID_PREFIX_PATTERN,
+  WORKSPACE_SESSION_ID_PREFIX,
+  WORKSPACE_SESSION_ID_PREFIX_PATTERN,
+  WORKTREE_ID_PREFIX,
+  WORKTREE_ID_PREFIX_PATTERN,
+};
 
 export const CONTROL_PLANE_SESSION_PREFIX = WORKSPACE_SESSION_ID_PREFIX;
 export const RETIRED_CLOUD_AGENT_SESSION_PREFIXES = ['sess_', 'agent_'] as const;
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-export const KILO_SESSION_ID_PREFIX_PATTERN = escapeRegExp(KILO_SESSION_ID_PREFIX);
-export const WORKSPACE_SESSION_ID_PREFIX_PATTERN = escapeRegExp(WORKSPACE_SESSION_ID_PREFIX);
-export const WORKTREE_ID_PREFIX_PATTERN = escapeRegExp(WORKTREE_ID_PREFIX);
 
 /** The two directory kinds a Cloud Agent workspace root can end with. */
 export const CLOUD_AGENT_WORKSPACE_KIND_PATTERN = String.raw`(?:sessions|worktrees)`;
@@ -44,10 +49,10 @@ export const CLOUD_AGENT_SESSION_ID_PATTERN = `${WORKSPACE_SESSION_ID_PREFIX_PAT
  * it was created with, including ids minted before this shape, so
  * `cloudAgentSessionScopeAssertionSchema` reads one loosely on purpose.
  */
-export const cloudAgentSessionIdSchema = z.templateLiteral([WORKSPACE_SESSION_ID_PREFIX, z.uuid()]);
+export const cloudAgentSessionIdSchema = workspaceSessionIdSchema;
 export type CloudAgentSessionId = z.infer<typeof cloudAgentSessionIdSchema>;
 
-export const cloudAgentWorktreeIdSchema = z.templateLiteral([WORKTREE_ID_PREFIX, z.uuid()]);
+export const cloudAgentWorktreeIdSchema = worktreeIdSchema;
 export type CloudAgentWorktreeId = z.infer<typeof cloudAgentWorktreeIdSchema>;
 
 /**

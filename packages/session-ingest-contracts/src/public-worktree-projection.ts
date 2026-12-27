@@ -42,9 +42,9 @@ const BOTH_MARKERS_PATTERN = new RegExp(
   'i'
 );
 
-const WORKTREE_NAME_PATTERN = /worktree_/i;
+const WORKTREE_NAME_PATTERN = new RegExp(WORKTREE_ID_PREFIX_PATTERN, 'i');
 const SESSION_NAME_PATTERN = /sessions/i;
-const BOTH_NAMES_PATTERN = /worktree_|sessions/i;
+const BOTH_NAMES_PATTERN = new RegExp(`${WORKTREE_ID_PREFIX_PATTERN}|sessions`, 'i');
 const WORKSPACE_NAME_PATTERN = /workspace/i;
 // Unified, strictly O(1)-bounded left boundary for embedded Cloud Agent roots
 // (both UUID and non-UUID). Accepts prose/punctuation/diff/mention delimiters,
@@ -166,7 +166,10 @@ function hasPrivateMarker(text: string, pattern: RegExp): boolean {
   return text.includes('%') && pattern.test(safeDecodePercent(text));
 }
 
-const RAW_SUFFIX_PATTERN = /(?:worktree_[A-Za-z0-9._-]+|sessions\/[A-Za-z0-9._-]+)((?:\/[^/]*)*)$/i;
+const RAW_SUFFIX_PATTERN = new RegExp(
+  `(?:${WORKTREE_ID_PREFIX_PATTERN}[A-Za-z0-9._-]+|sessions\\/[A-Za-z0-9._-]+)((?:\\/[^/]*)*)$`,
+  'i'
+);
 const UNSAFE_RAW_SUFFIX_PATTERN = /(?:^|\/)(?:\.\.?)(?:\/|$)|%2e|%2f/i;
 
 function replacePathToken(

@@ -9,7 +9,17 @@ import {
   SECURITY_FINDING_AUDIT_OWNER_REQUIRED_MESSAGE,
   hasSupersededFindingIgnoredReason,
 } from '@kilocode/worker-utils/security-finding-audit';
-import { SecretUnavailableError } from '@kilocode/secrets-client';
+import {
+  isSecretUnavailableReason,
+  legacyBindingNotConfiguredMessage,
+  SecretUnavailableError,
+  WORKER_SECRETS_CONFIG_ERROR_MESSAGES,
+  WorkerSecretsConfigError,
+} from '@kilocode/secrets-client';
+import {
+  BROKER_PROOF_CONFIG_ERROR_MESSAGES,
+  BrokerProofConfigError,
+} from '@kilocode/sts-contracts';
 import { z } from 'zod';
 import {
   getActiveAnalysisAttemptToken,
@@ -23,7 +33,10 @@ import {
 } from './analysis-start-lifecycle.js';
 import { hashToken, verifyAnalysisCallbackAttempt } from './callback-attempt.js';
 import { logger, sanitizedExceptionName } from './logger.js';
-import { readSecurityAutoAnalysisSecret } from './secrets';
+import {
+  readSecurityAutoAnalysisSecret,
+  SECURITY_AUTO_ANALYSIS_SECRET_CONFIG_ERROR_MESSAGES,
+} from './secrets';
 import { generateTriageToken } from './token.js';
 import { extractSandboxAnalysis as runSandboxExtraction } from './extraction.js';
 import {
@@ -196,26 +209,20 @@ export type AnalysisCallbackErrorClassification = {
   httpStatus?: number;
 };
 
-const SECRET_UNAVAILABLE_REASONS = new Set(['missing', 'not_granted', 'denied', 'unavailable']);
 const SQLSTATE_PATTERN = /^[0-9A-Z]{5}$/;
 const BOUNDED_ERROR_CODE_PATTERN = /^[A-Z][A-Z0-9_]{1,31}$/;
 const DETERMINISTIC_SQLSTATE_PATTERN = /^(?:22|23|42)/;
 const TRANSIENT_SQLSTATE_PATTERN = /^(?:08|40|53|57|58|XX)/;
+const DATABASE_NOT_CONFIGURED_MESSAGE = 'database_not_configured';
 const CONFIGURATION_ERROR_MESSAGES = new Set([
-  'ENVIRONMENT must be "production" or "development"',
-  'production requires the STS service binding',
-  'database_not_configured',
-  'Cannot read secrets: the STS service binding is missing',
-  'INTERNAL_API_SECRET is only served by the development Secrets Store profile',
-  'workerSecretsFor called with mismatched broker proof options for one binding',
-  'broker proof caller is not a workload name',
-  'broker proof environment is not an STS environment',
-  'STS_BROKER_CALLER_HMAC_KEY is missing',
-  'STS_BROKER_CALLER_HMAC_KEY is malformed',
+  ...Object.values(BROKER_PROOF_CONFIG_ERROR_MESSAGES),
+  ...Object.values(WORKER_SECRETS_CONFIG_ERROR_MESSAGES),
+  ...Object.values(SECURITY_AUTO_ANALYSIS_SECRET_CONFIG_ERROR_MESSAGES),
+  DATABASE_NOT_CONFIGURED_MESSAGE,
+  legacyBindingNotConfiguredMessage('NEXTAUTH_SECRET'),
+  legacyBindingNotConfiguredMessage('CALLBACK_TOKEN_SECRET'),
+  legacyBindingNotConfiguredMessage('INTERNAL_API_SECRET'),
 ]);
-const CONFIGURATION_ERROR_MESSAGE_PATTERNS = [
-  /^(?:NEXTAUTH_SECRET|CALLBACK_TOKEN_SECRET|INTERNAL_API_SECRET) is not configured$/,
-];
 const AUDIT_INVARIANT_MESSAGES = new Set([
   SECURITY_FINDING_AUDIT_OWNER_REQUIRED_MESSAGE,
   // Legacy messages from in-flight deployments predating the shared helper.
@@ -227,7 +234,7 @@ const AUDIT_INVARIANT_MESSAGES = new Set([
 
 function boundedErrorCode(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
-  if (SECRET_UNAVAILABLE_REASONS.has(value)) return value;
+  if (isSecretUnavailableReason(value)) return value;
   if (SQLSTATE_PATTERN.test(value) || BOUNDED_ERROR_CODE_PATTERN.test(value)) return value;
   return undefined;
 }
@@ -281,11 +288,7 @@ function httpStatusFromEntry(entry: Record<string, unknown>): number | undefined
 }
 
 function isConfigurationErrorMessage(message: unknown): boolean {
-  return (
-    typeof message === 'string' &&
-    (CONFIGURATION_ERROR_MESSAGES.has(message) ||
-      CONFIGURATION_ERROR_MESSAGE_PATTERNS.some(pattern => pattern.test(message)))
-  );
+  return typeof message === 'string' && CONFIGURATION_ERROR_MESSAGES.has(message);
 }
 
 function isRetryableHttpStatus(status: number): boolean {
@@ -318,8 +321,11 @@ export function classifyAnalysisCallbackError(
         ...classified,
         reason: 'secret_unavailable',
         retryable: entry.retryable,
-        errorCode: SECRET_UNAVAILABLE_REASONS.has(entry.reason) ? entry.reason : errorCode,
+        errorCode: isSecretUnavailableReason(entry.reason) ? entry.reason : errorCode,
       };
+    }
+    if (entry instanceof BrokerProofConfigError || entry instanceof WorkerSecretsConfigError) {
+      return { ...classified, reason: 'configuration_error', retryable: false };
     }
     if (
       entry instanceof UpstreamResponseValidationError ||
@@ -971,7 +977,7 @@ async function settleDeterministicCallbackFailure(params: {
   ctx?: ExecutionContext;
 }): Promise<'settled' | 'no-active-attempt'> {
   const connectionString = params.env.HYPERDRIVE?.connectionString;
-  if (!connectionString) throw new Error('database_not_configured');
+  if (!connectionString) throw new Error(DATABASE_NOT_CONFIGURED_MESSAGE);
   const db = getWorkerDb(connectionString, { statement_timeout: 30_000 });
   const attemptToken =
     params.attemptToken ?? (await getActiveAnalysisAttemptToken(db, params.findingId)) ?? undefined;

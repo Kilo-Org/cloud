@@ -1,5 +1,6 @@
 import { stsBrokerProof, type Env } from './env';
 import {
+  isSecretUnavailableReason,
   SecretUnavailableError,
   workerSecretsFor,
   type SecretsExecutionContext,
@@ -171,8 +172,6 @@ export const UPSTREAM_UNAVAILABLE: InternalReadProxyServiceError = {
   retryAfterSeconds: 10,
 };
 
-const SECRET_UNAVAILABLE_REASONS = new Set(['missing', 'not_granted', 'denied', 'unavailable']);
-
 /** Structured, bounded attribution for a failed STS secret-bundle read (no secret values). */
 function logSecretBundleReadFailed(
   names: readonly InternalReadProxySecretName[],
@@ -184,7 +183,7 @@ function logSecretBundleReadFailed(
     error: error instanceof Error ? error.name : 'Error',
   };
   if (error instanceof SecretUnavailableError) {
-    record.reason = SECRET_UNAVAILABLE_REASONS.has(error.reason) ? error.reason : 'unknown';
+    record.reason = isSecretUnavailableReason(error.reason) ? error.reason : 'unknown';
     record.code = typeof error.code === 'string' ? error.code : 'unknown';
     record.retryable = error.retryable === true;
     if (typeof error.retryAfterSeconds === 'number' && Number.isFinite(error.retryAfterSeconds)) {

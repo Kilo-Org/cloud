@@ -1,4 +1,14 @@
-import { SecretUnavailableError } from '@kilocode/secrets-client';
+import {
+  legacyBindingNotConfiguredMessage,
+  SecretUnavailableError,
+  WORKER_SECRETS_CONFIG_ERROR_MESSAGES,
+  WorkerSecretsConfigError,
+} from '@kilocode/secrets-client';
+import {
+  BROKER_PROOF_CONFIG_ERROR_MESSAGES,
+  BrokerProofConfigError,
+  type BrokerProofConfigErrorCode,
+} from '@kilocode/sts-contracts';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   persistSandboxAnalysisForAttempt,
@@ -21,6 +31,7 @@ import {
 import { logger } from './logger.js';
 import { dispatchSecurityLifecycleEventForFinding } from './remediation.js';
 import { SessionIngestHttpError, UpstreamResponseValidationError } from './session-result.js';
+import { SECURITY_AUTO_ANALYSIS_SECRET_CONFIG_ERROR_MESSAGES } from './secrets.js';
 
 const failedPayload = {
   sessionId: 'session-123',
@@ -1520,6 +1531,61 @@ describe('classifyAnalysisCallbackError', () => {
       reason: 'configuration_error',
       retryable: false,
     });
+  });
+
+  it('classifies every owner-provided configuration message as non-retryable', () => {
+    const messages = [
+      ...Object.values(BROKER_PROOF_CONFIG_ERROR_MESSAGES),
+      ...Object.values(WORKER_SECRETS_CONFIG_ERROR_MESSAGES),
+      ...Object.values(SECURITY_AUTO_ANALYSIS_SECRET_CONFIG_ERROR_MESSAGES),
+      legacyBindingNotConfiguredMessage('NEXTAUTH_SECRET'),
+      legacyBindingNotConfiguredMessage('CALLBACK_TOKEN_SECRET'),
+      legacyBindingNotConfiguredMessage('INTERNAL_API_SECRET'),
+      'database_not_configured',
+    ];
+    for (const message of messages) {
+      expect(classifyAnalysisCallbackError(new Error(message), 'callback_finalization')).toEqual({
+        stage: 'callback_finalization',
+        reason: 'configuration_error',
+        retryable: false,
+        exceptionName: 'Error',
+      });
+    }
+  });
+
+  it('classifies structured broker proof errors with their bounded codes', () => {
+    const codes: BrokerProofConfigErrorCode[] = [
+      'BROKER_PROOF_KEY_MISSING',
+      'BROKER_PROOF_KEY_MALFORMED',
+      'BROKER_PROOF_CALLER_INVALID',
+      'BROKER_PROOF_ENVIRONMENT_INVALID',
+    ];
+    for (const code of codes) {
+      expect(
+        classifyAnalysisCallbackError(new BrokerProofConfigError(code), 'callback_finalization')
+      ).toEqual({
+        stage: 'callback_finalization',
+        reason: 'configuration_error',
+        retryable: false,
+        exceptionName: 'BrokerProofConfigError',
+        errorCode: code,
+      });
+    }
+  });
+
+  it('classifies structured worker secrets config errors with their bounded codes', () => {
+    const codes = ['STS_BINDING_MISSING', 'BROKER_PROOF_MISMATCH'] as const;
+    for (const code of codes) {
+      expect(
+        classifyAnalysisCallbackError(new WorkerSecretsConfigError(code), 'callback_finalization')
+      ).toEqual({
+        stage: 'callback_finalization',
+        reason: 'configuration_error',
+        retryable: false,
+        exceptionName: 'WorkerSecretsConfigError',
+        errorCode: code,
+      });
+    }
   });
 });
 

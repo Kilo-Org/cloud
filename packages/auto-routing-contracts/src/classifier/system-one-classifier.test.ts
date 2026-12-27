@@ -283,6 +283,64 @@ describe('classifyWithSystemOne', () => {
     });
   });
 
+  it('rejects route probabilities whose keys are not exact taxonomy criteria', async () => {
+    mockFetch(
+      Response.json({
+        id: 'gen-7',
+        model: 'typesafe/jev-1.13',
+        answers: answers({ 'debugging/bug_fixing/extra': 1 }),
+        usage: { input_tokens: 10, output_tokens: 0, cost: 0.00017 },
+      })
+    );
+
+    await expect(classifyWithSystemOne(client, input, 'typesafe/jev-1.13')).rejects.toMatchObject({
+      failureStage: 'invalid_response',
+      cost: 0.00017,
+    });
+  });
+
+  it('ignores non-taxonomy route keys when summing task probabilities', async () => {
+    mockFetch(
+      Response.json({
+        id: 'gen-8',
+        model: 'typesafe/jev-1.13',
+        answers: answers({
+          'implementation/feature_development': 0.4,
+          'debugging/bug_fixing/extra': 0.6,
+        }),
+        usage: { input_tokens: 10, output_tokens: 0, cost: 0.00011 },
+      })
+    );
+
+    const result = await classifyWithSystemOne(client, input, 'typesafe/jev-1.13');
+
+    expect(result.classification).toMatchObject({
+      taskType: 'implementation',
+      subtaskType: 'feature_development',
+    });
+  });
+
+  it('ignores non-taxonomy route keys when selecting the subtype', async () => {
+    mockFetch(
+      Response.json({
+        id: 'gen-9',
+        model: 'typesafe/jev-1.13',
+        answers: answers({
+          'debugging/bug_fixing': 0.4,
+          'debugging/root_cause_analysis/extra': 0.6,
+        }),
+        usage: { input_tokens: 10, output_tokens: 0, cost: 0.00013 },
+      })
+    );
+
+    const result = await classifyWithSystemOne(client, input, 'typesafe/jev-1.13');
+
+    expect(result.classification).toMatchObject({
+      taskType: 'debugging',
+      subtaskType: 'bug_fixing',
+    });
+  });
+
   it('rejects an answer outside the taxonomy', async () => {
     mockFetch(
       Response.json({

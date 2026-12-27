@@ -14,6 +14,7 @@ import {
   cloudAgentWorktreeIdSchema as WorktreeIdSchema,
   cloudAgentWorktreeLocationSchema,
   CONTROL_PLANE_SESSION_PREFIX as SESSION_PREFIX,
+  MAX_GIT_BRANCH_LENGTH,
   WORKTREE_ID_PREFIX as WT,
   workspaceAnchorSessionId,
 } from '@kilocode/session-ingest-contracts';
@@ -849,7 +850,7 @@ async function repositoryDefaultBranch(
   }
   const body = (await response.json().catch(() => null)) as { default_branch?: unknown } | null;
   const branch = body?.default_branch;
-  if (typeof branch !== 'string' || branch.length === 0 || branch.length > 256) {
+  if (typeof branch !== 'string' || branch.length === 0 || branch.length > MAX_GIT_BRANCH_LENGTH) {
     throw unavailable(
       'repository_default_branch_unavailable',
       'The repository default branch is unavailable',

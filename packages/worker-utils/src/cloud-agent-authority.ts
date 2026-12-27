@@ -6,6 +6,7 @@ import {
   cloudAgentWorktreeIdSchema,
   fullCommitShaCaseInsensitiveSchema,
   isWorkspaceAnchorSessionId,
+  MAX_GIT_BRANCH_LENGTH,
   MESSAGE_ID_PATTERN,
   sessionIdSchema,
   toolDisplayModeSchema,
@@ -157,7 +158,7 @@ const childTarget = z.object({ cloudAgentSessionId: cloudAgentSessionIdSchema })
 const childSessionTarget = z.object({ sessionId: cloudAgentSessionIdSchema }).strict();
 const discoveryInput = z.object({ forceRefresh: z.boolean().optional() }).strict();
 const branchOperationInput = childTarget.extend({
-  baseBranch: z.string().min(1).max(256).optional(),
+  baseBranch: z.string().min(1).max(MAX_GIT_BRANCH_LENGTH).optional(),
   upstreamSha: fullCommitShaCaseInsensitiveSchema.optional(),
 });
 

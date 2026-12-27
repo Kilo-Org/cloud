@@ -23,7 +23,7 @@ import { webSearchProviderSchema } from './web-search-provider.js';
 import { customerBillingFailureSchema } from './cloud-agent-billing.js';
 import type { CloudAgentRunContainer } from '@kilocode/worker-utils/cloud-agent-queue-report';
 import { RUNTIME_HARNESSES } from './control-plane-runtime-contract.js';
-import { optionalReviewBaseBranchSchema } from './git-branch.js';
+import { MAX_GIT_BRANCH_LENGTH, optionalReviewBaseBranchSchema } from './git-branch.js';
 import {
   branchSelectionFields,
   gitAuthorSchema,
@@ -1256,7 +1256,7 @@ export const controlPlaneWrapperOutcomeSchema = controlPlaneOutcomeSchema.safeEx
    * as the workspace's observed branch; it never changes the requested
    * upstream branch that gates auto-commit on main/master.
    */
-  branch: z.string().min(1).max(256).optional(),
+  branch: z.string().min(1).max(MAX_GIT_BRANCH_LENGTH).optional(),
   /** The repository whose branch was observed; absent for a legacy single root. */
   branchRepoFullName: z.string().min(1).max(500).optional(),
 });
@@ -1270,7 +1270,7 @@ export type ControlPlaneWrapperOutcome = z.infer<typeof controlPlaneWrapperOutco
 export const controlPlaneOutcomeDiagnosticSchema = z
   .object({
     assistantUnknownSubtype: AssistantUnknownSubtypeSchema.optional(),
-    branch: z.string().min(1).max(256).optional(),
+    branch: z.string().min(1).max(MAX_GIT_BRANCH_LENGTH).optional(),
     branchRepoFullName: z.string().min(1).max(500).optional(),
   })
   .strict();

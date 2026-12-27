@@ -1,3 +1,4 @@
+import { SESSION_TITLE_MAX_CHARS } from '@kilocode/session-ingest-contracts';
 import { SELF, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -170,6 +171,46 @@ describe('session notifications', () => {
       session: { sessionID: f.id, deletedAt: expect.any(Number), status: null },
     });
     expect(JSON.stringify(second.events)).not.toMatch(/private transcript|not broadcast/);
+  });
+
+  it('clips legacy over-bound stored titles and omits a title when no canonical title exists', async () => {
+    const f = await fixture();
+    const stub = getSessionSyncDOStub(testEnv, { tenant: f.principal.tenant, sessionID: f.id });
+    const overBound = (char: string) => char.repeat(SESSION_TITLE_MAX_CHARS + 7);
+
+    expect((await f.status('busy')).status).toBe(200);
+    const withoutTitle = await f.stream.next('session.status.updated');
+    expect(withoutTitle).toMatchObject({
+      session: { sessionID: f.id, status: expect.objectContaining({ value: 'busy' }) },
+    });
+    expect(withoutTitle).not.toHaveProperty('session.title');
+
+    // Legacy stored values bypass the write-time bound and must still be clipped on read.
+    const override = overBound('o');
+    await runInDurableObject(stub, (_instance, state) => {
+      drizzle(state.storage)
+        .update(session)
+        .set({ title_override: override, generated_title: overBound('g') })
+        .run();
+    });
+    expect((await f.status('idle', 1)).status).toBe(200);
+    const overrideEvent = await f.stream.next('session.status.updated');
+    expect((overrideEvent as { session: { title?: string } }).session.title).toBe(
+      override.slice(0, SESSION_TITLE_MAX_CHARS)
+    );
+
+    const generated = overBound('g');
+    await runInDurableObject(stub, (_instance, state) => {
+      drizzle(state.storage)
+        .update(session)
+        .set({ title_override: null, generated_title: generated })
+        .run();
+    });
+    expect((await f.status('busy', 2)).status).toBe(200);
+    const generatedEvent = await f.stream.next('session.status.updated');
+    expect((generatedEvent as { session: { title?: string } }).session.title).toBe(
+      generated.slice(0, SESSION_TITLE_MAX_CHARS)
+    );
   });
 
   it('does not publish duplicate registrations, batches, status writes or deletions, or rejected writes', async () => {

@@ -39,7 +39,7 @@ import {
 } from '../db/schema';
 import { oidcTrustPolicies } from '../db/tables';
 import { type FeedMode, revokeThirdPartyFamilies } from '../grants/end';
-import { grantFeedExpiry, type FeedEntry } from '../revocation/entries';
+import { credentialFeedExpiry, grantFeedExpiry, type FeedEntry } from '../revocation/entries';
 import { feedEntriesOfTransaction } from '../revocation/store';
 import { base64url } from '../token/credentials';
 import { lockSubject } from './authority-locks';
@@ -267,7 +267,7 @@ export async function revokePats(
   if (ended.length)
     await tx.execute(
       sql`INSERT INTO ${revocations} (kind, subject_id, feed_expires_at)
-    SELECT 'pat', id, now() + interval '15 minutes'
+    SELECT 'pat', id, ${credentialFeedExpiry}
     FROM unnest(${sql.param(ended.map(row => row.id))}::text[]) AS ids(id)
     ON CONFLICT (kind, subject_id) DO NOTHING`
     );
@@ -685,7 +685,7 @@ export async function revokeEverything(
       FROM unnest(${sql.param(thirdPartyFeedIds)}::text[]) AS ids(id)`);
   if (patIds.length !== 0)
     feedParts.push(sql`
-      SELECT 'pat'::uts.revocation_kind, id, now() + interval '15 minutes'
+      SELECT 'pat'::uts.revocation_kind, id, ${credentialFeedExpiry}
       FROM unnest(${sql.param(patIds)}::text[]) AS ids(id)`);
   if (workflowGrantIds.length !== 0)
     feedParts.push(sql`
@@ -935,7 +935,7 @@ async function applyUnheld(
           .where(target);
         await tx.execute(sql`
           INSERT INTO ${r} (kind, subject_id, feed_expires_at)
-          VALUES ('unblocked_account', ${subject}, now() + interval '20 minutes')
+          VALUES ('unblocked_account', ${subject}, ${grantFeedExpiry})
           ON CONFLICT (kind, subject_id) DO UPDATE SET
             revoked_at = now(), feed_expires_at = excluded.feed_expires_at
         `);

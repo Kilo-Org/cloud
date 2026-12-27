@@ -22,6 +22,7 @@ import { lockSubjectShared } from '../subjects/authority-locks';
 import { serviceAccountRevokingTombstone } from '../subjects/service-account';
 import { authorityFenceSql, orgAuthorityUnavailable } from '../subjects/selected-sso';
 import { type FeedEntry, StatementFeedEntriesSchema, grantFeedExpiry } from '../revocation/entries';
+import { feedEntryProjection } from '../revocation/store';
 import { base64url, sha256 } from '../token/credentials';
 import { isValidOidcSubjectPattern } from './match';
 import { parsePolicyPinnedScopes } from './scopes';
@@ -602,9 +603,7 @@ export async function revokeOidcTrustPolicy(
     INSERT INTO ${revocations} (kind, subject_id, feed_expires_at)
     VALUES ('grant', ${policyId}, ${grantFeedExpiry})
     ON CONFLICT (kind, subject_id) DO NOTHING
-    RETURNING kind, subject_id AS id, NULL AS revoked_before,
-      floor(extract(epoch FROM revoked_at) * 1000)::float8 AS revoked_at,
-      floor(extract(epoch FROM feed_expires_at) * 1000)::float8 AS expires_at`);
+    RETURNING ${feedEntryProjection()}`);
   oidcPolicyTouchCache.delete(policyId);
   return StatementFeedEntriesSchema.parse(entries);
 }

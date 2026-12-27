@@ -36,7 +36,7 @@ import {
 import { recordThirdPartyFamilyRevocations, revokeFirstPartyGrants } from '../grants/end';
 import { enqueueBackchannelLogoutsForFamilies } from '../oauth/backchannel-logout-outbox';
 import { grantFeedCutoff } from '../grants/limits';
-import { grantFeedExpiry } from '../revocation/entries';
+import { credentialFeedExpiry, grantFeedExpiry } from '../revocation/entries';
 import { feedEntriesOfTransaction } from '../revocation/store';
 import { roleAllowsScope } from '../scopes/policy';
 import { lockAccount } from './authority-locks';
@@ -778,7 +778,7 @@ export async function syncMembershipRemoval(
   const revocationsBranches: SQL[] = [];
   if (patIds.length !== 0)
     revocationsBranches.push(sql`
-      SELECT 'pat'::uts.revocation_kind, id, now() + interval '15 minutes'
+      SELECT 'pat'::uts.revocation_kind, id, ${credentialFeedExpiry}
       FROM unnest(${sql.param(patIds)}::text[]) AS ids(id)
     `);
   if (grantFeedIds.length !== 0)

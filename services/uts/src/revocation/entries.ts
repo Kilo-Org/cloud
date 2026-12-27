@@ -11,6 +11,10 @@ export const [grantFeedExpiry, grantFeedCutoff] = [
   sql`now() - ${grantFeedGrace}`,
 ];
 
+/** The DB-enforced lifetime of credential (`pat`, `bot_key`) revocation feed entries. */
+export const credentialFeedGrace = sql`interval '15 minutes'`;
+export const credentialFeedExpiry = sql`now() + ${credentialFeedGrace}`;
+
 type RevocationKind = (typeof revocationKind.enumValues)[number];
 type IdKind = Exclude<RevocationKind, 'subject'>;
 

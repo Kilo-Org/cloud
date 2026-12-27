@@ -12,9 +12,13 @@ import {
 import { accounts, notices, orgBotKeys, personalAccessTokens, revocations } from '../db/schema';
 import type { Env, UtsConfig } from '../env';
 import { identityStoreBinding } from '../grants/binding';
-import { type FeedEntry, StatementFeedEntriesSchema } from '../revocation/entries';
+import {
+  credentialFeedExpiry,
+  type FeedEntry,
+  StatementFeedEntriesSchema,
+} from '../revocation/entries';
 import { feedPublisher } from '../revocation/publish';
-import { liveFeedEntries } from '../revocation/store';
+import { feedEntryProjection, liveFeedEntries } from '../revocation/store';
 import type { Window } from '../windows';
 import { githubKeyCache, githubPublicKey } from './github-keys';
 import type { SecretScanningDeps } from './route';
@@ -73,35 +77,12 @@ async function recordRevocation(
 ): Promise<LeakOutcome> {
   const { rows } = await tx.execute(sql`
     insert into ${revocations} (kind, subject_id, feed_expires_at)
-    values (${leak.kind}, ${row.id}, now() + interval '15 minutes')
+    values (${leak.kind}, ${row.id}, ${credentialFeedExpiry})
     on conflict (kind, subject_id) do nothing
-    returning kind, subject_id as id, null as revoked_before,
-      floor(extract(epoch from revoked_at) * 1000)::float8 as revoked_at,
-      floor(extract(epoch from feed_expires_at) * 1000)::float8 as expires_at
+    returning ${feedEntryProjection()}
   `);
-  const eventId = await writeAuditEvent(tx, {
-    environment,
-    type: `ai.kilo.uts.${leak.kind}.revoked`,
-    classUid: 6003,
-    activityId: 4,
-    outcome: 'success',
-    accountId: row.accountId,
-    actor: ACTOR,
-    attributes:
-      leak.kind === 'pat'
-        ? { patId: row.id, patRef: leak.reference, reason: REASON, source: leak.source }
-        : {
-            botKeyId: row.id,
-            botKeyRef: leak.reference,
-            org: row.orgId,
-            reason: REASON,
-            source: leak.source,
-          },
-  });
-  const details =
-    leak.kind === 'pat'
-      ? { credential: 'pat', patId: row.id }
-      : { credential: 'bot_key', botKeyId: row.id, org: row.orgId };
+  const eventId = await writeAuditEvent(tx, auditWriteFor(environment, leak, row));
+  const details = noticeDetailsFor(leak, row);
   // `org_bot_keys.created_by` keeps no foreign key: a creator's deleted account leaves the key,
   // and the revocation still stands without a notice to nobody.
   const { rows: noticeRows } = await tx.execute<{ id: string }>(sql`
@@ -138,7 +119,7 @@ function leakKey(leak: Pick<Leak, 'kind' | 'hash'>): string {
 function auditWriteFor(
   environment: UtsEnvironment,
   leak: Leak,
-  row: RevokedCredential
+  row: { id: string; accountId: string; orgId: string | null }
 ): AuditWrite {
   return {
     environment,
@@ -161,7 +142,10 @@ function auditWriteFor(
   };
 }
 
-function noticeDetailsFor(leak: Leak, row: RevokedCredential): Record<string, unknown> {
+function noticeDetailsFor(
+  leak: Leak,
+  row: { id: string; accountId: string; orgId: string | null }
+): Record<string, unknown> {
   return leak.kind === 'pat'
     ? { credential: 'pat', patId: row.id }
     : { credential: 'bot_key', botKeyId: row.id, org: row.orgId };
@@ -260,7 +244,7 @@ async function revokeChunk(
   if (updated.length > 0) {
     const revocationValues = sql.join(
       updated.map(
-        row => sql`(${row.kind}::uts.revocation_kind, ${row.id}, now() + interval '15 minutes')`
+        row => sql`(${row.kind}::uts.revocation_kind, ${row.id}, ${credentialFeedExpiry})`
       ),
       sql`, `
     );
@@ -268,9 +252,7 @@ async function revokeChunk(
       insert into ${revocations} (kind, subject_id, feed_expires_at)
       values ${revocationValues}
       on conflict (kind, subject_id) do nothing
-      returning kind, subject_id as id, null as revoked_before,
-        floor(extract(epoch from revoked_at) * 1000)::float8 as revoked_at,
-        floor(extract(epoch from feed_expires_at) * 1000)::float8 as expires_at
+      returning ${feedEntryProjection()}
     `);
     const feedEntries = StatementFeedEntriesSchema.parse(revocationRows);
     const feedBySubject = new Map(

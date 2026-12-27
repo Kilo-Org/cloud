@@ -171,7 +171,7 @@ export async function assertMigrationSeededAuditRunway(ledger: pg.Client): Promi
 }
 
 const NESTED_TRANSACTION_CONTROL =
-  /^\s*(?:begin|start\s+transaction|commit|end|abort|prepare\s+transaction|rollback(?!\s+to\b))\b/i;
+  /^\s*(?:begin|start\s+transaction|commit|end|abort|prepare\s+transaction|rollback(?!(?:\s+(?:work|transaction))?\s+to\b))\b/i;
 
 function statementText(query: unknown): string | undefined {
   if (typeof query === 'string') return query;
@@ -220,9 +220,10 @@ async function withDayTransaction<Result>(
 
 /**
  * Runs `work` in a transaction whose PostgreSQL `now()` is one instant, passing the Pacific day
- * of that instant. `work` runs statements on `client`; BEGIN, START TRANSACTION, COMMIT, END,
- * ABORT, PREPARE TRANSACTION and ROLLBACK without TO from `work` throw; SAVEPOINT, RELEASE and
- * ROLLBACK TO are allowed.
+ * of that instant. A statement that starts with BEGIN, START TRANSACTION, COMMIT, END, ABORT,
+ * PREPARE TRANSACTION, or ROLLBACK without TO from `work` throws; SAVEPOINT, RELEASE and
+ * ROLLBACK [WORK|TRANSACTION] TO are allowed.
+ * Only the leading keyword is checked: `/* x *\/ COMMIT`, `-- x\nCOMMIT`, `SELECT 1; COMMIT`.
  */
 export function withPacificDayTransaction<Result>(
   client: pg.Client,
@@ -233,9 +234,10 @@ export function withPacificDayTransaction<Result>(
 
 /**
  * Runs `work` in a transaction whose PostgreSQL `now()` is one instant, passing its UTC day.
- * `work` runs statements on `client`; BEGIN, START TRANSACTION, COMMIT, END, ABORT,
- * PREPARE TRANSACTION and ROLLBACK without TO from `work` throw; SAVEPOINT, RELEASE and
- * ROLLBACK TO are allowed.
+ * A statement that starts with BEGIN, START TRANSACTION, COMMIT, END, ABORT,
+ * PREPARE TRANSACTION, or ROLLBACK without TO from `work` throws; SAVEPOINT, RELEASE and
+ * ROLLBACK [WORK|TRANSACTION] TO are allowed.
+ * Only the leading keyword is checked: `/* x *\/ COMMIT`, `-- x\nCOMMIT`, `SELECT 1; COMMIT`.
  */
 export function withUtcDayTransaction<Result>(
   client: pg.Client,

@@ -20,8 +20,10 @@ it('rejects nested transaction control in the pinned-day transaction and allows 
     'ABORT',
     'COMMIT AND CHAIN',
     'ROLLBACK',
+    'ROLLBACK WORK',
+    'ROLLBACK TRANSACTION',
   ];
-  let before = '';
+  let transactionId = '';
   const result = await withUtcDayTransaction(client, async () => {
     for (const statement of forbidden) {
       await expect(client.query(statement)).rejects.toThrow(
@@ -35,14 +37,19 @@ it('rejects nested transaction control in the pinned-day transaction and allows 
     await expect(client.query('SELECT 1')).resolves.toBeDefined();
     await client.query('SAVEPOINT x');
     await client.query('ROLLBACK TO SAVEPOINT x');
+    await client.query('ROLLBACK WORK TO SAVEPOINT x');
+    await client.query('ROLLBACK TRANSACTION TO SAVEPOINT x');
     await client.query('RELEASE SAVEPOINT x');
     await expect(client.query('SELECT 1')).resolves.toBeDefined();
     const row = await client.query<{ txid: string }>('SELECT txid_current()::text AS txid');
-    before = row.rows[0]?.txid ?? '';
+    transactionId = row.rows[0]?.txid ?? '';
     return 'committed';
   });
   expect(result).toBe('committed');
-  const after = await client.query<{ txid: string }>('SELECT txid_current()::text AS txid');
-  expect(after.rows[0]?.txid).not.toBe(before);
+  const status = await client.query<{ status: string }>(
+    'SELECT txid_status($1::bigint) AS status',
+    [transactionId]
+  );
+  expect(status.rows[0]?.status).toBe('committed');
   await expect(client.query('SELECT 1')).resolves.toBeDefined();
 });

@@ -3,10 +3,12 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   chmodSync,
+  closeSync,
   existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readdirSync,
   readFileSync,
   rmSync,
@@ -2579,13 +2581,16 @@ fi
 if [ "\${1:-}" = "install" ] && [ "\${2:-}" = "--production" ]; then
   mkdir -p node_modules/@sentry
 fi
-if [ -n "\${CLOUD_AGENT_HANG_PART:-}" ] && [ "\${CLOUD_AGENT_LOGICAL_PART:-}" = "$CLOUD_AGENT_HANG_PART" ]; then
-  : > "$CLOUD_AGENT_HANG_STARTED"
-  sleep 5 &
-  waiter=$!
-  trap 'kill "$waiter" 2>/dev/null || true; printf "%s\\tINT\\n" "\${CLOUD_AGENT_LOGICAL_PART:-}" >> "$CLOUD_AGENT_SIGNAL_LOG"; exit 130' INT
-  trap 'kill "$waiter" 2>/dev/null || true; printf "%s\\tTERM\\n" "\${CLOUD_AGENT_LOGICAL_PART:-}" >> "$CLOUD_AGENT_SIGNAL_LOG"; exit 143' TERM
-  wait "$waiter"
+if [ -n "\${CLOUD_AGENT_SLEEP_PART:-}" ] && [ "\${CLOUD_AGENT_LOGICAL_PART:-}" = "$CLOUD_AGENT_SLEEP_PART" ]; then
+  printf 'started\\n' > "$CLOUD_AGENT_HANG_STARTED"
+  printf '%s\\n' "$$" > "$CLOUD_AGENT_CHILD_PID"
+  if [ "\${CLOUD_AGENT_SPAWN_GRANDCHILD:-false}" = "true" ]; then
+    sleep 30 &
+    printf '%s\\n' "$!" > "$CLOUD_AGENT_GRANDCHILD_PID"
+    wait
+    exit 0
+  fi
+  exec sleep 30
 fi
 exit 0
 `
@@ -2602,11 +2607,14 @@ function cloudAgentStepEnv(root, overrides = {}) {
   const calls = join(root, 'calls');
   const summary = join(root, 'summary');
   const started = join(root, 'started');
-  const signals = join(root, 'signals');
+  const childPid = join(root, 'childpid');
+  const grandchildPid = join(root, 'grandchildpid');
   for (const [file, initial] of [
     [calls, ''],
     [summary, ''],
-    [signals, ''],
+    [started, ''],
+    [childPid, ''],
+    [grandchildPid, ''],
   ]) {
     if (!existsSync(file)) writeFileSync(file, initial);
   }
@@ -2614,14 +2622,16 @@ function cloudAgentStepEnv(root, overrides = {}) {
     calls,
     summary,
     started,
-    signals,
+    childPid,
+    grandchildPid,
     env: {
       ...process.env,
       PATH: `${bin}:${process.env.PATH}`,
       GITHUB_STEP_SUMMARY: summary,
       CLOUD_AGENT_CALLS: calls,
       CLOUD_AGENT_HANG_STARTED: started,
-      CLOUD_AGENT_SIGNAL_LOG: signals,
+      CLOUD_AGENT_CHILD_PID: childPid,
+      CLOUD_AGENT_GRANDCHILD_PID: grandchildPid,
       ...overrides,
     },
   };
@@ -2642,8 +2652,91 @@ function runCloudAgentStep({ row, root, env = {}, cwd = cloudAgentRepoRoot }) {
     ? readFileSync(context.calls, 'utf8').trim().split('\n').filter(Boolean)
     : [];
   const summary = existsSync(context.summary) ? readFileSync(context.summary, 'utf8') : '';
-  const signals = existsSync(context.signals) ? readFileSync(context.signals, 'utf8') : '';
-  return { result, calls, summary, started: context.started, signals };
+  return { result, calls, summary, started: context.started };
+}
+
+function startCloudAgentRunnerStep(root, context) {
+  const step = ciJobs['cloud-agent-next'].steps.find(
+    candidate => candidate.name === 'Run Cloud Agent parts'
+  );
+  assert.ok(step, 'Run Cloud Agent parts exists');
+  const stepFile = join(root, 'step.sh');
+  const stdoutFile = join(root, 'stdout');
+  const stderrFile = join(root, 'stderr');
+  writeFileSync(stepFile, `${step.run}\n`);
+  const stdoutFd = openSync(stdoutFile, 'w');
+  const stderrFd = openSync(stderrFile, 'w');
+  let child;
+  try {
+    child = spawn('bash', ['--noprofile', '--norc', '-e', '-o', 'pipefail', stepFile], {
+      cwd: cloudAgentRepoRoot,
+      env: context.env,
+      detached: true,
+      stdio: ['ignore', stdoutFd, stderrFd],
+    });
+  } finally {
+    closeSync(stdoutFd);
+    closeSync(stderrFd);
+  }
+  const read = file => (existsSync(file) ? readFileSync(file, 'utf8') : '');
+  return { child, stdout: () => read(stdoutFile), stderr: () => read(stderrFile) };
+}
+
+async function waitForCloudAgentFile(file, timeoutMs = 5000) {
+  const deadline = Date.now() + timeoutMs;
+  while (!existsSync(file) || readFileSync(file, 'utf8').trim() === '') {
+    assert.ok(Date.now() < deadline, `${file} was not written`);
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+  return readFileSync(file, 'utf8').trim();
+}
+
+function cloudAgentPidAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function waitForCloudAgentPidGone(pid, timeoutMs = 3000) {
+  const deadline = Date.now() + timeoutMs;
+  while (cloudAgentPidAlive(pid)) {
+    if (Date.now() >= deadline) return false;
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+  return true;
+}
+
+function waitForCloudAgentClose(child, timeoutMs = 6000) {
+  return new Promise(resolve => {
+    const timer = setTimeout(() => resolve('timeout'), timeoutMs);
+    child.on('close', (code, signal) => {
+      clearTimeout(timer);
+      resolve({ code, signal });
+    });
+  });
+}
+
+function killCloudAgentTestProcesses(child, pids = []) {
+  try {
+    process.kill(-child.pid, 'SIGKILL');
+  } catch {
+    // already gone
+  }
+  for (const pid of pids.filter(Number.isInteger)) {
+    try {
+      process.kill(-pid, 'SIGKILL');
+    } catch {
+      // not a process group
+    }
+    try {
+      process.kill(pid, 'SIGKILL');
+    } catch {
+      // already gone
+    }
+  }
 }
 
 test('packed cloud-agent-next rows run every logical part with its original command', () => {
@@ -2776,60 +2869,90 @@ test('a failed first cloud-agent-next part does not stop the second and fails th
   }
 });
 
-test('cancellation signals the active child, records the cancelled part, and stops the second part', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'cloud-agent-cancel-'));
-  const step = ciJobs['cloud-agent-next'].steps.find(
-    candidate => candidate.name === 'Run Cloud Agent parts'
-  );
-  assert.ok(step);
+test('cancellation stops a no-handler child on SIGINT and SIGTERM and records the cancelled result', async () => {
+  for (const { signal, expectedCode } of [
+    { signal: 'SIGINT', expectedCode: 130 },
+    { signal: 'SIGTERM', expectedCode: 143 },
+  ]) {
+    const root = mkdtempSync(join(tmpdir(), 'cloud-agent-cancel-'));
+    const context = cloudAgentStepEnv(root, {
+      ROW: 'workers-1+workers-2',
+      CLOUD_AGENT_SLEEP_PART: 'workers-1',
+    });
+    const runner = startCloudAgentRunnerStep(root, context);
+    let childPid;
+    try {
+      await waitForCloudAgentFile(context.started);
+      childPid = Number(await waitForCloudAgentFile(context.childPid));
+      assert.ok(Number.isInteger(childPid) && childPid > 0);
+      const exitPromise = waitForCloudAgentClose(runner.child);
+      runner.child.kill(signal);
+      const exit = await exitPromise;
+      assert.notEqual(exit, 'timeout', `${signal}: cancelled step did not stop promptly`);
+      assert.equal(exit.code, expectedCode, `${signal}: script exit status`);
+      assert.equal(
+        await waitForCloudAgentPidGone(childPid),
+        true,
+        `${signal}: no-handler child is still running`
+      );
+      const calls = readFileSync(context.calls, 'utf8').trim().split('\n').filter(Boolean);
+      assert.equal(calls.length, 1);
+      assert.match(calls[0], /^workers-1\tpnpm\t/);
+      assert.ok(
+        runner.stdout().includes(`Cloud Agent logical part workers-1: cancelled (${signal})`),
+        `cancelled part line missing: ${runner.stdout()}${runner.stderr()}`
+      );
+      assert.ok(!runner.stdout().includes('workers-2'), 'the second logical part must not start');
+      const summary = readFileSync(context.summary, 'utf8');
+      assert.ok(
+        summary.includes(
+          `| cloud-agent-next (workers-1+workers-2) | \`workers-1\` | cancelled (${signal}) |`
+        ),
+        summary
+      );
+      assert.ok(!summary.includes('`workers-2`'), 'the second logical part has no result row');
+    } finally {
+      killCloudAgentTestProcesses(runner.child, childPid ? [childPid] : []);
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+});
+
+test('cancellation stops a child with a grandchild and leaves no process behind', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'cloud-agent-cancel-grandchild-'));
   const context = cloudAgentStepEnv(root, {
     ROW: 'workers-1+workers-2',
-    CLOUD_AGENT_HANG_PART: 'workers-1',
+    CLOUD_AGENT_SLEEP_PART: 'workers-1',
+    CLOUD_AGENT_SPAWN_GRANDCHILD: 'true',
   });
-  const stepFile = join(root, 'step.sh');
-  writeFileSync(stepFile, `${step.run}\n`);
-  const child = spawn('bash', ['--noprofile', '--norc', '-e', '-o', 'pipefail', stepFile], {
-    cwd: cloudAgentRepoRoot,
-    env: context.env,
-    detached: true,
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  let stdout = '';
-  let stderr = '';
-  child.stdout.on('data', chunk => {
-    stdout += chunk;
-  });
-  child.stderr.on('data', chunk => {
-    stderr += chunk;
-  });
+  const runner = startCloudAgentRunnerStep(root, context);
+  let childPid;
+  let grandchildPid;
   try {
-    const deadline = Date.now() + 5000;
-    while (!existsSync(context.started)) {
-      assert.ok(Date.now() < deadline, 'first logical part did not start');
-      await new Promise(resolve => setTimeout(resolve, 25));
-    }
-    child.kill('SIGINT');
-    const exit = await new Promise(resolve => {
-      const timer = setTimeout(() => resolve('timeout'), 3000);
-      child.on('close', (code, signal) => {
-        clearTimeout(timer);
-        resolve({ code, signal });
-      });
-    });
+    await waitForCloudAgentFile(context.started);
+    childPid = Number(await waitForCloudAgentFile(context.childPid));
+    grandchildPid = Number(await waitForCloudAgentFile(context.grandchildPid));
+    assert.ok(Number.isInteger(childPid) && childPid > 0);
+    assert.ok(Number.isInteger(grandchildPid) && grandchildPid > 0);
+    const exitPromise = waitForCloudAgentClose(runner.child);
+    runner.child.kill('SIGINT');
+    const exit = await exitPromise;
     assert.notEqual(exit, 'timeout', 'cancelled step did not stop promptly');
-    assert.equal(exit.code, 130, 'runner script exits 130 on SIGINT');
-    assert.ok(
-      readFileSync(context.signals, 'utf8').split('\n').includes('workers-1\tINT'),
-      'the running child receives SIGINT'
+    assert.equal(exit.code, 130);
+    assert.equal(await waitForCloudAgentPidGone(childPid), true, 'child is still running');
+    assert.equal(
+      await waitForCloudAgentPidGone(grandchildPid),
+      true,
+      'grandchild is still running'
     );
     const calls = readFileSync(context.calls, 'utf8').trim().split('\n').filter(Boolean);
     assert.equal(calls.length, 1);
     assert.match(calls[0], /^workers-1\tpnpm\t/);
     assert.ok(
-      stdout.includes('Cloud Agent logical part workers-1: cancelled (SIGINT)'),
-      `cancelled part line missing: ${stdout}${stderr}`
+      runner.stdout().includes('Cloud Agent logical part workers-1: cancelled (SIGINT)'),
+      `cancelled part line missing: ${runner.stdout()}${runner.stderr()}`
     );
-    assert.ok(!stdout.includes('workers-2'), 'the second logical part must not start');
+    assert.ok(!runner.stdout().includes('workers-2'), 'the second logical part must not start');
     const summary = readFileSync(context.summary, 'utf8');
     assert.ok(
       summary.includes(
@@ -2839,11 +2962,10 @@ test('cancellation signals the active child, records the cancelled part, and sto
     );
     assert.ok(!summary.includes('`workers-2`'), 'the second logical part has no result row');
   } finally {
-    try {
-      process.kill(-child.pid, 'SIGKILL');
-    } catch {
-      // already gone
-    }
+    killCloudAgentTestProcesses(
+      runner.child,
+      [childPid, grandchildPid].filter(pid => Number.isInteger(pid))
+    );
     rmSync(root, { recursive: true, force: true });
   }
 });

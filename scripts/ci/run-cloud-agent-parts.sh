@@ -36,7 +36,10 @@ cancel_step() {
   fi
   cancel_caught=1
   if [ -n "${child_pid}" ]; then
-    kill -"${signal}" "${child_pid}" 2>/dev/null || true
+    # Background commands can inherit SIGINT ignored, so terminate the whole
+    # child process group with SIGTERM (test runners terminate on TERM and the
+    # runner itself escalates to TERM). setsid makes the child the group leader.
+    kill -TERM -- -"${child_pid}" 2>/dev/null || kill -TERM "${child_pid}" 2>/dev/null || true
     wait "${child_pid}" 2>/dev/null || true
     child_pid=""
   fi
@@ -56,6 +59,9 @@ run_cloud_agent_child_in() {
   (
     cd "$workdir" || exit 1
     export CLOUD_AGENT_LOGICAL_PART="${logical}"
+    if command -v setsid >/dev/null 2>&1; then
+      exec setsid "$@"
+    fi
     exec "$@"
   ) &
   child_pid=$!

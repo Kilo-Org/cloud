@@ -43,7 +43,13 @@ import type { User } from '@kilocode/db/schema';
 import type Stripe from 'stripe';
 import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
 import { invalidatePaymentMethodInfoCache } from '@/lib/stripePaymentMethodInfo';
-import { AUTO_TOP_UP_ATTEMPT_LOCK_TIMEOUT_SECONDS } from '@kilocode/web-shared/lib/autoTopUpConstants';
+import {
+  AUTO_TOP_UP_ATTEMPT_LOCK_TIMEOUT_SECONDS,
+  DEFAULT_AUTO_TOP_UP_AMOUNT_CENTS,
+} from '@kilocode/web-shared/lib/autoTopUpConstants';
+import { createAutoTopUpSetupCheckoutSession } from '@/lib/stripe';
+import { assertChargeAllowed } from '@kilocode/web-shared/lib/bouncer/charge-gate';
+import { reportChargeAttempted } from '@kilocode/web-shared/lib/bouncer/credit-events';
 import {
   sendAccountDeletionConfirmationEmail,
   sendAccountDeletionSupportNotification,
@@ -128,6 +134,24 @@ jest.mock('@kilocode/web-shared/lib/organizations/organizations', () => {
     getUserOrganizationsWithSeats: jest.fn(actual.getUserOrganizationsWithSeats),
   };
 });
+
+jest.mock('@/lib/stripe', () => {
+  const actual = jest.requireActual('@/lib/stripe');
+  return {
+    ...actual,
+    createAutoTopUpSetupCheckoutSession: jest.fn(),
+  };
+});
+
+jest.mock('@kilocode/web-shared/lib/bouncer/charge-gate', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/bouncer/charge-gate'),
+  assertChargeAllowed: jest.fn(),
+}));
+
+jest.mock('@kilocode/web-shared/lib/bouncer/credit-events', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/bouncer/credit-events'),
+  reportChargeAttempted: jest.fn(),
+}));
 
 const mockSendSignInCodeEmail = jest.mocked(sendSignInCodeEmail);
 const mockSendDeletionConfirmation = jest.mocked(sendAccountDeletionConfirmationEmail);
@@ -3052,4 +3076,98 @@ describe('user.toggleAutoTopUp attempt lock preservation', () => {
       await db.delete(auto_top_up_configs).where(eq(auto_top_up_configs.owned_by_user_id, user.id));
     }
   });
+});
+
+describe('user.changeAutoTopUpPaymentMethod amount validation', () => {
+  const mockCreateCheckout = jest.mocked(createAutoTopUpSetupCheckoutSession);
+  const mockAssertChargeAllowed = jest.mocked(assertChargeAllowed);
+  const mockReportChargeAttempted = jest.mocked(reportChargeAttempted);
+  let autoTopUpUser: User;
+
+  beforeAll(async () => {
+    autoTopUpUser = await insertTestUser({
+      google_user_email: `auto-topup-amount-${Date.now()}@example.com`,
+      google_user_name: 'Auto Top Up Amount',
+      stripe_customer_id: `cus_auto_topup_amount_${Date.now()}`,
+    });
+  });
+
+  beforeEach(() => {
+    mockCreateCheckout.mockReset();
+    mockCreateCheckout.mockResolvedValue('https://checkout.stripe.com/test-session');
+    mockAssertChargeAllowed.mockReset();
+    mockAssertChargeAllowed.mockResolvedValue(undefined);
+    mockReportChargeAttempted.mockReset();
+    mockReportChargeAttempted.mockResolvedValue(undefined);
+  });
+
+  it.each([2000, 5000, 10000] as const)(
+    'creates checkout with valid amountCents %i',
+    async amountCents => {
+      const caller = await createCallerForUser(autoTopUpUser.id);
+      const result = await caller.user.changeAutoTopUpPaymentMethod({ amountCents });
+
+      expect(result).toEqual({ redirectUrl: 'https://checkout.stripe.com/test-session' });
+      expect(mockAssertChargeAllowed).toHaveBeenCalledTimes(1);
+      expect(mockReportChargeAttempted).toHaveBeenCalledWith(
+        expect.objectContaining({
+          flow: 'auto_topup',
+          userId: autoTopUpUser.id,
+          amountCents,
+        })
+      );
+      expect(mockCreateCheckout).toHaveBeenCalledWith(
+        autoTopUpUser.id,
+        autoTopUpUser.stripe_customer_id,
+        amountCents
+      );
+    }
+  );
+
+  it('uses the default amount when input is omitted', async () => {
+    const caller = await createCallerForUser(autoTopUpUser.id);
+    const result = await caller.user.changeAutoTopUpPaymentMethod(undefined);
+
+    expect(result).toEqual({ redirectUrl: 'https://checkout.stripe.com/test-session' });
+    expect(mockReportChargeAttempted).toHaveBeenCalledWith(
+      expect.objectContaining({ amountCents: DEFAULT_AUTO_TOP_UP_AMOUNT_CENTS })
+    );
+    expect(mockCreateCheckout).toHaveBeenCalledWith(
+      autoTopUpUser.id,
+      autoTopUpUser.stripe_customer_id,
+      DEFAULT_AUTO_TOP_UP_AMOUNT_CENTS
+    );
+  });
+
+  it('uses the default amount when amountCents is omitted from input', async () => {
+    const caller = await createCallerForUser(autoTopUpUser.id);
+    const result = await caller.user.changeAutoTopUpPaymentMethod({});
+
+    expect(result).toEqual({ redirectUrl: 'https://checkout.stripe.com/test-session' });
+    expect(mockReportChargeAttempted).toHaveBeenCalledWith(
+      expect.objectContaining({ amountCents: DEFAULT_AUTO_TOP_UP_AMOUNT_CENTS })
+    );
+    expect(mockCreateCheckout).toHaveBeenCalledWith(
+      autoTopUpUser.id,
+      autoTopUpUser.stripe_customer_id,
+      DEFAULT_AUTO_TOP_UP_AMOUNT_CENTS
+    );
+  });
+
+  it.each([0, -5000, 1500, 5000.5, 99999999])(
+    'rejects invalid amountCents %p before charge checks or checkout',
+    async amountCents => {
+      const caller = await createCallerForUser(autoTopUpUser.id);
+      await expect(
+        caller.user.changeAutoTopUpPaymentMethod({
+          // @ts-expect-error testing runtime validation with an invalid amountCents value
+          amountCents,
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+      expect(mockAssertChargeAllowed).not.toHaveBeenCalled();
+      expect(mockReportChargeAttempted).not.toHaveBeenCalled();
+      expect(mockCreateCheckout).not.toHaveBeenCalled();
+    }
+  );
 });

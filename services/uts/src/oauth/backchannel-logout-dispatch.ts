@@ -1,4 +1,6 @@
-import { withTimeoutSignal } from '@kilocode/worker-utils';
+import { isPublicIp } from '@kilocode/app-shared/utils';
+import { readBoundedBody, withTimeoutSignal } from '@kilocode/worker-utils';
+import { z } from 'zod';
 import type { UtsConfig } from '../env';
 import type { ClientIdTokenAlg } from '../keys/ed25519';
 import { backchannelLogoutUrlProblem } from '../third-party/metadata';
@@ -13,6 +15,101 @@ import { type LogoutTokenSignerAccess, logLegacyAlgUsed, logoutTokenClaims } fro
 
 export const MAX_BACKCHANNEL_LOGOUT_TARGETS = 16;
 export const BACKCHANNEL_LOGOUT_TIMEOUT_MS = 5_000;
+
+const DNS_OVER_HTTPS_URL = 'https://cloudflare-dns.com/dns-query';
+const DNS_OVER_HTTPS_MAX_BODY_BYTES = 32 * 1024;
+
+const DnsAnswerRowSchema = z.object({ type: z.number().int(), data: z.string() });
+
+const DnsOverHttpsResponseSchema = z.object({
+  Status: z.number().int(),
+  TC: z.boolean().optional(),
+  Question: z.array(z.object({ name: z.string(), type: z.number().int() })).length(1),
+  Answer: z.array(DnsAnswerRowSchema).max(64).optional(),
+});
+
+type DnsRecordType = 1 | 28;
+
+type DnsRecordResolution =
+  | { status: 'ok'; addresses: readonly string[] }
+  | { status: 'private' }
+  | { status: 'unavailable' };
+
+function normalizedDnsName(name: string): string {
+  return name.endsWith('.') ? name.slice(0, -1).toLowerCase() : name.toLowerCase();
+}
+
+async function resolveDnsRecordType(
+  hostname: string,
+  type: DnsRecordType,
+  fetcher: typeof fetch
+): Promise<DnsRecordResolution> {
+  const url = new URL(DNS_OVER_HTTPS_URL);
+  url.searchParams.set('name', hostname);
+  url.searchParams.set('type', type === 1 ? 'A' : 'AAAA');
+  try {
+    return await withTimeoutSignal(BACKCHANNEL_LOGOUT_TIMEOUT_MS, async signal => {
+      let response: Response;
+      try {
+        response = await fetcher(url.href, {
+          method: 'GET',
+          headers: { Accept: 'application/dns-json' },
+          redirect: 'manual',
+          signal,
+        });
+      } catch {
+        return { status: 'unavailable' } as const;
+      }
+      if (response.status !== 200) {
+        void response.body?.cancel().catch(() => undefined);
+        return { status: 'unavailable' } as const;
+      }
+      if (response.body === null) return { status: 'unavailable' } as const;
+      const body = await readBoundedBody(response.body, DNS_OVER_HTTPS_MAX_BODY_BYTES, { signal });
+      if (!body.ok) return { status: 'unavailable' } as const;
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(
+          new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(body.bytes)
+        );
+      } catch {
+        return { status: 'unavailable' } as const;
+      }
+      const answer = DnsOverHttpsResponseSchema.safeParse(parsed);
+      if (!answer.success) return { status: 'unavailable' } as const;
+      const { Status, TC, Question, Answer } = answer.data;
+      if (Status !== 0 || TC === true) return { status: 'unavailable' } as const;
+      const question = Question[0];
+      if (
+        question.type !== type ||
+        normalizedDnsName(question.name) !== normalizedDnsName(hostname)
+      ) {
+        return { status: 'unavailable' } as const;
+      }
+      const addresses = (Answer ?? []).filter(row => row.type === type).map(row => row.data);
+      if (addresses.some(address => !isPublicIp(address))) {
+        return { status: 'private' } as const;
+      }
+      return { status: 'ok', addresses } as const;
+    });
+  } catch {
+    return { status: 'unavailable' };
+  }
+}
+
+async function verifyPublicHostResolution(
+  hostname: string,
+  fetcher: typeof fetch
+): Promise<'public' | 'private' | 'unavailable'> {
+  const [ipv4, ipv6] = await Promise.all([
+    resolveDnsRecordType(hostname, 1, fetcher),
+    resolveDnsRecordType(hostname, 28, fetcher),
+  ]);
+  if (ipv4.status === 'private' || ipv6.status === 'private') return 'private';
+  if (ipv4.status !== 'ok' || ipv6.status !== 'ok') return 'unavailable';
+  if (ipv4.addresses.length + ipv6.addresses.length === 0) return 'unavailable';
+  return 'public';
+}
 
 export type BackchannelLogoutTarget = {
   clientId: string;
@@ -59,6 +156,15 @@ export async function sendBackchannelLogout(
   if (uriProblem !== null) {
     return { clientId: target.clientId, status: 'refused', reason: uriProblem };
   }
+  const logoutUrl = new URL(target.backchannelLogoutUri);
+  const fetcher = deps.fetchImpl ?? fetch;
+  const resolution = await verifyPublicHostResolution(logoutUrl.hostname, fetcher);
+  if (resolution === 'private') {
+    return { clientId: target.clientId, status: 'refused', reason: 'names a private host' };
+  }
+  if (resolution === 'unavailable') {
+    return { clientId: target.clientId, status: 'failed', reason: 'network_error' };
+  }
   const nowSeconds = deps.nowSeconds?.() ?? Math.floor(Date.now() / 1000);
   const claims = logoutTokenClaims(
     deps.config,
@@ -94,10 +200,9 @@ export async function sendBackchannelLogout(
       );
     }
   }
-  const fetcher = deps.fetchImpl ?? fetch;
   try {
     const response = await withTimeoutSignal(BACKCHANNEL_LOGOUT_TIMEOUT_MS, signal =>
-      fetcher(target.backchannelLogoutUri, {
+      fetcher(logoutUrl.href, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/x-www-form-urlencoded',

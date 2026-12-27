@@ -22,6 +22,70 @@ const config = {
   endpoints: { issuer: ISSUER, jwksUri: `${ISSUER}/jwks` },
 } as never;
 
+const PUBLIC_IPV4 = [93, 184, 216, 34].join('.');
+const PUBLIC_IPV6 = [0x2606, 0x2800, 0x220, 0x1, 0x248, 0x1893, 0x25c8, 0x1946]
+  .map(word => word.toString(16))
+  .join(':');
+const PRIVATE_IPV4 = [10, 0, 0, 8].join('.');
+const RFC1918_IPV4 = [192, 168, 1, 5].join('.');
+const LOOPBACK_IPV6 = ['', '', '1'].join(':');
+const ULA_IPV6 = ['fd00', '', '1'].join(':');
+const LINK_LOCAL_IPV6 = ['fe80', '', '1'].join(':');
+const ARPA_LOOPBACK_HOST = `https://${[1, 0, 0, 127].join('.')}.in-addr.arpa/logout`;
+
+function dohAnswer(
+  name: string,
+  type: 'A' | 'AAAA',
+  addresses: string[] | undefined,
+  overrides: Record<string, unknown> = {}
+): Response {
+  const recordType = type === 'A' ? 1 : 28;
+  return Response.json({
+    Status: 0,
+    TC: false,
+    Question: [{ name: `${name}.`, type: recordType }],
+    ...(addresses === undefined
+      ? {}
+      : { Answer: addresses.map(data => ({ type: recordType, data })) }),
+    ...overrides,
+  });
+}
+
+type FetchHandlers = {
+  A: (name: string) => Response | Promise<Response>;
+  AAAA: (name: string) => Response | Promise<Response>;
+  POST: (url: string, init: RequestInit | undefined) => Response | Promise<Response>;
+  onRequest?: (url: string, init: RequestInit | undefined) => void;
+};
+
+function dohStubFetch(handlers: FetchHandlers): typeof fetch {
+  return (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    handlers.onRequest?.(url, init);
+    const parsed = new URL(url);
+    if (parsed.hostname === 'cloudflare-dns.com') {
+      const name = parsed.searchParams.get('name') ?? '';
+      const type = parsed.searchParams.get('type');
+      if (type === 'A') return handlers.A(name);
+      if (type === 'AAAA') return handlers.AAAA(name);
+      return new Response(null, { status: 400 });
+    }
+    return handlers.POST(url, init);
+  }) as typeof fetch;
+}
+
+const okPost = () => new Response(null, { status: 200 });
+
+function publicDnsFetch(
+  callback: (url: string, init?: RequestInit) => Response | Promise<Response> = okPost
+): typeof fetch {
+  return dohStubFetch({
+    A: name => dohAnswer(name, 'A', [PUBLIC_IPV4]),
+    AAAA: name => dohAnswer(name, 'AAAA', []),
+    POST: callback,
+  });
+}
+
 describe('OIDC OP Back-Channel Logout 1.0', () => {
   it('validates backchannel_logout_uri in CIMD metadata with public-HTTPS SSRF guards', () => {
     const valid = ClientMetadataSchema.safeParse({
@@ -42,6 +106,7 @@ describe('OIDC OP Back-Channel Logout 1.0', () => {
     ]) {
       expect(backchannelLogoutUriOfDocument({ backchannel_logout_uri: specValid })).toBe(specValid);
     }
+    expect(backchannelLogoutUrlProblem(ARPA_LOOPBACK_HOST)).toBe('names a private host');
 
     // Every spelling of one receiver gives the canonical URL, so the outbox sees one host.
     for (const spelling of [
@@ -96,7 +161,7 @@ describe('OIDC OP Back-Channel Logout 1.0', () => {
       const deps = {
         config,
         signLogoutToken,
-        fetchImpl: (async () => new Response(null, { status: 200 })) as typeof fetch,
+        fetchImpl: publicDnsFetch(),
       };
       await sendBackchannelLogout(target, deps);
       expect(signLogoutToken.mock.lastCall?.[1]).toBeUndefined();
@@ -142,8 +207,7 @@ describe('OIDC OP Back-Channel Logout 1.0', () => {
       redirect?: string;
       body: string;
     }> = [];
-    const fetcher = (async (input: string | URL | Request, init?: RequestInit) => {
-      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    const fetcher = publicDnsFetch((url, init) => {
       const body = typeof init?.body === 'string' ? init.body : '';
       posted.push({
         url,
@@ -152,7 +216,7 @@ describe('OIDC OP Back-Channel Logout 1.0', () => {
         body,
       });
       return new Response(null, { status: 200 });
-    }) as typeof fetch;
+    });
 
     const sid = crypto.randomUUID();
     const outcome = await sendBackchannelLogout(
@@ -241,6 +305,207 @@ describe('OIDC OP Back-Channel Logout 1.0', () => {
     expect(posted).toHaveLength(MAX_BACKCHANNEL_LOGOUT_TARGETS);
   });
 
+  it('resolves both A and AAAA records with DNS-over-HTTPS before signing, auditing, or posting', async () => {
+    const target = {
+      clientId: CLIENT_ID,
+      subject: 'user-1',
+      sid: crypto.randomUUID(),
+      backchannelLogoutUri: 'https://rp.example.com:8443/logout?tenant=a',
+    };
+    const dnsRequests: Array<{
+      url: string;
+      accept: string | null;
+      redirect: string | undefined;
+    }> = [];
+    const posts: Array<{ url: string; redirect: string | undefined }> = [];
+    const signLogoutToken = vi.fn<LogoutTokenSignerAccess>(async () => ({
+      status: 'signed',
+      token: 'eyJ.e30.sig',
+    }));
+    const auditIssuance = vi.fn(async () => undefined);
+    const fetcher = dohStubFetch({
+      A: name => dohAnswer(name, 'A', [PUBLIC_IPV4]),
+      AAAA: name => dohAnswer(name, 'AAAA', [PUBLIC_IPV6]),
+      POST: (url, init) => {
+        posts.push({ url, redirect: init?.redirect });
+        return new Response(null, { status: 200 });
+      },
+      onRequest: (url, init) => {
+        if (new URL(url).hostname !== 'cloudflare-dns.com') return;
+        dnsRequests.push({
+          url,
+          accept: new Headers(init?.headers).get('accept'),
+          redirect: init?.redirect,
+        });
+      },
+    });
+    const outcome = await sendBackchannelLogout(target, {
+      config,
+      signLogoutToken,
+      auditIssuance,
+      fetchImpl: fetcher,
+    });
+    expect(outcome).toMatchObject({ status: 'sent', httpStatus: 200 });
+    expect(dnsRequests).toHaveLength(2);
+    expect(
+      dnsRequests.map(request => new URL(request.url).searchParams.get('type')).sort()
+    ).toEqual(['A', 'AAAA']);
+    for (const request of dnsRequests) {
+      expect(request.url.startsWith('https://cloudflare-dns.com/dns-query?')).toBe(true);
+      expect(new URL(request.url).searchParams.get('name')).toBe('rp.example.com');
+      expect(request.accept).toBe('application/dns-json');
+      expect(request.redirect).toBe('manual');
+    }
+    expect(posts).toEqual([{ url: target.backchannelLogoutUri, redirect: 'manual' }]);
+
+    const refusedCases: Array<[string, { a: string[]; aaaa: string[] }]> = [
+      ['loopback IPv4', { a: ['127.0.0.1'], aaaa: [] }],
+      ['private IPv4', { a: [PRIVATE_IPV4], aaaa: [] }],
+      ['mixed public and private IPv4', { a: [PUBLIC_IPV4, RFC1918_IPV4], aaaa: [] }],
+      ['loopback IPv6', { a: [], aaaa: [LOOPBACK_IPV6] }],
+      ['ULA IPv6', { a: [], aaaa: [ULA_IPV6] }],
+      ['mixed public and private IPv6', { a: [PUBLIC_IPV4], aaaa: [PUBLIC_IPV6, LINK_LOCAL_IPV6] }],
+      ['malformed record', { a: ['not-an-ip'], aaaa: [] }],
+    ];
+    for (const [label, records] of refusedCases) {
+      const sign = vi.fn<LogoutTokenSignerAccess>(async () => ({
+        status: 'signed',
+        token: 'eyJ.e30.sig',
+      }));
+      const audit = vi.fn(async () => undefined);
+      const post = vi.fn(async () => new Response(null, { status: 200 }));
+      const result = await sendBackchannelLogout(target, {
+        config,
+        signLogoutToken: sign,
+        auditIssuance: audit,
+        fetchImpl: dohStubFetch({
+          A: name => dohAnswer(name, 'A', records.a),
+          AAAA: name => dohAnswer(name, 'AAAA', records.aaaa),
+          POST: post,
+        }),
+      });
+      expect(result, label).toEqual({
+        clientId: CLIENT_ID,
+        status: 'refused',
+        reason: 'names a private host',
+      });
+      expect(sign, label).not.toHaveBeenCalled();
+      expect(audit, label).not.toHaveBeenCalled();
+      expect(post, label).not.toHaveBeenCalled();
+    }
+
+    const mismatchedQuestionType = (name: string, type: 'A' | 'AAAA') => {
+      const recordType = type === 'A' ? 1 : 28;
+      return dohAnswer(name, type, undefined, {
+        Question: [{ name: `${name}.`, type: recordType === 1 ? 28 : 1 }],
+      });
+    };
+    const failureCases: Array<[string, (name: string, type: 'A' | 'AAAA') => Response]> = [
+      ['non-200', () => new Response(null, { status: 503 })],
+      ['redirect', () => new Response(null, { status: 302 })],
+      ['truncated', (name, type) => dohAnswer(name, type, undefined, { TC: true })],
+      ['non-zero status', (name, type) => dohAnswer(name, type, [], { Status: 3 })],
+      [
+        'mismatched question name',
+        (_name, type) => dohAnswer('other.example.com', type, undefined),
+      ],
+      ['mismatched question type', mismatchedQuestionType],
+      ['invalid JSON', () => new Response('{', { status: 200 })],
+      ['invalid UTF-8', () => new Response(new Uint8Array([0xff, 0xfe]), { status: 200 })],
+      ['schema failure', () => Response.json({ Status: 0 })],
+      ['oversized body', () => new Response('a'.repeat(33 * 1024), { status: 200 })],
+    ];
+    for (const [label, makeResponse] of failureCases) {
+      const sign = vi.fn<LogoutTokenSignerAccess>(async () => ({
+        status: 'signed',
+        token: 'eyJ.e30.sig',
+      }));
+      const audit = vi.fn(async () => undefined);
+      const post = vi.fn(async () => new Response(null, { status: 200 }));
+      const result = await sendBackchannelLogout(target, {
+        config,
+        signLogoutToken: sign,
+        auditIssuance: audit,
+        fetchImpl: dohStubFetch({
+          A: name => makeResponse(name, 'A'),
+          AAAA: name => makeResponse(name, 'AAAA'),
+          POST: post,
+        }),
+      });
+      expect(result, label).toEqual({
+        clientId: CLIENT_ID,
+        status: 'failed',
+        reason: 'network_error',
+      });
+      expect(sign, label).not.toHaveBeenCalled();
+      expect(audit, label).not.toHaveBeenCalled();
+      expect(post, label).not.toHaveBeenCalled();
+    }
+
+    const zeroRecordFetches: Array<[string, () => typeof fetch]> = [
+      [
+        'empty answers',
+        () =>
+          dohStubFetch({
+            A: name => dohAnswer(name, 'A', []),
+            AAAA: name => dohAnswer(name, 'AAAA', []),
+            POST: async () => new Response(null, { status: 200 }),
+          }),
+      ],
+      [
+        'network error',
+        () =>
+          dohStubFetch({
+            A: () => {
+              throw new Error('dns down');
+            },
+            AAAA: name => dohAnswer(name, 'AAAA', []),
+            POST: async () => new Response(null, { status: 200 }),
+          }),
+      ],
+    ];
+    for (const [label, makeFetch] of zeroRecordFetches) {
+      const sign = vi.fn<LogoutTokenSignerAccess>(async () => ({
+        status: 'signed',
+        token: 'eyJ.e30.sig',
+      }));
+      const result = await sendBackchannelLogout(target, {
+        config,
+        signLogoutToken: sign,
+        fetchImpl: makeFetch(),
+      });
+      expect(result, label).toEqual({
+        clientId: CLIENT_ID,
+        status: 'failed',
+        reason: 'network_error',
+      });
+      expect(sign, label).not.toHaveBeenCalled();
+    }
+
+    const singleFamilyCases: Array<[string, FetchHandlers['A'], FetchHandlers['AAAA']]> = [
+      [
+        'IPv4-only',
+        name => dohAnswer(name, 'A', [PUBLIC_IPV4]),
+        name => dohAnswer(name, 'AAAA', undefined),
+      ],
+      [
+        'IPv6-only',
+        name => dohAnswer(name, 'A', undefined),
+        name => dohAnswer(name, 'AAAA', [PUBLIC_IPV6]),
+      ],
+    ];
+    for (const [label, a, aaaa] of singleFamilyCases) {
+      const post = vi.fn(async () => new Response(null, { status: 200 }));
+      const result = await sendBackchannelLogout(target, {
+        config,
+        signLogoutToken,
+        fetchImpl: dohStubFetch({ A: a, AAAA: aaaa, POST: post }),
+      });
+      expect(result.status, label).toBe('sent');
+      expect(post, label).toHaveBeenCalledOnce();
+    }
+  });
+
   it('audits Logout Token issuance before delivery and omits tokenJti when no token is signed', async () => {
     const events: string[] = [];
     const audited: unknown[] = [];
@@ -263,10 +528,10 @@ describe('OIDC OP Back-Channel Logout 1.0', () => {
         events.push('audit');
         audited.push(record);
       },
-      fetchImpl: (async () => {
+      fetchImpl: publicDnsFetch(() => {
         events.push('fetch');
         return new Response(null, { status: 200 });
-      }) as typeof fetch,
+      }),
     });
     expect(events).toEqual(['sign', 'audit', 'fetch']);
     expect(sent.status).toBe('sent');
@@ -290,7 +555,7 @@ describe('OIDC OP Back-Channel Logout 1.0', () => {
       auditIssuance: record => {
         audited.push(record);
       },
-      fetchImpl: (async () => new Response(null, { status: 503 })) as typeof fetch,
+      fetchImpl: publicDnsFetch(() => new Response(null, { status: 503 })),
     });
     expect(failedPost).toEqual({
       clientId: CLIENT_ID,
@@ -308,7 +573,7 @@ describe('OIDC OP Back-Channel Logout 1.0', () => {
       auditIssuance: record => {
         audited.push(record);
       },
-      fetchImpl: (async () => new Response(null, { status: 200 })) as typeof fetch,
+      fetchImpl: publicDnsFetch(),
     });
     expect(unavailable).toEqual({
       clientId: CLIENT_ID,

@@ -28,6 +28,32 @@ const config = {
   endpoints: { issuer: ISSUER, jwksUri: `${ISSUER}/jwks` },
 } as never;
 
+function dohAnswer(name: string, type: 'A' | 'AAAA', addresses: string[]): Response {
+  const recordType = type === 'A' ? 1 : 28;
+  return Response.json({
+    Status: 0,
+    TC: false,
+    Question: [{ name: `${name}.`, type: recordType }],
+    Answer: addresses.map(data => ({ type: recordType, data })),
+  });
+}
+
+function dnsAwareFetch(
+  post: (url: string) => Response | Promise<Response>,
+  addresses: string[] = [[93, 184, 216, 34].join('.')]
+): typeof fetch {
+  return (async (input: string | URL | Request) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    const parsed = new URL(url);
+    if (parsed.hostname === 'cloudflare-dns.com') {
+      const name = parsed.searchParams.get('name') ?? '';
+      const type = parsed.searchParams.get('type') === 'AAAA' ? 'AAAA' : 'A';
+      return dohAnswer(name, type, type === 'A' ? addresses : []);
+    }
+    return post(url);
+  }) as typeof fetch;
+}
+
 describe('OIDC OP Back-Channel Logout durable outbox sweeper', () => {
   it('derives delivery and retention windows from exported constants matching the delete guard', async () => {
     expect(BACKCHANNEL_LOGOUT_MAX_AGE_HOURS).toBe(24);
@@ -236,12 +262,10 @@ describe('OIDC OP Back-Channel Logout durable outbox sweeper', () => {
       outbox,
       config,
       signLogoutToken: async () => ({ status: 'signed', token: 'eyJ.e30.sig' }),
-      fetchImpl: (async (input: string | URL | Request) => {
-        fetchUrls.push(
-          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
-        );
+      fetchImpl: dnsAwareFetch(url => {
+        fetchUrls.push(url);
         return new Response(null, { status: 200 });
-      }) as typeof fetch,
+      }),
       now: () => new Date(currentMs),
       sids: [rows[0].sid],
       deadlineMs: 25_000,
@@ -299,6 +323,51 @@ describe('OIDC OP Back-Channel Logout durable outbox sweeper', () => {
     });
     expect(settled).toEqual([
       { clientId: CLIENT_ID, status: 'refused', reason: 'id_token_alg_unserved' },
+    ]);
+  });
+
+  it('permanently fails a queued logout target whose DNS resolves to a non-public address', async () => {
+    const settled: unknown[] = [];
+    let rounds = 0;
+    const outbox: BackchannelLogoutOutboxAccess = async work =>
+      work({
+        claim: async () =>
+          rounds++ > 0
+            ? []
+            : [
+                {
+                  id: 'row-private-resolution',
+                  claimId: 'claim-1',
+                  clientId: CLIENT_ID,
+                  subject: 'u1',
+                  sid: crypto.randomUUID(),
+                  backchannelLogoutUri: LOGOUT_URI,
+                  attempts: 0,
+                  createdAt: new Date(),
+                  clientActive: true,
+                  currentLogoutUri: LOGOUT_URI,
+                },
+              ],
+        settle: async (_claimed, outcome) => {
+          settled.push(outcome);
+          return { status: 'failed' };
+        },
+        prune: async () => 0,
+      });
+    const signLogoutToken = async () => {
+      throw new Error('unexpected Logout Token');
+    };
+    const post = async () => {
+      throw new Error('unexpected outbound POST');
+    };
+    await sweepBackchannelLogouts({
+      outbox,
+      config,
+      signLogoutToken,
+      fetchImpl: dnsAwareFetch(post, ['127.0.0.1']),
+    });
+    expect(settled).toEqual([
+      { clientId: CLIENT_ID, status: 'refused', reason: 'names a private host' },
     ]);
   });
 
@@ -405,14 +474,13 @@ describe('OIDC OP Back-Channel Logout durable outbox sweeper', () => {
         },
       });
 
-    const fetcher = (async (input: string | URL | Request) => {
-      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    const fetcher = dnsAwareFetch(url => {
       if (url === LOGOUT_URI) {
         retryRowCalls += 1;
         return new Response(null, { status: retryRowCalls === 1 ? 503 : 200 });
       }
       return new Response(null, { status: 400 });
-    }) as typeof fetch;
+    });
 
     const signLogoutToken = async (claims: Record<string, unknown>) => ({
       status: 'signed' as const,

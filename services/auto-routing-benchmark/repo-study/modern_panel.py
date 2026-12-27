@@ -822,7 +822,6 @@ def _lexical_resolve(path, members):
 
 
 def scan_archive(chunks, payload, *, base_testbed=None):
-    forbidden = {"test.patch", "gold.patch", "eval.sh", ".git-credentials", ".netrc", "id_rsa", "id_ed25519"}
     errors, hits, links, exclusions, informational, symlink_entries = [], [], [], [], [], []
     candidates = {item["text"].encode().strip(): item for item in payload["needles"] if item["kind"] == "added_line"}
     present = set()
@@ -859,7 +858,7 @@ def scan_archive(chunks, payload, *, base_testbed=None):
             if trailing[0] in {"proc", "sys", "dev"}:
                 continue
             name = trailing[-1]
-            if name in forbidden:
+            if name in study.FORBIDDEN_IMAGE_FILENAMES:
                 hits.append({"path": path, "kind": "forbidden_filename"})
             if member.isdir():
                 members[path] = ("dir",)
@@ -941,7 +940,7 @@ def scan_archive(chunks, payload, *, base_testbed=None):
             exclusions.append({"path": path, "reason": "symlink cycle has no resolved regular-file contents"})
             continue
         links.append({"path": path, "target": target, "raw_target": raw_target, "dangling": target not in present_paths})
-        if name in forbidden or target.rsplit("/", 1)[-1] in forbidden:
+        if name in study.FORBIDDEN_IMAGE_FILENAMES or target.rsplit("/", 1)[-1] in study.FORBIDDEN_IMAGE_FILENAMES:
             hits.append({"path": path, "kind": "forbidden_symlink"})
         target_parts = [part for part in target.split("/") if part]
         if target_parts and target_parts[0] in {"proc", "sys", "dev"}:
@@ -957,7 +956,7 @@ def scan_archive(chunks, payload, *, base_testbed=None):
                 break
             seen.add(resolved)
             resolved = hardlink_targets[resolved]
-        if name in forbidden or target.rsplit("/", 1)[-1] in forbidden or (resolved is not None and resolved.rsplit("/", 1)[-1] in forbidden):
+        if name in study.FORBIDDEN_IMAGE_FILENAMES or target.rsplit("/", 1)[-1] in study.FORBIDDEN_IMAGE_FILENAMES or (resolved is not None and resolved.rsplit("/", 1)[-1] in study.FORBIDDEN_IMAGE_FILENAMES):
             hits.append({"path": path, "kind": "forbidden_hardlink"})
         if resolved is None or resolved not in scanned_paths:
             errors.append({"path": path, "operation": "inspect_or_read", "error": "hardlink target content was not scanned", "target": target})

@@ -429,6 +429,31 @@ class HostSideContainerAudit(unittest.TestCase):
             self.assertFalse(container.get_archive_called)
 
 
+class ForbiddenImageFilenames(unittest.TestCase):
+    def test_canonical_forbidden_filenames_drive_both_image_auditors(self):
+        expected = {"test.patch", "gold.patch", "eval.sh", ".git-credentials", ".netrc", "id_rsa", "id_ed25519"}
+        self.assertEqual(study.FORBIDDEN_IMAGE_FILENAMES, expected)
+        payload = {"needles": []}
+        for name in sorted(expected):
+            report = modern_panel.scan_archive(chunks(make_tar([("file", f"root/{name}", "harmless\n")])), payload)
+            self.assertEqual(report["forbidden_hits"], [{"path": f"/root/{name}", "kind": "forbidden_filename"}])
+
+        with tempfile.TemporaryDirectory() as temporary:
+            out = Path(temporary)
+            task = {"instance_id": "fixture__task-1", "patch": "patch", "test_patch": "tests", "FAIL_TO_PASS": "pass"}
+            study.save(out / "images" / f"{task['instance_id']}.json", {"id": "image-id"})
+            container = types.SimpleNamespace(
+                start=lambda: None,
+                exec_run=lambda command: (setattr(container, "command", command) or SimpleNamespace(exit_code=0, output=b'{"scanned_files":1,"forbidden_hits":[]}')),
+                remove=lambda force=True: None,
+            )
+            client = types.SimpleNamespace(containers=types.SimpleNamespace(create=lambda **kwargs: container))
+            docker = types.SimpleNamespace(from_env=lambda timeout=1800: client)
+            with mock.patch.object(study, "check_panel", return_value=({}, [task])), mock.patch.dict(sys.modules, {"docker": docker}):
+                study.audit_images(out)
+            self.assertIn(json.dumps(sorted(expected)), container.command[-1])
+
+
 class PublicTaskFieldProjection(unittest.TestCase):
     def test_canonical_public_fields_and_projection_exclude_hidden_fields(self):
         expected = ("instance_id", "repo", "base_commit", "problem_statement", "created_at", "image")

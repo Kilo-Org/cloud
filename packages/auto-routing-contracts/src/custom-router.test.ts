@@ -41,6 +41,7 @@ import {
   customRouterAvailabilityWithRequest,
   customRouterCandidateModel,
   customRouterClientEntriesPath,
+  customRouterBenchmarkContext,
   customRouterEntryDispatch,
   customRouterEntryKey,
   isCustomRouterPoolPinsSkippedReasonAdoption,
@@ -48,6 +49,7 @@ import {
   customRouterPath,
   parseCustomRouterCandidateModel,
   parseCustomRouterModelId,
+  requiresClientEval,
   signAutoDecision,
   toCustomRouterEntryRef,
   verifyAutoDecision,
@@ -823,6 +825,79 @@ describe('internal custom router context', () => {
       entry: gatewayEntry,
     });
     expect(platformMeasured.error?.issues.map(issue => issue.path)).toEqual([['entry']]);
+  });
+});
+
+describe('custom router benchmark context', () => {
+  const directByokEntry: CustomRouterEntry = {
+    kind: 'gateway',
+    model: 'synthetic/hf:zai-org/GLM-5.1',
+  };
+  const privateProviderEntry: CustomRouterEntry = {
+    kind: 'gateway',
+    model: 'private-a1b2c3d4e5/acme/coder',
+  };
+
+  it('selects only client entries and gateway entries the platform key cannot serve', () => {
+    expect(requiresClientEval(gatewayEntry)).toBe(false);
+    expect(requiresClientEval(directByokEntry)).toBe(true);
+    expect(requiresClientEval(privateProviderEntry)).toBe(true);
+    expect(requiresClientEval(clientEntry)).toBe(true);
+  });
+
+  it('builds a validated context whose client eval keys match the predicate', () => {
+    const router = {
+      ownerType: 'org' as const,
+      ownerId: 'org-1',
+      baseRouter: 'frontier' as const,
+      entries: [gatewayEntry, directByokEntry, privateProviderEntry, clientEntry],
+    };
+    expect(customRouterBenchmarkContext(router)).toEqual({
+      ownerType: 'org',
+      ownerId: 'org-1',
+      baseRouter: 'frontier',
+      entries: router.entries,
+      clientEvalEntryKeys: [directByokEntry, privateProviderEntry, clientEntry].map(
+        customRouterEntryKey
+      ),
+    });
+  });
+
+  it('derives client eval keys from the trimmed entries', () => {
+    const paddedGateway = {
+      kind: 'gateway' as const,
+      model: ' synthetic/hf:zai-org/GLM-5.1 ',
+    };
+    const paddedClient = {
+      ...clientEntry,
+      provider: ' ollama ',
+      model: ' qwen3:32b ',
+    };
+    const context = customRouterBenchmarkContext({
+      ownerType: 'org',
+      ownerId: 'org-1',
+      baseRouter: 'frontier',
+      entries: [paddedGateway, paddedClient],
+    });
+    expect(context.entries).toEqual([
+      { kind: 'gateway', model: 'synthetic/hf:zai-org/GLM-5.1' },
+      { ...clientEntry, provider: 'ollama', model: 'qwen3:32b' },
+    ]);
+    expect(context.clientEvalEntryKeys).toEqual([
+      'gateway:synthetic/hf:zai-org/GLM-5.1',
+      'client:ollama/qwen3:32b',
+    ]);
+  });
+
+  it('rejects a context that fails schema validation instead of returning it unvalidated', () => {
+    expect(() =>
+      customRouterBenchmarkContext({
+        ownerType: 'org',
+        ownerId: 'org-1',
+        baseRouter: 'frontier',
+        entries: [gatewayEntry, gatewayEntry],
+      })
+    ).toThrow();
   });
 });
 

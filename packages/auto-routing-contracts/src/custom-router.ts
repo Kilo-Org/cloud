@@ -9,6 +9,7 @@ import {
   ORG_CUSTOM_ROUTER_MODEL_PREFIX,
   RESERVED_USER_CUSTOM_ROUTER_SLUG,
 } from '@kilocode/app-shared/organizations/model-access';
+import { isDirectByokModelId } from '@kilocode/app-shared/organizations/model-access-providers';
 import {
   ALIAS_MODEL_PREFIX,
   CLIENT_CANDIDATE_PREFIX,
@@ -1147,6 +1148,28 @@ export const CustomRouterBenchmarkContextSchema = z
   .object(customRouterBenchmarkContextShape)
   .superRefine(addClientEvalEntryKeyIssues);
 export type CustomRouterBenchmarkContext = z.infer<typeof CustomRouterBenchmarkContextSchema>;
+
+/** ADR 0005: the owner's CLI evaluates every entry the platform key cannot serve. */
+export function requiresClientEval(entry: CustomRouterEntryRef): boolean {
+  return entry.kind === 'client' || isDirectByokModelId(entry.model);
+}
+
+/**
+ * The immutable pool a benchmark request measures, validated through the shared context schema.
+ * Both the auto-routing Worker and the web app resolve routers and forward this context.
+ */
+export function customRouterBenchmarkContext(
+  router: Pick<CustomRouterDefinition, 'ownerType' | 'ownerId' | 'baseRouter' | 'entries'>
+): CustomRouterBenchmarkContext {
+  const entries = CustomRouterEntriesSchema.parse(router.entries);
+  return CustomRouterBenchmarkContextSchema.parse({
+    ownerType: router.ownerType,
+    ownerId: router.ownerId,
+    baseRouter: router.baseRouter,
+    entries,
+    clientEvalEntryKeys: entries.filter(requiresClientEval).map(customRouterEntryKey),
+  });
+}
 
 // CUSTOM_ROUTER_TABLE_PATH takes CustomRouterBenchmarkContextSchema and answers with
 // CustomRoutingTableResponseSchema: client candidates use customRouterCandidateModel, and rows

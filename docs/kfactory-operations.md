@@ -7,7 +7,9 @@ Blob store hold KFactory data, not permissions. Access does not establish owners
 instruction or authorize dispatch. Browser pages require a human browser session; API paths accept
 browser sessions or device-session bearer tokens and resolve the workspace from the request scope
 (omitted `X-KiloCode-OrganizationId` for Personal, an explicit canonical lowercase organization
-UUID for an organization). Do not record credentials, object URLs, caller keys or content.
+UUID for an organization). The exception is `GET /api/kfactory/instructions/<version-id>`, which is
+browser-session only and rejects device-session bearer tokens with the same non-disclosing `404`.
+Do not record credentials, object URLs, caller keys or content.
 
 ## Rollout
 
@@ -21,10 +23,14 @@ accounts are denied, and there is no implicit self-service access. Do not backfi
 records or promote anyone to enroll them.
 
 1. Apply pending KFactory migrations to the dedicated database before deploying a release that
-   needs them (see Dedicated storage). The `0014_idempotency_actor_scope` migration adds
-   `idempotency_records.actor_id` and scopes the primary key by workspace, actor, operation and key;
-   no new table or column grant is needed beyond the existing `SELECT, INSERT, UPDATE (response)`
-   idempotency grants.
+   needs them (see Dedicated storage). `0014_idempotency_actor_scope` adds an additive
+   `idempotency_records.actor_id` column (constant default) without rebuilding the existing
+   `(owner_id, scope, key)` primary key or taking an `ACCESS EXCLUSIVE` index-build lock; the stored
+   scope key includes an actor hash so replay lookup is isolated by workspace, actor and operation.
+   `0015_erase_owner_data_legacy_scope` replaces `factory.erase_owner_data(text)` so its legacy
+   bare-actor predicate only removes ownerless Personal journal rows (`owner_id IS NULL`) and leaves
+   shared organization journal rows attributed to the deleted actor intact. No new table or column
+   grant is needed beyond the existing `SELECT, INSERT, UPDATE (response)` idempotency grants.
 2. Use **Deploy to Production** for the shared Cloud migration that drops only
    `kilocode_users_can_access_factory_requires_admin_check` and for the new grant-management UI.
    Wait for its database gate before promoting code.
@@ -48,7 +54,8 @@ wait for it to finish before retrying. Reapplying a completed migration is safe.
 is always enabled on confirmed Production, apply pending migrations before deploying a release
 that requires them, during a low-traffic period: the transactional migrator builds indexes and
 validates check constraints on the existing historical `journal` and `instruction_versions`
-tables under table locks.
+tables under table locks. Migrations `0014` and `0015` are additive (a constant-default column and
+a function replacement) and do not rebuild or lock KFactory row tables.
 
 During provisioning or migration, have the database administrator apply these privileges in
 `factory`. The pin upsert needs column-level `UPDATE (version_id)` even for same-version retries.
@@ -168,12 +175,15 @@ a default store, or expose either store to Preview, Development, or the AI gatew
    `production`); other non-production labels or an unlabeled production build fail closed. There is
    no environment switch. For an approved synthetic ready version, verify
    `/api/kfactory/instructions/<version-id>` from a browser session returns a private, no-store
-   attachment. Do not record credentials, object URLs or content. The page does not create versions.
+   attachment; the route is browser-session only and returns `404` for device-session bearer tokens.
+   Do not record credentials, object URLs or content. The page does not create versions.
 3. Verify workspace scope: Personal API calls omit `X-KiloCode-OrganizationId` and resolve to
    `user:<caller id>`; organization calls send the canonical lowercase UUID header on every request,
    list cursor, download and idempotent retry and resolve to `org:<organization id>`. Organization
-   calls require live active membership (any role, including inherited parent access) and must match
-   any signed organization binding. Adding a task in one workspace never appears in the other; a
+   calls require live active membership (any role, including inherited parent access), must match
+   any signed organization binding, and enforce the organization's live SSO policy against the
+   credential's verified SSO provenance (device bearer credentials without SSO proof and browser
+   sessions without matching SSO provenance are refused closed). Adding a task in one workspace never appears in the other; a
    cross-workspace task, document, message, handoff, download or artifact ID returns `404` without
    falling back to Personal. Removing membership removes only that organization's access and keeps
    its data; re-adding membership restores access. Revoking `can_access_factory` denies Personal and
@@ -285,11 +295,13 @@ rewrites existing revisions, leaves pre-extension rows `NULL`, and old releases 
 The profile-publication migration only adds separate profile binding, managed-identity and
 publication tables without changing existing configuration revisions or Cloud profile content; old
 releases ignore those tables. The `0014_idempotency_actor_scope` migration only adds
-`idempotency_records.actor_id` (default empty) and replaces the primary key with
-`(owner_id, actor_id, scope, key)`; never drop the column or old legacy rows on rollback. Older
-releases that ignore `actor_id` default it to empty and do not isolate replays by actor, so avoid
-rolling back while organization members can write; roll forward or temporarily revoke KFactory
-access if a rollback is required. The workflow-transitions migration only adds defaulted task state and
+`idempotency_records.actor_id` (default empty) without rebuilding the existing
+`(owner_id, scope, key)` primary key; actor isolation is encoded in the stored scope key hash
+suffix, so the additive migration takes no table rewrite lock. Never drop the column or old legacy
+rows on rollback. Older releases ignore `actor_id` and query plain scope values, so new
+actor-scoped idempotency keys are invisible to old code (in-flight retries may re-execute under old
+code); prefer rolling forward or temporarily draining writers. `0015_erase_owner_data_legacy_scope`
+replaces only the erasure function body and is schema-compatible on rollback. The workflow-transitions migration only adds defaulted task state and
 unit instance version columns, optional journal transition/assertion fields and a separate
 append-only `manual_assertions` planning table; it backfills task state from each pinned workflow's
 initial state without rewriting existing task revisions, and old releases ignore the new columns and
@@ -332,34 +344,40 @@ as part of rollback.
   response; they contain no raw request body and are never logged.
 - Cloud account deletion runs the `kfactory_data` deletion-queue step, which reads
   `FACTORY_DATABASE_URL` so accounts are purged; missing configuration fails closed in production
-  or when KFactory is provisioned. The step deletes only the Personal workspace's private Blob
-  objects referenced by `content_versions` and `instruction_versions` for `owner_id = 'user:<kilo user id>'`
-  before calling `factory.erase_owner_data(text)` with that workspace owner id. The `SECURITY DEFINER`
-  function deletes the workspace's rows across the `factory` schema in one transaction—profile
+  or when KFactory is provisioned. The step deletes private Blob objects referenced by
+  `content_versions` and `instruction_versions` for both `owner_id = 'user:<kilo user id>'` and its
+  legacy PoC bare owner `<kilo user id>`, then calls `factory.erase_owner_data(text)` for each owner
+  id. The `SECURITY DEFINER`
+  function deletes each workspace's rows across the `factory` schema in one transaction—profile
   bindings/publications/managed items, planning assertions, messages, artifacts, handoffs, context
   links, tasks/revisions/milestones/units/conditions/checklists, documents/revisions,
   configurations/revisions/skills, content and instruction versions with their pins, idempotency
   records, owner- or user-attributed journal rows, and historical `access_grants`—without touching
   other workspaces' rows. Organization history keeps the deleted user's opaque actor id in shared
   organization journal and authorship rows, matching Cloud's anonymization policy for shared audit
-  records; Personal rows and Personal journal attribution are erased. Legacy bare-owner PoC rows are
-  not read by the prefixed workspace resolvers and have no bare-ID fallback; they are never treated
-  as organization data. Deleting Blob objects before database rows leaves rows intact for retry when
-  storage fails and never orphans private objects. Deleting KFactory bindings/identities does not delete Cloud Agent profiles or
-  their content; use the Cloud profile deletion path separately for the bound personal profile IDs.
-  Workflow definitions are JSONB metadata on their `configuration_revisions` rows and have no
-  separate Blob object. Preserve legacy `owner_id IS NULL` instruction and unattributed journal
-  rows and never infer ownership for them. If an operator ever needs to verify manual cleanup, use the
-  same function only after confirming the owner's Blob objects are gone.
+  records; Personal rows and Personal journal attribution are erased. `factory.erase_owner_data`
+  deletes legacy `owner_id IS NULL` journal rows and historical `access_grants` only for the bare
+  user id, preserving shared organization journal rows where the deleted user was the actor.
+  Legacy bare-owner rows are not read by the prefixed
+  workspace resolvers and have no bare-ID fallback; they are never treated as organization data.
+  Deleting Blob objects before database rows leaves rows intact for retry when storage fails and
+  never orphans private objects. Deleting KFactory bindings/identities does not delete Cloud Agent
+  profiles or their content; use the Cloud profile deletion path separately for the bound personal
+  profile IDs. Workflow definitions are JSONB metadata on their `configuration_revisions` rows and
+  have no separate Blob object. Preserve legacy `owner_id IS NULL` instruction and unattributed
+  journal rows and never infer ownership for them. If an operator ever needs to verify manual
+  cleanup, use the same function only after confirming the owner's Blob objects are gone.
 - Organization deletion (`markOrganizationAsDeleted`, including SCIM retirement) atomically enqueues
   one durable `external_side_effect_outbox` row with operation `purge_kfactory_organization`, a
   deterministic `invitation_id` derived from the organization UUID, and payload
   `{ "organizationId": "<uuid>" }`. Access is denied immediately because deleted organizations have no
   live membership. The existing `/api/cron/dispatch-invite-email-outbox` cron drains it with
-  claim/reclaim fencing and retry until `eraseKFactoryOwnerData` removes only `org:<organization id>`
-  blobs and rows; failures back off and are rearmed, malformed payloads fail closed, and
-  deadlines release the claim without consuming an attempt. Organization cleanup never deletes
-  Personal rows or another organization's rows.
+  claim/reclaim fencing and retry until `eraseKFactoryOrganizationWorkspace` removes only
+  `org:<organization id>` Blobs through `listKFactoryOwnerBlobBatch` and the private Blob store and
+  then calls `eraseKFactoryOwnerData` to delete only that workspace's rows; `eraseKFactoryOwnerData`
+  itself only invokes the database erasure function. Failures back off and are rearmed, malformed
+  payloads fail closed, and deadlines release each remaining claim without consuming an attempt.
+  Organization cleanup never deletes Personal rows or another organization's rows.
 
 ## Operator handoff checklist
 
@@ -374,7 +392,7 @@ write is performed by the implementation PR itself.
    ```
    Verify the ledger and new column/key with the operator read role:
    ```sql
-   -- Expected 15 rows (migrations 0000 through 0014) in a fully migrated environment.
+   -- Expected 16 rows (migrations 0000 through 0015) in a fully migrated environment.
    SELECT count(*) AS applied_migrations FROM factory_migrations.__drizzle_migrations;
 
    SELECT column_name, is_nullable, column_default
@@ -385,6 +403,7 @@ write is performed by the implementation PR itself.
    SELECT conname, pg_get_constraintdef(oid)
    FROM pg_constraint
    WHERE conrelid = 'factory.idempotency_records'::regclass AND contype = 'p';
+   -- Expected primary key remains (owner_id, scope, key); actor isolation is in the stored scope key.
    ```
 2. **Deploy the shared Cloud migration** (generated tag `0594_drop_kfactory_admin_check`) through
    **Deploy to Production** and wait for the database gate. Verify the constraint is gone and
@@ -424,6 +443,23 @@ write is performed by the implementation PR itself.
    WHERE can_access_factory
    ORDER BY google_user_email;
    ```
+   The break-glass `UPDATE` rotates only peppers. It does not revoke active
+   `device_refresh_tokens` or enqueue UTS authority `end-browser-sessions` and
+   `revoke-api-credentials` events, so immediately complete full session invalidation for the
+   target account (replace `<kilo-user-id>`), or use the audited UI whenever available:
+   ```sql
+   UPDATE public.device_sessions
+   SET revoked_at = now(), revoked_reason = 'staff_pepper_rotation'
+   WHERE kilo_user_id = '<kilo-user-id>' AND revoked_at IS NULL;
+
+   DELETE FROM public.device_refresh_tokens
+   WHERE device_session_id IN (
+     SELECT id FROM public.device_sessions WHERE kilo_user_id = '<kilo-user-id>'
+   ) AND consumed_at IS NULL;
+   ```
+   Then run the audited KFactory access action or operator UTS sign-out tooling for the target so
+   UTS browser/API authority sessions receive the same outbox revocation events; verify old browser,
+   API and device credentials fail before restoring service.
 4. **Verify routing and cleanup queries** with the operator read role:
    ```sql
    -- Live organization memberships for a granted non-admin
@@ -449,9 +485,9 @@ write is performed by the implementation PR itself.
    ```
 5. **Rollback steps**: if verification fails, revoke test grants through the KFactory access card or
    SQL above, then roll back Web to the previous release without dropping KFactory tables/columns or
-   restoring the admin check constraint. Do not roll back to a release before
-   `0014_idempotency_actor_scope` while organization members can write (older code ignores
-   `actor_id` and loses per-actor replay isolation); roll forward or temporarily revoke access.
+   restoring the admin check constraint. `0014_idempotency_actor_scope` is additive without a
+   table-rewrite lock; do not roll back while retries are in flight (older code ignores `actor_id`
+   and queries plain scope values), and roll forward or temporarily revoke access instead.
    Confirm personal and organization sidebars hide KFactory for denied users, direct pages return
    non-disclosing 404/503 states, ordinary Cloud pages remain usable, and a deleted organization's
    `purge_kfactory_organization` outbox row drains. Never roll back by deleting historical rows,

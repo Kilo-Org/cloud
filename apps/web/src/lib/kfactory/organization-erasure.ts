@@ -2,6 +2,7 @@ import 'server-only';
 import {
   claimDueKFactoryOrganizationErasures,
   deleteKFactoryOrganizationErasure,
+  kfactoryOrganizationErasureOutboxId,
   markInviteEmailFailed,
   markInviteEmailRetry,
   rearmFailedKFactoryOrganizationErasures,
@@ -64,6 +65,9 @@ export async function eraseKFactoryOrganizationWorkspace(
   organizationId: string,
   deadlineAt: number = Number.POSITIVE_INFINITY
 ): Promise<void> {
+  if (Date.now() >= deadlineAt) {
+    throw new KFactoryOrganizationErasureDeadlineError();
+  }
   const ownerId = kfactoryOrganizationOwnerId(organizationId);
   await withKFactoryDatabase(async factoryDb => {
     const store = await kfactoryBlobStore();
@@ -91,6 +95,9 @@ export async function eraseKFactoryOrganizationWorkspace(
       cursor = following;
     }
 
+    if (Date.now() >= deadlineAt) {
+      throw new KFactoryOrganizationErasureDeadlineError();
+    }
     await eraseKFactoryOwnerData(factoryDb, ownerId);
     const remaining = await countKFactoryOwnerBlobRows(factoryDb, ownerId);
     if (remaining !== 0) {
@@ -133,7 +140,22 @@ export async function dispatchQueuedKFactoryOrganizationErasures(
 
     for (const row of rows) {
       const claimedAt = row.claimed_at;
-      if (!claimedAt || !isKFactoryOrganizationErasurePayload(row.payload)) {
+      if (Date.now() >= deadlineAt) {
+        if (claimedAt) {
+          const released = await releaseKFactoryOrganizationErasureClaim(db, {
+            id: row.id,
+            claimedAt,
+          });
+          if (released) summary.retried += 1;
+        }
+        continue;
+      }
+      const payload = row.payload;
+      if (
+        !claimedAt ||
+        !isKFactoryOrganizationErasurePayload(payload) ||
+        row.invitation_id !== kfactoryOrganizationErasureOutboxId(payload.organizationId)
+      ) {
         if (claimedAt) {
           const failed = await markInviteEmailFailed(db, {
             id: row.id,
@@ -147,7 +169,7 @@ export async function dispatchQueuedKFactoryOrganizationErasures(
         continue;
       }
 
-      const organizationId = row.payload.organizationId;
+      const organizationId = payload.organizationId;
       try {
         await eraseKFactoryOrganizationWorkspace(organizationId, deadlineAt);
         await deleteKFactoryOrganizationErasure(db, organizationId);

@@ -1,10 +1,16 @@
 import 'server-only';
 
+import {
+  browserSsoFromProvenance,
+  type BrowserSsoContext,
+} from '@kilocode/app-shared/organizations/sso-policy';
 import type { PrivilegedCredentialKind } from '@kilocode/web-shared/lib/admin/privileged-access';
 import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
 import { db as cloudDb } from '@kilocode/web-shared/lib/drizzle';
+import { assertOrganizationSso } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import type { GetAuthResponse } from '@kilocode/web-shared/lib/user/server';
 import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organization-membership';
+import { TRPCError } from '@trpc/server';
 import { getCurrentKFactoryAccessState } from '@/lib/admin/admin-permissions';
 import { kfactoryEnabled, getKFactoryStorageStatus } from './runtime';
 
@@ -158,9 +164,12 @@ export function scopeMatchesKFactoryAuthBinding(
   return true;
 }
 
+type KFactorySsoCheck = () => Promise<'allowed' | 'denied' | 'unavailable'>;
+
 export async function kfactoryActorWorkspaceAccess(
   actorUserId: string,
-  selection: KFactoryWorkspaceSelection
+  selection: KFactoryWorkspaceSelection,
+  authorize?: KFactorySsoCheck
 ): Promise<'allowed' | 'denied' | 'unavailable'> {
   if (!kfactoryEnabled()) return 'denied';
 
@@ -187,10 +196,67 @@ export async function kfactoryActorWorkspaceAccess(
     }
   }
 
+  if (authorize !== undefined) {
+    let authorization: 'allowed' | 'denied' | 'unavailable';
+    try {
+      authorization = await authorize();
+    } catch {
+      console.warn('KFactory organization policy check unavailable');
+      authorization = 'unavailable';
+    }
+    if (authorization !== 'allowed') return authorization;
+  }
+
   try {
     return (await getKFactoryStorageStatus()) === 'available' ? 'allowed' : 'unavailable';
   } catch {
     console.warn('KFactory access check unavailable');
+    return 'unavailable';
+  }
+}
+
+type KFactoryOrganizationSsoContext = Parameters<typeof assertOrganizationSso>[0];
+
+function kfactoryAuthBrowserSso(auth: GetAuthResponse): BrowserSsoContext {
+  return browserSsoFromProvenance({
+    ...(auth.ssoSourceOrganizationId !== undefined
+      ? { ssoSourceOrganizationId: auth.ssoSourceOrganizationId }
+      : {}),
+    ...(auth.browserSessionSsoOrganization !== undefined
+      ? { browserSessionSsoOrganization: auth.browserSessionSsoOrganization }
+      : {}),
+  });
+}
+
+function kfactoryAuthSsoContext(
+  auth: GetAuthResponse,
+  credential: KFactoryApiCredential
+): KFactoryOrganizationSsoContext {
+  if (auth.utsInteractiveSso !== undefined) {
+    return {
+      ...(auth.userBearerFamily === 'uts' ? { userBearerFamily: 'uts' as const } : {}),
+      utsInteractiveSso: auth.utsInteractiveSso,
+      ...(auth.signedOrganizationId !== undefined
+        ? { signedOrganizationId: auth.signedOrganizationId }
+        : {}),
+    };
+  }
+  if (credential === 'browser') {
+    return { browserSso: kfactoryAuthBrowserSso(auth) };
+  }
+  return { browserSso: {} };
+}
+
+async function kfactoryOrganizationSsoAuthorization(
+  organizationId: string,
+  context: KFactoryOrganizationSsoContext
+): Promise<'allowed' | 'denied' | 'unavailable'> {
+  try {
+    await assertOrganizationSso(context, organizationId, cloudDb);
+    return 'allowed';
+  } catch (error) {
+    if (error instanceof TRPCError && error.code === 'FORBIDDEN') return 'denied';
+    console.warn('KFactory organization SSO policy check unavailable');
     return 'unavailable';
   }
 }
@@ -205,7 +271,15 @@ export async function resolveKFactoryWorkspaceAccess(
   if (credential === null || !auth.user) return { status: 'denied' };
   if (!scopeMatchesKFactoryAuthBinding(auth, selection)) return { status: 'denied' };
 
-  const access = await kfactoryActorWorkspaceAccess(auth.user.id, selection);
+  const ssoCheck =
+    selection.kind === 'organization'
+      ? () =>
+          kfactoryOrganizationSsoAuthorization(
+            selection.organizationId,
+            kfactoryAuthSsoContext(auth, credential)
+          )
+      : undefined;
+  const access = await kfactoryActorWorkspaceAccess(auth.user.id, selection, ssoCheck);
   if (access !== 'allowed') return { status: access };
   return {
     status: 'allowed',
@@ -218,9 +292,17 @@ export async function resolveKFactoryWorkspaceAccess(
 export async function resolveKFactoryBrowserCredentialWorkspace(
   userId: string,
   credential: PrivilegedCredentialKind | undefined,
-  selection: KFactoryWorkspaceSelection
+  selection: KFactoryWorkspaceSelection,
+  options: { browserSso?: BrowserSsoContext } = {}
 ): Promise<'allowed' | 'denied' | 'unavailable'> {
   if (!kfactoryEnabled()) return 'denied';
   if (credential !== 'session' && credential !== 'uts_session') return 'denied';
-  return kfactoryActorWorkspaceAccess(userId, selection);
+  const ssoCheck =
+    selection.kind === 'organization'
+      ? () =>
+          kfactoryOrganizationSsoAuthorization(selection.organizationId, {
+            browserSso: options.browserSso ?? {},
+          })
+      : undefined;
+  return kfactoryActorWorkspaceAccess(userId, selection, ssoCheck);
 }

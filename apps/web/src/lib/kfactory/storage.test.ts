@@ -43,6 +43,7 @@ import {
   kfactoryIdempotencyKeySchema,
   hashKFactoryRequest,
   runKFactoryIdempotentWrite,
+  kfactoryStoredIdempotencyScope,
 } from './idempotency';
 import {
   countKFactoryOwnerBlobRows,
@@ -204,7 +205,7 @@ describe('KFactory storage with real PostgreSQL', () => {
     const result = await db.execute(
       'select count(*)::int as count from factory_migrations.__drizzle_migrations'
     );
-    expect(result.rows).toEqual([{ count: 15 }]);
+    expect(result.rows).toEqual([{ count: 16 }]);
     const idempotencyScopeColumns = await client!.query<{ column_name: string }>(
       "select column_name from information_schema.columns where table_schema = 'factory' and table_name = 'idempotency_records' and column_name in ('actor_id', 'key', 'owner_id', 'scope') order by column_name"
     );
@@ -484,8 +485,10 @@ describe('KFactory storage with real PostgreSQL', () => {
         await client!.query('insert into factory.access_grants (user_id) values ($1)', [owner]);
         await client!.query(
           `insert into factory.journal (owner_id, actor, actor_kind, action, target, outcome)
-           values ($1, $1, 'user', 'test', 'target', 'ok'), (null, $1, 'user', 'test', 'target', 'ok')`,
-          [owner]
+           values ($1, $1, 'user', 'test', 'target', 'ok'),
+                  (null, $1, 'user', 'test', 'target', 'ok'),
+                  ($2, $1, 'user', 'test', 'target', 'ok')`,
+          [owner, `org:shared-${owner}`]
         );
         await client!.query(
           `insert into factory.instruction_versions (id, owner_id, object_key, state)
@@ -765,18 +768,60 @@ describe('KFactory storage with real PostgreSQL', () => {
         [ownerId]
       );
       expect(targetActorJournal.rows[0]).toEqual({ count: 0 });
+      const sharedOrganizationJournal = await client!.query<{ count: number }>(
+        'select count(*)::int as count from factory.journal where owner_id = $1 and actor = $2',
+        [`org:shared-${ownerId}`, ownerId]
+      );
+      expect(sharedOrganizationJournal.rows[0]).toEqual({ count: 1 });
       const otherActorJournal = await client!.query<{ count: number }>(
         'select count(*)::int as count from factory.journal where owner_id is null and actor = $1',
         [otherOwnerId]
       );
       expect(otherActorJournal.rows[0]).toEqual({ count: 1 });
     } finally {
+      await client!.query('delete from factory.journal where owner_id like $1', [
+        `org:shared-erasure-%`,
+      ]);
       for (const owner of [ownerId, otherOwnerId]) {
         try {
           await client!.query('select factory.erase_owner_data($1)', [owner]);
         } catch {
           // Ignore cleanup failures so the original assertion result is preserved.
         }
+      }
+    }
+  });
+
+  it('lists and counts Personal workspace and legacy bare-owner blobs together', async () => {
+    const userId = `legacy-owner-${randomUUID()}`;
+    const workspaceOwner = `user:${userId}`;
+    const otherOwner = `erasure-other-${randomUUID()}`;
+    const workspaceId = randomUUID();
+    const legacyId = randomUUID();
+    const otherId = randomUUID();
+    await client!.query(
+      `insert into factory.content_versions (id, owner_id, object_key, state)
+       values ($1, $2, $3, 'ready'), ($4, $5, $6, 'ready'), ($7, $8, $9, 'ready')`,
+      [
+        workspaceId,
+        workspaceOwner,
+        `content/${workspaceId}`,
+        legacyId,
+        userId,
+        `content/${legacyId}`,
+        otherId,
+        otherOwner,
+        `content/${otherId}`,
+      ]
+    );
+
+    try {
+      const batch = await listKFactoryOwnerBlobBatch(db, [workspaceOwner, userId], undefined, 10);
+      expect(batch.rows.map(row => row.id).sort()).toEqual([legacyId, workspaceId].sort());
+      expect(await countKFactoryOwnerBlobRows(db, [workspaceOwner, userId])).toBe(2);
+    } finally {
+      for (const owner of [workspaceOwner, userId, otherOwner]) {
+        await eraseKFactoryOwnerData(db, owner);
       }
     }
   });
@@ -1530,7 +1575,7 @@ describe('KFactory storage with real PostgreSQL', () => {
       .where(
         and(
           eq(idempotencyRecords.ownerId, ownerId),
-          eq(idempotencyRecords.scope, scope),
+          eq(idempotencyRecords.scope, kfactoryStoredIdempotencyScope(scope, ownerId)),
           eq(idempotencyRecords.key, key)
         )
       );
@@ -1717,7 +1762,7 @@ describe('KFactory storage with real PostgreSQL', () => {
         .where(
           and(
             eq(idempotencyRecords.ownerId, ownerId),
-            eq(idempotencyRecords.scope, scope),
+            eq(idempotencyRecords.scope, kfactoryStoredIdempotencyScope(scope, ownerId)),
             eq(idempotencyRecords.key, failedKey)
           )
         )

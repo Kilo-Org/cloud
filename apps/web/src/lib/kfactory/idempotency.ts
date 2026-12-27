@@ -35,6 +35,11 @@ function parseKFactoryIdempotencyActor(ownerId: string, actorValue?: string) {
   return actorValue;
 }
 
+export function kfactoryStoredIdempotencyScope(scope: string, actorId: string): string {
+  const actorSuffix = createHash('sha256').update(actorId).digest('hex').slice(0, 32);
+  return `${scope}:${actorSuffix}`;
+}
+
 function parseKFactoryIdempotentIdentity(keyValue: string, scopeValue: string) {
   const key = kfactoryIdempotencyKeySchema.safeParse(keyValue);
   if (!key.success) throw new Error('KFactory idempotency key is invalid');
@@ -74,6 +79,7 @@ export async function checkKFactoryIdempotentWrite<T>(input: {
 }): Promise<KFactoryIdempotentPreflightResult<T>> {
   const { key, scope } = parseKFactoryIdempotentIdentity(input.key, input.scope);
   const actorId = parseKFactoryIdempotencyActor(input.ownerId, input.actorId);
+  const storedScope = kfactoryStoredIdempotencyScope(scope, actorId);
   const requestHash = hashKFactoryRequest(input.request);
   const [existing] = await input.db
     .select({
@@ -85,7 +91,7 @@ export async function checkKFactoryIdempotentWrite<T>(input: {
       and(
         eq(idempotencyRecords.ownerId, input.ownerId),
         eq(idempotencyRecords.actorId, actorId),
-        eq(idempotencyRecords.scope, scope),
+        eq(idempotencyRecords.scope, storedScope),
         eq(idempotencyRecords.key, key)
       )
     )
@@ -108,11 +114,12 @@ export async function runKFactoryIdempotentWrite<T>(input: {
 }): Promise<KFactoryIdempotentWriteResult<T>> {
   const { key, scope } = parseKFactoryIdempotentIdentity(input.key, input.scope);
   const actorId = parseKFactoryIdempotencyActor(input.ownerId, input.actorId);
+  const storedScope = kfactoryStoredIdempotencyScope(scope, actorId);
   const requestHash = hashKFactoryRequest(input.request);
   const recordKey = {
     ownerId: input.ownerId,
     actorId,
-    scope,
+    scope: storedScope,
     key,
   };
 

@@ -30,9 +30,12 @@ describe('kfactory.uiAccess', () => {
         enabled: true,
         email: user.google_user_email,
       });
-      expect(mockResolveBrowserWorkspace).toHaveBeenCalledWith(user.id, credential, {
-        kind: 'personal',
-      });
+      expect(mockResolveBrowserWorkspace).toHaveBeenCalledWith(
+        user.id,
+        credential,
+        { kind: 'personal' },
+        { browserSso: {} }
+      );
     }
   );
 
@@ -66,10 +69,32 @@ describe('kfactory.uiAccess', () => {
       enabled: true,
       email: user.google_user_email,
     });
-    expect(mockResolveBrowserWorkspace).toHaveBeenCalledWith(user.id, 'session', {
-      kind: 'organization',
-      organizationId,
+    expect(mockResolveBrowserWorkspace).toHaveBeenCalledWith(
+      user.id,
+      'session',
+      { kind: 'organization', organizationId },
+      { browserSso: {} }
+    );
+  });
+
+  it('passes verified browser SSO provenance for the organization workspace check', async () => {
+    const { kfactoryRouter } = await import('./kfactory-router');
+    const caller = createCallerFactory(kfactoryRouter)({
+      user,
+      credential: 'session',
+      browserSso: { workosOrganizationId: 'org_workos' },
     });
+
+    await expect(caller.uiAccess({ organizationId })).resolves.toEqual({
+      enabled: true,
+      email: user.google_user_email,
+    });
+    expect(mockResolveBrowserWorkspace).toHaveBeenCalledWith(
+      user.id,
+      'session',
+      { kind: 'organization', organizationId },
+      { browserSso: { workosOrganizationId: 'org_workos' } }
+    );
   });
 
   it.each(['not-a-uuid', 'AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE'])(

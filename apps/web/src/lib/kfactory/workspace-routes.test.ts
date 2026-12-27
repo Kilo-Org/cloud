@@ -7,6 +7,7 @@ import {
   external_side_effect_outbox,
   kilocode_users,
   organization_memberships,
+  organization_sso_domains,
   organizations,
 } from '@kilocode/db/schema';
 import {
@@ -22,6 +23,7 @@ import type { KFactoryBlobStore } from '@/lib/kfactory/blob-store';
 import { publishKFactoryContent, stageKFactoryContent } from '@/lib/kfactory/content';
 import { openKFactoryDatabase } from '@/lib/kfactory/database';
 import { countKFactoryOwnerBlobRows } from '@/lib/kfactory/erasure';
+import { kfactoryStoredIdempotencyScope } from '@/lib/kfactory/idempotency';
 import { idempotencyRecords, kfactoryJournal } from '@/lib/kfactory/schema';
 import { applyKFactoryMigrations } from '@/lib/kfactory/migrate';
 import { DEFAULT_KFACTORY_WORKFLOW_DEFINITION } from '@/lib/kfactory/workflows';
@@ -360,17 +362,17 @@ describe('KFactory organization workspace routes and lifecycle', () => {
         expect.objectContaining({
           ownerId: orgXOwnerId,
           actorId: ownerA.id,
-          scope: 'configurations.create',
+          scope: expect.stringMatching(/^configurations\.create:/),
         }),
         expect.objectContaining({
           ownerId: personalOwnerId,
           actorId: ownerA.id,
-          scope: 'configurations.create',
+          scope: expect.stringMatching(/^configurations\.create:/),
         }),
         expect.objectContaining({
           ownerId: orgXOwnerId,
           actorId: memberB.id,
-          scope: 'configurations.create',
+          scope: expect.stringMatching(/^configurations\.create:/),
         }),
       ])
     );
@@ -666,7 +668,10 @@ describe('KFactory organization workspace routes and lifecycle', () => {
         .where(
           and(
             eq(idempotencyRecords.ownerId, orgXOwnerId),
-            eq(idempotencyRecords.scope, 'configurations.bind_profile')
+            eq(
+              idempotencyRecords.scope,
+              kfactoryStoredIdempotencyScope('configurations.bind_profile', ownerA.id)
+            )
           )
         )
     ).toEqual([]);
@@ -870,5 +875,47 @@ describe('KFactory organization workspace routes and lifecycle', () => {
     expect([...objects.values()]).toEqual(
       expect.arrayContaining(['ORG_Y_SECRET_CONTENT', 'PERSONAL_SECRET_CONTENT'])
     );
+  });
+
+  it('fails closed for an organization whose effective SSO policy refuses device credentials', async () => {
+    const { store } = memoryStore();
+    useFactory(databaseName, store);
+
+    const owner = await insertTestUser({
+      is_admin: false,
+      can_access_factory: true,
+      google_user_email: `sso-owner-${randomUUID()}@example.com`,
+    });
+    const organizationId = await createOrganization(`SSO Workspace ${randomUUID()}`);
+    await cloudDb
+      .update(organizations)
+      .set({ external_org_id: 'org_kfactory_sso_fixture' })
+      .where(eq(organizations.id, organizationId));
+    await addMember(organizationId, owner.id, 'owner');
+    await cloudDb.insert(organization_sso_domains).values({
+      organization_id: organizationId,
+      domain: `sso-${randomUUID().slice(0, 8)}.example.test`,
+    });
+    const token = await createDeviceToken(owner);
+    const configurationsRoute = await import('@/app/api/kfactory/configurations/route');
+
+    const denied = await configurationsRoute.POST(
+      apiRequest(token, 'POST', '/configurations', {
+        organizationId,
+        idempotencyKey: 'sso-denied-config',
+        body: {},
+      })
+    );
+    expect(denied.status).toBe(404);
+    expect(denied.headers.get('cache-control')).toBe('private, no-store');
+    await expect(denied.text()).resolves.toBe('');
+
+    const personal = await configurationsRoute.POST(
+      apiRequest(token, 'POST', '/configurations', {
+        idempotencyKey: 'sso-personal-config',
+        body: {},
+      })
+    );
+    expect(personal.status).toBe(201);
   });
 });

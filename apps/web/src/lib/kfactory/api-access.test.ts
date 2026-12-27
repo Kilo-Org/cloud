@@ -16,6 +16,9 @@ jest.mock('@/lib/admin/admin-permissions', () => ({
 jest.mock('@kilocode/worker-utils/organization-membership', () => ({
   hasEffectiveOrganizationAccess: mockHasEffectiveOrganizationAccess,
 }));
+jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => ({
+  assertOrganizationSso: jest.fn(),
+}));
 jest.mock('./runtime', () => ({
   kfactoryEnabled: mockKFactoryEnabled,
   getKFactoryStorageStatus: mockGetKFactoryStorageStatus,

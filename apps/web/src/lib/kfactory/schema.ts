@@ -161,7 +161,7 @@ export const idempotencyRecords = kfactory.table(
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   },
   table => [
-    primaryKey({ columns: [table.ownerId, table.actorId, table.scope, table.key] }),
+    primaryKey({ columns: [table.ownerId, table.scope, table.key] }),
     check('factory_idempotency_owner', sql`length(${table.ownerId}) > 0`),
     check('factory_idempotency_scope', sql`length(${table.scope}) > 0`),
     check('factory_idempotency_key', sql`length(${table.key}) > 0`),

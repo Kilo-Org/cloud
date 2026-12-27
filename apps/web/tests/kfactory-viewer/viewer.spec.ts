@@ -629,13 +629,16 @@ test('organization member opens the organization viewer without seeing personal 
   await expect(personalTree.getByTitle(task.id)).toHaveCount(0);
   await expect(page.locator('body')).not.toContainText('Organization viewer prompt.');
 
-  const denied = await page.goto(`/organizations/${otherOrganizationId}/kfactory`, {
-    waitUntil: 'domcontentloaded',
-  });
+  const denied = await gotoHydratedAppPage(page, `/organizations/${otherOrganizationId}/kfactory`);
   expect(denied).not.toBeNull();
   // Organization routes stream inside the organization loading boundary, so the
   // generic not-found page is rendered even though the shell response is 200.
-  await expect(page.locator('main')).toContainText('Page not found');
+  await expect(page.locator('main')).toContainText('Page not found', { timeout: 30_000 });
+  const sidebar = page.locator('[data-sidebar="sidebar"]');
+  await expect(sidebar).toBeVisible({ timeout: 30_000 });
+  await expect(sidebar.getByRole('link', { name: 'Cloud Agent', exact: true })).toBeVisible({
+    timeout: 30_000,
+  });
   await expect(kfactorySidebarLink(page)).toHaveCount(0);
   await expect(page.locator('body')).not.toContainText('Organization viewer prompt.');
   expect(kfactoryRequests).toEqual([]);

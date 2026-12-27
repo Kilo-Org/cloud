@@ -2,6 +2,7 @@ import type { ExternalSideEffectOutboxRow } from '@kilocode/db/schema';
 
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({ db: {} }));
 jest.mock('@kilocode/db/external-side-effect-outbox', () => ({
+  ...jest.requireActual('@kilocode/db/external-side-effect-outbox'),
   claimDueKFactoryOrganizationErasures: jest.fn(),
   deleteKFactoryOrganizationErasure: jest.fn(),
   markInviteEmailFailed: jest.fn(),
@@ -34,6 +35,7 @@ import {
   deleteKFactoryOrganizationErasure,
   markInviteEmailFailed,
   markInviteEmailRetry,
+  kfactoryOrganizationErasureOutboxId,
   rearmFailedKFactoryOrganizationErasures,
   reclaimStaleKFactoryOrganizationErasures,
   releaseKFactoryOrganizationErasureClaim,
@@ -70,7 +72,14 @@ function outboxRow(payload: unknown, overrides: Partial<ExternalSideEffectOutbox
   return {
     id: 'outbox-1',
     operation: 'purge_kfactory_organization',
-    invitation_id: 'kfactory-org',
+    invitation_id:
+      typeof payload === 'object' &&
+      payload !== null &&
+      typeof (payload as { organizationId?: unknown }).organizationId === 'string'
+        ? kfactoryOrganizationErasureOutboxId(
+            (payload as { organizationId: string }).organizationId
+          )
+        : 'kfactory-org',
     payload,
     status: 'sending',
     attempts: 0,
@@ -150,6 +159,32 @@ describe('KFactory organization erasure outbox drainer', () => {
     expect(mockDelete).toHaveBeenCalledWith(expect.anything(), organizationId);
   });
 
+  it('fails closed when a payload does not match its deterministic outbox row id', async () => {
+    const otherOrganizationId = '22222222-2222-4222-8222-222222222222';
+    mockClaim
+      .mockResolvedValueOnce([
+        outboxRow(
+          { organizationId: otherOrganizationId },
+          { invitation_id: kfactoryOrganizationErasureOutboxId(organizationId) }
+        ),
+      ])
+      .mockResolvedValue([]);
+    mockMarkFailed.mockResolvedValue(
+      outboxRow({ organizationId: otherOrganizationId }, { id: 'outbox-1' })
+    );
+
+    const summary = await dispatchQueuedKFactoryOrganizationErasures();
+
+    expect(summary).toMatchObject({ claimed: 1, delivered: 0, failed: 1 });
+    expect(mockMarkFailed).toHaveBeenCalledWith(expect.anything(), {
+      id: 'outbox-1',
+      claimedAt: '2026-12-27T17:00:00.000Z',
+      error: 'kfactory_organization_erasure_malformed',
+    });
+    expect(mockWithKFactoryDatabase).not.toHaveBeenCalled();
+    expect(mockDelete).not.toHaveBeenCalled();
+  });
+
   it('fails closed for malformed payloads without touching KFactory storage', async () => {
     mockClaim
       .mockResolvedValueOnce([outboxRow({ organizationId: 'not-a-uuid' })])
@@ -187,6 +222,28 @@ describe('KFactory organization erasure outbox drainer', () => {
     expect(mockDelete).not.toHaveBeenCalled();
     expect(warn).toHaveBeenCalled();
     warn.mockRestore();
+  });
+
+  it('releases each remaining claimed row when the deadline expires mid-batch', async () => {
+    const nowValues = [0, 0, 0, 0, 1000];
+    const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => nowValues.shift() ?? 1000);
+    const second = outboxRow(
+      { organizationId: '22222222-2222-4222-8222-222222222222' },
+      { id: 'outbox-2' }
+    );
+    mockClaim.mockResolvedValueOnce([outboxRow({ organizationId }), second]).mockResolvedValue([]);
+    mockRelease.mockResolvedValue(second);
+
+    const summary = await dispatchQueuedKFactoryOrganizationErasures({ deadlineMs: 100 });
+
+    expect(summary).toMatchObject({ claimed: 2, delivered: 1, retried: 1, failed: 0 });
+    expect(mockDelete).toHaveBeenCalledWith(expect.anything(), organizationId);
+    expect(mockRelease).toHaveBeenCalledTimes(1);
+    expect(mockRelease).toHaveBeenCalledWith(expect.anything(), {
+      id: 'outbox-2',
+      claimedAt: '2026-12-27T17:00:00.000Z',
+    });
+    nowSpy.mockRestore();
   });
 
   it('releases a claim when the erasure deadline is reached instead of consuming an attempt', async () => {

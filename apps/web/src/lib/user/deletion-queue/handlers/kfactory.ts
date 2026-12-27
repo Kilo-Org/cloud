@@ -77,7 +77,7 @@ export const handleKfactoryData: DeletionHandler = async ({ request, step, conte
   if (absence) return absence;
   const userId = request.user_id;
   if (!userId) return { kind: 'needs_attention', errorCode: 'legacy_identity_unresolved' };
-  const ownerId = kfactoryPersonalOwnerId(userId);
+  const ownerIds = [kfactoryPersonalOwnerId(userId), userId] as const;
 
   let progress = step.progress_json;
   const stop = continueIfLowTime(context, progress);
@@ -110,7 +110,7 @@ export const handleKfactoryData: DeletionHandler = async ({ request, step, conte
       try {
         batch = await listKFactoryOwnerBlobBatch(
           db,
-          ownerId,
+          ownerIds,
           cursor,
           USER_DELETION_RESOURCE_BATCH_SIZE
         );
@@ -166,7 +166,7 @@ export const handleKfactoryData: DeletionHandler = async ({ request, step, conte
 
     let remaining: number;
     try {
-      remaining = await countKFactoryOwnerBlobRows(db, ownerId);
+      remaining = await countKFactoryOwnerBlobRows(db, ownerIds);
     } catch {
       return {
         kind: 'retry',
@@ -189,7 +189,9 @@ export const handleKfactoryData: DeletionHandler = async ({ request, step, conte
 
     let deletedCount = 0;
     try {
-      deletedCount = await eraseKFactoryOwnerData(db, ownerId);
+      for (const ownerId of ownerIds) {
+        deletedCount += await eraseKFactoryOwnerData(db, ownerId);
+      }
     } catch {
       return {
         kind: 'retry',

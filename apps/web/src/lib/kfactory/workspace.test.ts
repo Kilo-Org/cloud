@@ -1,8 +1,10 @@
 import type { GetAuthResponse } from '@kilocode/web-shared/lib/user/server';
+import { TRPCError } from '@trpc/server';
 import {
   kfactoryHumanCredential,
   kfactoryPageSelection,
   parseKFactoryOrganizationHeader,
+  resolveKFactoryBrowserCredentialWorkspace,
   resolveKFactoryWorkspaceAccess,
   scopeMatchesKFactoryAuthBinding,
   type KFactoryWorkspaceSelection,
@@ -19,8 +21,12 @@ jest.mock('./runtime', () => ({
   kfactoryEnabled: jest.fn(),
   getKFactoryStorageStatus: jest.fn(),
 }));
+jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => ({
+  assertOrganizationSso: jest.fn(),
+}));
 
 import { getCurrentKFactoryAccessState } from '@/lib/admin/admin-permissions';
+import { assertOrganizationSso } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organization-membership';
 import { kfactoryEnabled, getKFactoryStorageStatus } from './runtime';
 
@@ -28,6 +34,7 @@ const mockKFactoryEnabled = jest.mocked(kfactoryEnabled);
 const mockGetKFactoryStorageStatus = jest.mocked(getKFactoryStorageStatus);
 const mockGetCurrentKFactoryAccessState = jest.mocked(getCurrentKFactoryAccessState);
 const mockHasEffectiveOrganizationAccess = jest.mocked(hasEffectiveOrganizationAccess);
+const mockAssertOrganizationSso = jest.mocked(assertOrganizationSso);
 
 const organizationId = '11111111-1111-4111-8111-111111111111';
 const otherOrganizationId = '22222222-2222-4222-8222-222222222222';
@@ -57,6 +64,7 @@ describe('KFactory workspace resolution', () => {
       personalAccountDisabled: false,
     });
     mockHasEffectiveOrganizationAccess.mockResolvedValue(true);
+    mockAssertOrganizationSso.mockResolvedValue(undefined);
   });
 
   describe('organization header parsing', () => {
@@ -236,14 +244,84 @@ describe('KFactory workspace resolution', () => {
         });
         if (selectedOrg === null) {
           expect(mockHasEffectiveOrganizationAccess).not.toHaveBeenCalled();
+          expect(mockAssertOrganizationSso).not.toHaveBeenCalled();
         } else {
           expect(mockHasEffectiveOrganizationAccess).toHaveBeenCalledWith(expect.anything(), {
             kiloUserId: 'actor-1',
             organizationId: selectedOrg,
           });
+          expect(mockAssertOrganizationSso).toHaveBeenCalledWith(
+            { browserSso: {} },
+            selectedOrg,
+            expect.anything()
+          );
         }
       }
     );
+
+    it('evaluates organization SSO policy with the credential provenance', async () => {
+      await resolveKFactoryWorkspaceAccess(
+        auth({
+          credential: 'human_bearer',
+          deviceSessionId: 'device-1',
+        }),
+        { kind: 'organization', organizationId }
+      );
+      expect(mockAssertOrganizationSso).toHaveBeenLastCalledWith(
+        { browserSso: {} },
+        organizationId,
+        expect.anything()
+      );
+
+      await resolveKFactoryWorkspaceAccess(
+        auth({
+          credential: 'session',
+          ssoSourceOrganizationId: organizationId,
+          browserSessionSsoOrganization: 'org_workos',
+        }),
+        { kind: 'organization', organizationId }
+      );
+      expect(mockAssertOrganizationSso).toHaveBeenLastCalledWith(
+        {
+          browserSso: {
+            ssoOrganizationId: organizationId,
+            workosOrganizationId: 'org_workos',
+          },
+        },
+        organizationId,
+        expect.anything()
+      );
+
+      await expect(
+        resolveKFactoryBrowserCredentialWorkspace(
+          'actor-1',
+          'session',
+          { kind: 'organization', organizationId },
+          { browserSso: { workosOrganizationId: 'org_workos' } }
+        )
+      ).resolves.toBe('allowed');
+      expect(mockAssertOrganizationSso).toHaveBeenLastCalledWith(
+        { browserSso: { workosOrganizationId: 'org_workos' } },
+        organizationId,
+        expect.anything()
+      );
+    });
+
+    it('fails closed when the organization SSO policy denies or is unavailable', async () => {
+      mockAssertOrganizationSso.mockRejectedValueOnce(
+        new TRPCError({ code: 'FORBIDDEN', message: 'This organization requires SSO sign-in' })
+      );
+      await expect(
+        resolveKFactoryWorkspaceAccess(auth(), { kind: 'organization', organizationId })
+      ).resolves.toEqual({ status: 'denied' });
+      expect(mockGetKFactoryStorageStatus).not.toHaveBeenCalled();
+
+      mockAssertOrganizationSso.mockRejectedValueOnce(new Error('policy store unavailable'));
+      await expect(
+        resolveKFactoryWorkspaceAccess(auth(), { kind: 'organization', organizationId })
+      ).resolves.toEqual({ status: 'unavailable' });
+      expect(mockGetKFactoryStorageStatus).not.toHaveBeenCalled();
+    });
 
     it('denies before checking access or storage when the feature is disabled', async () => {
       mockKFactoryEnabled.mockReturnValue(false);

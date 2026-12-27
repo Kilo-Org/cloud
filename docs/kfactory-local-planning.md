@@ -85,8 +85,9 @@ api "$KFACTORY_BASE_URL/api/kfactory/tasks"
 
 Workspace identity comes only from authentication and the explicit scope selection. Never send
 `ownerId`, `userId`, `actor` or organization IDs in request bodies, and never probe another
-workspace's UUIDs. A denied or revoked request returns an empty `404` or `503`; stop instead of
-retrying with other credentials or shell history.
+workspace's UUIDs. If a credential was revoked or rotated, shared authentication may return its
+JSON `401`/`403` response; a still-valid credential for a denied account returns an empty `404` or
+`503`. Stop instead of retrying with other credentials or shell history.
 
 ## Install and load the versioned local planning skill
 
@@ -143,7 +144,7 @@ Save drafts only when asked. Preview edits before applying them, respect the tas
 
 Keep the owner in control: ask before connecting or publishing profile content, and never treat a saved revision, checklist change or finished run as authorization to deliver or execute work.
 
-Call the KFactory API only with supported human authentication and the explicitly selected workspace scope. Send X-KiloCode-OrganizationId explicitly for organization workspaces (omitting it selects Personal) on every call, page, download and retry. Never ask the owner to paste credentials, tokens or secrets into prompts, files or chat, and never claim access to another owner's data."
+Call the KFactory API only with supported human authentication and the explicitly selected workspace scope. Send X-KiloCode-OrganizationId explicitly for organization workspaces (omitting it selects Personal) on every call, page, download and retry. Never ask the owner to paste credentials, tokens or secrets into prompts, files or chat, and never claim access to another owner's data.
 ```
 
 Read it from the configuration revision and edit it by sending a new `prompt` with
@@ -608,10 +609,12 @@ metadata only; fetch full handoff/document text from exact revision routes on de
 - Every write needs `Idempotency-Key`. Replaying the same key with the same normalized body returns
   the original response without a second write. Reusing a key with a different payload returns
   `409 idempotency_conflict`: read the current state and use a new key for a genuinely new change.
-- If `can_access_factory` is revoked, organization membership is lost, the selected workspace
-  does not match the credential binding, or KFactory is unavailable, subsequent requests with
-  the same credential return empty `404` or `503`; foreign, cross-workspace and legacy-unowned
-  resources remain hidden. Stop and ask the owner to restore access/sign in or correct the
+- If `can_access_factory` is revoked, organization membership is lost, organization SSO policy
+  refuses the credential, the selected workspace does not match the credential binding, or KFactory
+  is unavailable, a still-valid credential returns empty `404` or `503`; foreign, cross-workspace
+  and legacy-unowned resources remain hidden. Revoking or rotating a credential through admin
+  actions also invalidates its sessions, so old credentials may receive the shared auth JSON
+  `401`/`403` response instead. Stop and ask the owner to restore access/sign in or correct the
   workspace scope. Do not retry with another credential, probe other IDs or reveal whether a
   foreign resource exists.
 

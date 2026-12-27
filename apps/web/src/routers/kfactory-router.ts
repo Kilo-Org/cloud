@@ -20,7 +20,9 @@ export const kfactoryRouter = createTRPCRouter({
       if (organizationId === null) return { enabled: false } as const;
       selection = { kind: 'organization', organizationId };
     }
-    const access = await getKFactoryBrowserAccess(ctx.user.id, ctx.credential, selection);
+    const access = await getKFactoryBrowserAccess(ctx.user.id, ctx.credential, selection, {
+      browserSso: ctx.browserSso ?? {},
+    });
     if (access !== 'allowed') return { enabled: false } as const;
     return { enabled: true, email: ctx.user.google_user_email } as const;
   }),

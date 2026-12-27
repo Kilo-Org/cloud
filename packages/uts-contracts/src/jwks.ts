@@ -1,4 +1,8 @@
 import {
+  EdDsaPublicJwkSchema,
+  Es384PublicJwkSchema as AssertionEs384PublicJwkSchema,
+} from '@kilocode/sts-contracts/assertion-keys';
+import {
   MlDsa87PublicJwkSchema,
   signerOfOidcKid,
   signerOfTokenKid,
@@ -95,29 +99,17 @@ export function feedOfFeedKid(kid: string): number | null {
   return index.success ? index.data : null;
 }
 
-const Ed25519PublicJwkSchema = z.strictObject({
-  kty: z.literal('OKP'),
-  crv: z.literal('Ed25519'),
-  x: Base64Url32Schema,
+const Ed25519PublicJwkSchema = EdDsaPublicJwkSchema.extend({
   kid: z.string().min(1),
-  alg: z.literal('EdDSA'),
   use: z.literal('sig'),
 });
-
-/** A base64url P-384 coordinate: 48 bytes without padding. */
-const P384CoordinateSchema = z.string().regex(/^[A-Za-z0-9_-]{64}$/);
 
 /**
  * A CNSA 1.0 `ES384` public key. Its `kid` is always an OIDC `kid`, so an `ES384` key can never be
  * published under the prefix access-token and feed verifiers select.
  */
-export const Es384PublicJwkSchema = z.strictObject({
-  kty: z.literal('EC'),
-  crv: z.literal('P-384'),
-  x: P384CoordinateSchema,
-  y: P384CoordinateSchema,
+export const Es384PublicJwkSchema = AssertionEs384PublicJwkSchema.extend({
   kid: UtsOidcKidSchema,
-  alg: z.literal('ES384'),
   use: z.literal('sig'),
 });
 

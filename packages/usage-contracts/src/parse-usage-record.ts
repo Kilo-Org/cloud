@@ -1,4 +1,4 @@
-import type { UsageRecordRequest } from './index';
+import type { UsageRecordRequest } from './usage-record';
 import {
   ABUSE_CLASSIFICATION,
   GatewayApiKindSchema,

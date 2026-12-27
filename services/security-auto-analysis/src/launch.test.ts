@@ -326,6 +326,19 @@ describe('startSecurityAnalysis retrySandboxOnly', () => {
     vi.mocked(readAnalysisCreditAdmission).mockResolvedValue({ outcome: 'admitted' });
   });
 
+  it('accepts an initiate response without status', async () => {
+    vi.mocked(getSecurityFindingById).mockResolvedValue(finding as never);
+    vi.mocked(triageSecurityFinding).mockResolvedValue(existingTriage);
+    const cloudAgentFetch = vi.fn(async (request: Request) => {
+      if (request.url.includes('/trpc/prepareSession')) return prepareSessionResponse();
+      return Response.json({ result: { data: { executionId: 'exec-123' } } });
+    });
+
+    await expect(
+      startSecurityAnalysis(createParams(false, cloudAgentFetch as never))
+    ).resolves.toMatchObject({ started: true, triageOnly: false });
+  });
+
   it('stores scoped callback token instead of raw internal API secret', async () => {
     vi.mocked(getSecurityFindingById).mockResolvedValue(finding as never);
     vi.mocked(triageSecurityFinding).mockResolvedValue(existingTriage);

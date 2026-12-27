@@ -1,13 +1,16 @@
 import { type Env } from './secrets';
 import { randomUUID } from 'crypto';
-import { z } from 'zod';
 import type { WorkerDb } from '@kilocode/db/client';
 import {
   SecurityFindingTriageSchema,
   type SecurityAnalysisQueueStatus,
 } from '@kilocode/db/schema-types';
 import { deriveCallbackToken } from '@kilocode/worker-utils';
-import { readUnconfirmedSessionRegistration } from '@kilocode/worker-utils/cloud-agent-next-client';
+import {
+  CloudAgentInitiateResponseSchema,
+  CloudAgentPrepareSessionResponseSchema,
+  readUnconfirmedSessionRegistration,
+} from '@kilocode/worker-utils/cloud-agent-next-client';
 import { resolveRuntimeEnvironment } from '@kilocode/worker-utils/runtime-authorization-contract';
 import { isFallbackTriage } from '@kilocode/worker-utils/security-auto-analysis-policy';
 import {
@@ -57,24 +60,6 @@ export class InsufficientCreditsError extends Error {
     this.name = 'InsufficientCreditsError';
   }
 }
-
-const PrepareSessionResponseSchema = z.object({
-  result: z.object({
-    data: z.object({
-      cloudAgentSessionId: z.string(),
-      kiloSessionId: z.string(),
-    }),
-  }),
-});
-
-const InitiateResponseSchema = z.object({
-  result: z.object({
-    data: z.object({
-      executionId: z.string(),
-      status: z.string(),
-    }),
-  }),
-});
 
 function escapeUntrustedJson(value: unknown): string {
   return JSON.stringify(value).replace(/</g, '\\u003c').replace(/>/g, '\\u003e');
@@ -502,7 +487,9 @@ export async function startSecurityAnalysis(
       };
     }
 
-    const parsedPrepare = PrepareSessionResponseSchema.safeParse(await prepareResponse.json());
+    const parsedPrepare = CloudAgentPrepareSessionResponseSchema.safeParse(
+      await prepareResponse.json()
+    );
     if (!parsedPrepare.success) {
       return {
         started: false,
@@ -560,7 +547,9 @@ export async function startSecurityAnalysis(
       };
     }
 
-    const parsedInitiate = InitiateResponseSchema.safeParse(await initiateResponse.json());
+    const parsedInitiate = CloudAgentInitiateResponseSchema.safeParse(
+      await initiateResponse.json()
+    );
     if (!parsedInitiate.success) {
       return {
         started: false,

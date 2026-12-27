@@ -98,7 +98,7 @@ catalog:
   # vitest 4; the `catalogs.vitest5` note below says which workspaces take
   # `catalog:vitest5` instead.
   vitest: 4.1.12
-  workers-tagged-logger: 1.0.0
+  workers-tagged-logger: 2.0.0
   wrangler: 4.173.1
   # The STS policy parser. `overrides` pins the same version tree-wide, so the
   # catalog pin is the one place both readers take it from.

@@ -158,6 +158,16 @@ function isNormalizedTemplate(node: ESTree.TemplateLiteral): boolean {
   return /T\d{2}:\d{2}/.test(text) || /(?:Z|[+-]\d{2}:\d{2})$/.test(text);
 }
 
+function isNormalizedFragmentLiteral(expression: ESTree.Expression): boolean {
+  const target = unwrap(expression);
+  if (target.type !== 'Literal' || typeof target.value !== 'string') return false;
+  return (
+    target.value.length === 0 ||
+    /T\d{2}:\d{2}/.test(target.value) ||
+    /^(?:Z|[+-]\d{2}:\d{2})$/.test(target.value)
+  );
+}
+
 function isNumericOrDateExpression(
   sourceCode: SourceCode,
   expression: ESTree.Expression,
@@ -286,9 +296,19 @@ function isRawTimestamp(
   }
   if (target.type === 'BinaryExpression') {
     if (target.operator !== '+') return false;
+    const left = target.left as ESTree.Expression;
+    const right = target.right as ESTree.Expression;
+    const leftFragment = isNormalizedFragmentLiteral(left);
+    const rightFragment = isNormalizedFragmentLiteral(right);
+    if (rightFragment && !leftFragment) {
+      return isRawTimestamp(sourceCode, left, new Map(visited));
+    }
+    if (leftFragment && !rightFragment) {
+      return isRawTimestamp(sourceCode, right, new Map(visited));
+    }
     return (
-      isRawTimestamp(sourceCode, target.left as ESTree.Expression, new Map(visited)) ||
-      isRawTimestamp(sourceCode, target.right as ESTree.Expression, new Map(visited))
+      isRawTimestamp(sourceCode, left, new Map(visited)) ||
+      isRawTimestamp(sourceCode, right, new Map(visited))
     );
   }
   if (target.type === 'ConditionalExpression') {
@@ -324,6 +344,13 @@ function isRawTimestamp(
     visited.set(variable, classification);
     if (classification === 'raw') return true;
     if (classification === 'numeric' || classification === 'normalized') return false;
+    const init = variableDeclarator(variable)?.init;
+    if (init != null) {
+      const unwrappedInit = unwrap(init);
+      if (unwrappedInit.type === 'BinaryExpression' && unwrappedInit.operator === '+') {
+        return false;
+      }
+    }
     return isTimestampName(target.name);
   }
   if (target.type === 'MemberExpression') {

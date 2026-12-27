@@ -344,7 +344,7 @@ export function staleTimelineFrame(
   if (snapshot.status !== 'happy') {
     return [];
   }
-  const staleAt: number = parseTimestamp(snapshot.updatedAt).getTime() + GLANCEABLE_STALE_MS;
+  const staleAt = parseTimestamp(snapshot.updatedAt).getTime() + GLANCEABLE_STALE_MS;
   return staleAt >= parseTimestamp(snapshot.expiresAt).getTime()
     ? []
     : [{ date: new Date(staleAt), props: buildStaleWidgetProps(snapshot, translate) }];

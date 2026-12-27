@@ -68,8 +68,16 @@ test('reports every direct Date.parse call and raw timestamp new Date form', asy
       .sort((left, right) => left - right),
     expected
   );
-  assert.equal(expected.length, 20);
+  assert.equal(expected.length, 21);
   assert.equal(exitCode, 1);
+});
+
+test('accepts unannotated computed timestamps and normalized ISO concatenation', async () => {
+  const { exitCode, stdout } = await runOxlint('regression.ts');
+  const report = JSON.parse(stdout) as OxlintOutput;
+
+  assert.deepEqual(report.diagnostics, []);
+  assert.equal(exitCode, 0);
 });
 
 test('accepts shared timestamp helpers and other Date or parse methods', async () => {

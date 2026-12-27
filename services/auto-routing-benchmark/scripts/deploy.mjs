@@ -12,6 +12,7 @@ import {
   DISPATCH_LEASE_ID,
   OPERATOR_PAUSE_PREFIX,
 } from '../src/scheduler-dispatch-lock.js';
+import { BENCHMARK_CONTAINER_BUDGET } from '../node_modules/@kilocode/auto-routing-contracts/src/benchmark-budget.mjs';
 
 const directory = fileURLToPath(new URL('..', import.meta.url));
 const config = fileURLToPath(new URL('../wrangler.jsonc', import.meta.url));
@@ -176,6 +177,18 @@ const occupancyRows = z
   )
   .length(1);
 const appliedMigrationRows = z.array(z.object({ name: z.string() }));
+const queueProducer = z
+  .object({
+    binding: z.string().min(1),
+    queue: z.string().min(1),
+  })
+  .passthrough();
+const queueConsumer = z
+  .object({
+    queue: z.string().min(1),
+    max_concurrency: z.number().int().positive(),
+  })
+  .passthrough();
 const workerConfig = z.object({
   name: z.string().min(1),
   containers: z
@@ -186,6 +199,7 @@ const workerConfig = z.object({
           name: z.string().min(1).optional(),
           image: z.string().min(1),
           image_build_context: z.string().min(1).optional(),
+          max_instances: z.number().int().positive(),
         })
         .passthrough()
     )
@@ -200,6 +214,12 @@ const workerConfig = z.object({
         .passthrough()
     )
     .length(1),
+  queues: z
+    .object({
+      producers: z.array(queueProducer),
+      consumers: z.array(queueConsumer),
+    })
+    .passthrough(),
 });
 const isoTime = z
   .string()
@@ -251,6 +271,21 @@ function loadWorkerConfig() {
     parseJsonc(readFileSync(config, 'utf8'), errors, { allowTrailingComma: true })
   );
   if (errors.length > 0 || !parsed.success) throw new DeploymentError('invalid_configuration');
+  const container = parsed.data.containers.find(
+    entry => entry.class_name === 'BenchRunnerContainer'
+  );
+  const jobsProducer = parsed.data.queues.producers.find(
+    producer => producer.binding === 'BENCH_QUEUE'
+  );
+  const jobsConsumer = parsed.data.queues.consumers.find(
+    consumer => consumer.queue === jobsProducer?.queue
+  );
+  if (
+    container?.max_instances !== BENCHMARK_CONTAINER_BUDGET ||
+    jobsConsumer?.max_concurrency !== BENCHMARK_CONTAINER_BUDGET
+  ) {
+    throw new DeploymentError('invalid_configuration');
+  }
   const hash = createHash('sha256').update(canonicalJson(parsed.data.containers));
   const base = dirname(config);
   const addFile = (role, file) => {

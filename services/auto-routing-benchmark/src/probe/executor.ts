@@ -10,6 +10,7 @@ import {
   type ProbeGatewayEndpoint,
 } from '../cli-runner';
 import { catalogUsageCostUsd, type CatalogModel } from '../platform-models';
+import { toSummaryInputTokenUsage } from '../token-usage';
 import { probeEndpointGatewayApi, probeFamily } from './family';
 import { parseProbeStream, type ProbeReply } from './reply';
 import { probeRequestBody, probeTemplate, type ProbeTemplate } from './request';
@@ -200,13 +201,14 @@ function measuredReply(
   latencyMs: number,
   exitCode: number
 ): CliRunResult {
+  const { inputTokens, cachedInputTokens } = toSummaryInputTokenUsage(reply);
   return {
     text: reply.text,
     // The gateway bills every call and usually reports the cost; when it leaves the cost out,
     // price the reported tokens at the run's catalog rates rather than recording none.
     costUsd: reply.costUsd ?? catalogUsageCostUsd(request.catalogModel, reply),
-    inputTokens: reply.inputTokens,
-    cachedInputTokens: reply.cachedInputTokens,
+    inputTokens,
+    cachedInputTokens,
     outputTokens: reply.outputTokens,
     reasoningTokens: reply.reasoningTokens,
     latencyMs,

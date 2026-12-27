@@ -279,8 +279,9 @@ export const BenchmarkModelSummarySchema = z.object({
   // equals the golden route key, the only axes the decision engine reads.
   // Null for decider runs and for classifier runs recorded before it existed.
   routeAccuracy: z.number().min(0).max(1).nullable().default(null),
-  // Mean tokens per graded case, as the CLI reports them on `step_finish`: input excludes cache
-  // reads, output excludes reasoning. Null for summaries recorded before token capture.
+  // Mean tokens per graded case with disjoint input counts: avgInputTokens excludes cache reads
+  // (and includes cache writes), avgCachedInputTokens is the cached-read subset, and output
+  // excludes reasoning. Null for summaries recorded before token capture.
   avgInputTokens: z.number().nonnegative().nullable().default(null),
   avgCachedInputTokens: z.number().nonnegative().nullable().default(null),
   avgOutputTokens: z.number().nonnegative().nullable().default(null),

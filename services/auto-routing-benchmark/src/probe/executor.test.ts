@@ -501,7 +501,7 @@ describe('probe executor — chat endpoint', () => {
     expect(result.tools.calls).toBe(1);
     expect(result.tools.finalFinishReason).toBe('tool-calls');
     expect(result.costUsd).toBe(0.0004);
-    expect(result.inputTokens).toBe(3000);
+    expect(result.inputTokens).toBe(2000);
     expect(result.cachedInputTokens).toBe(1000);
     expect(result.outputTokens).toBe(12);
     expect(

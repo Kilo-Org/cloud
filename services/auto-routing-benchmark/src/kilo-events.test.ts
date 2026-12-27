@@ -62,6 +62,47 @@ describe('parseKiloRunEvents', () => {
     });
   });
 
+  it('taints cumulative input to null when one step total overflows while keeping its cached read', () => {
+    const step = (tokens: Record<string, unknown>) =>
+      JSON.stringify({ type: 'step_finish', part: { tokens } });
+    expect(
+      parseKiloRunEvents([
+        step({ input: Number.MAX_SAFE_INTEGER, cache: { read: 20 } }),
+        step({ input: 10, cache: { read: 0 }, output: 4 }),
+      ])
+    ).toMatchObject({ inputTokens: null, cachedInputTokens: 20, outputTokens: 4 });
+  });
+
+  it('returns null for a cumulative token total beyond the safe-integer range', () => {
+    const step = (tokens: Record<string, unknown>) =>
+      JSON.stringify({ type: 'step_finish', part: { tokens } });
+    // 2^52 is a safe integer whose sum with itself is 2^53, just past MAX_SAFE_INTEGER.
+    const large = 4_503_599_627_370_496;
+    expect(
+      parseKiloRunEvents([
+        step({ input: large, output: large, reasoning: large }),
+        step({ input: large, output: large, reasoning: large }),
+      ])
+    ).toMatchObject({
+      inputTokens: null,
+      outputTokens: null,
+      reasoningTokens: null,
+    });
+    expect(
+      parseKiloRunEvents([step({ cache: { read: large } }), step({ cache: { read: large } })])
+    ).toMatchObject({
+      inputTokens: null,
+      cachedInputTokens: null,
+    });
+    expect(
+      parseKiloRunEvents([
+        step({ input: Number.MAX_SAFE_INTEGER }),
+        step({ input: 1 }),
+        step({ input: 4 }),
+      ])
+    ).toMatchObject({ inputTokens: null });
+  });
+
   it('assembles completed text parts and sums step-finish costs (part.* shape)', () => {
     const lines = [
       JSON.stringify({ type: 'text', part: { text: 'partial', time: { start: 1 } } }), // no end → skipped

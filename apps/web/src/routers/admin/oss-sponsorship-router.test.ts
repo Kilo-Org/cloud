@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { createSessionCallerForUser } from '@/routers/test-utils';
 import {
+  admin_action_audit_logs,
   agent_configs,
   cloud_agent_code_reviews,
   credit_transactions,
@@ -16,16 +17,19 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { grantEntityCreditForCategory } from '@kilocode/web-shared/lib/promotionalCredits';
 import type * as PromotionalCreditsModule from '@kilocode/web-shared/lib/promotionalCredits';
 import {
+  sendOssExistingOrgProvisionedEmail,
   sendOssInviteExistingUserEmail,
   sendOssInviteNewUserEmail,
 } from '@kilocode/web-shared/lib/email';
 import { eq, inArray } from 'drizzle-orm';
+import { setAdminActionSinkForTest } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import { extractRepoNameFromUrl } from '@/routers/admin/oss-sponsorship-router';
 
 jest.mock('@kilocode/web-shared/lib/email', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/email'),
   sendOssInviteNewUserEmail: jest.fn(),
   sendOssInviteExistingUserEmail: jest.fn(),
+  sendOssExistingOrgProvisionedEmail: jest.fn(),
 }));
 
 jest.mock('@kilocode/web-shared/lib/promotionalCredits', () => {
@@ -47,9 +51,16 @@ const csvRow = {
   tier: 2 as const,
 };
 
-async function createStaffCaller(canManageCredits: boolean) {
+async function createStaffSession(canManageCredits: boolean) {
   const staff = await insertTestUser({ is_admin: true, can_manage_credits: canManageCredits });
-  return (await createSessionCallerForUser(staff.id)).admin.ossSponsorship;
+  return {
+    staff,
+    caller: (await createSessionCallerForUser(staff.id)).admin.ossSponsorship,
+  };
+}
+
+async function createStaffCaller(canManageCredits: boolean) {
+  return (await createStaffSession(canManageCredits)).caller;
 }
 
 function existingOrgInput(organizationId: string) {
@@ -62,11 +73,13 @@ const actualGrantEntityCreditForCategory = jest.requireActual<typeof Promotional
 
 const existingUserMock = jest.mocked(sendOssInviteExistingUserEmail);
 const newUserMock = jest.mocked(sendOssInviteNewUserEmail);
+const provisionedOrgMock = jest.mocked(sendOssExistingOrgProvisionedEmail);
 const grantMock = jest.mocked(grantEntityCreditForCategory);
 
 beforeEach(() => {
   existingUserMock.mockReset();
   newUserMock.mockReset();
+  provisionedOrgMock.mockReset();
   grantMock.mockReset();
   grantMock.mockImplementation(actualGrantEntityCreditForCategory);
 });
@@ -822,6 +835,82 @@ describe('OSS sponsorship router', () => {
       expect(nextFilteredPage.items.map(item => item.organizationId)).toEqual([oldest]);
     } finally {
       await cleanupOrganizations(orgIds);
+    }
+  });
+
+  it('batches CSV enrollment audit entries in row order with a fallback when none succeed', async () => {
+    const { staff, caller } = await createStaffSession(true);
+    const rows = [ossOrgRow(), ossOrgRow()];
+    const events: Array<Record<string, unknown>> = [];
+    setAdminActionSinkForTest(event => events.push(event as unknown as Record<string, unknown>));
+    const orgIds: string[] = [];
+    try {
+      const results = await caller.processOssCsv(rows);
+      orgIds.push(...results.flatMap(result => (result.orgId ? [result.orgId] : [])));
+      expect(results.every(result => result.success)).toBe(true);
+      expect(events).toHaveLength(1);
+      expect(events[0]).toMatchObject({
+        action: 'oss_sponsorship.enroll',
+        entryCount: 2,
+        targetIds: orgIds,
+      });
+
+      events.length = 0;
+      const failed = await caller.processOssCsv(rows);
+      expect(failed.every(result => !result.success)).toBe(true);
+      expect(events).toHaveLength(1);
+      expect(events[0]).toMatchObject({
+        action: 'oss_sponsorship.enroll',
+        targetId: null,
+        metadata: { source: 'csv', rowCount: 2 },
+      });
+
+      const stored = await db
+        .select({
+          targetId: admin_action_audit_logs.target_id,
+          message: admin_action_audit_logs.message,
+        })
+        .from(admin_action_audit_logs)
+        .where(eq(admin_action_audit_logs.actor_id, staff.id));
+      expect(stored).toHaveLength(3);
+      expect(stored.filter(row => row.targetId === null)).toHaveLength(1);
+      expect(stored.every(row => row.message.includes('OSS sponsorship'))).toBe(true);
+    } finally {
+      setAdminActionSinkForTest(null);
+      await cleanupOrganizations(orgIds);
+      await db
+        .delete(admin_action_audit_logs)
+        .where(eq(admin_action_audit_logs.actor_id, staff.id));
+    }
+  });
+
+  it('sends provisioned email to resolved owner addresses only when enrolling existing orgs', async () => {
+    const caller = await createStaffCaller(true);
+    const owner = await insertTestUser();
+    const emptyEmailOwner = await insertTestUser({ google_user_email: '' });
+    const member = await insertTestUser();
+    const existingOrg = await createTestOrganization('Existing OSS email candidate', owner.id, 0);
+    const anotherOrg = await createTestOrganization(
+      'Existing OSS no owner email candidate',
+      emptyEmailOwner.id,
+      0
+    );
+    await db.insert(organization_memberships).values([
+      { organization_id: existingOrg.id, kilo_user_id: emptyEmailOwner.id, role: 'owner' },
+      { organization_id: existingOrg.id, kilo_user_id: member.id, role: 'member' },
+    ]);
+    try {
+      await caller.addExistingOrgToOss({ ...existingOrgInput(existingOrg.id), sendEmail: true });
+      expect(provisionedOrgMock).toHaveBeenCalledTimes(1);
+      expect(provisionedOrgMock).toHaveBeenCalledWith(
+        expect.objectContaining({ to: [owner.google_user_email], organizationId: existingOrg.id })
+      );
+
+      provisionedOrgMock.mockClear();
+      await caller.addExistingOrgToOss({ ...existingOrgInput(anotherOrg.id), sendEmail: true });
+      expect(provisionedOrgMock).not.toHaveBeenCalled();
+    } finally {
+      await cleanupOrganizations([existingOrg.id, anotherOrg.id]);
     }
   });
 

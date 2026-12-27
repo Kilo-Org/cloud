@@ -34,7 +34,9 @@ import { grantEntityCreditForCategory } from '@kilocode/web-shared/lib/promotion
 import {
   organizationActionTarget,
   recordAdminAction,
+  recordAdminActions,
   setAdminAuditTarget,
+  type AdminActionEntry,
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import { TRPCError } from '@trpc/server';
 import { creditManagerProcedure } from '@/lib/trpc/admin-procedures';
@@ -269,12 +271,13 @@ export const ossSponsorshipRouter = createTRPCRouter({
     .input(ProcessOssCsvInputSchema)
     .mutation(async ({ input, ctx }): Promise<ProcessOssCsvResult[]> => {
       const results: ProcessOssCsvResult[] = [];
+      const auditEntries: AdminActionEntry[] = [];
 
       for (const row of input) {
         const result = await processOssRow(ctx.user, row);
         results.push(result);
         if (result.success && result.orgId) {
-          await recordAdminAction(ctx, {
+          auditEntries.push({
             action: 'oss_sponsorship.enroll',
             target: organizationActionTarget(result.orgId),
             message: `Created OSS sponsorship organization (tier ${row.tier})`,
@@ -288,14 +291,16 @@ export const ossSponsorshipRouter = createTRPCRouter({
         }
       }
 
-      if (!results.some(result => result.success && result.orgId)) {
-        await recordAdminAction(ctx, {
+      if (auditEntries.length === 0) {
+        auditEntries.push({
           action: 'oss_sponsorship.enroll',
           target: null,
           message: 'Enrolled no OSS sponsorship organizations from CSV',
           metadata: { source: 'csv', rowCount: input.length },
         });
       }
+
+      await recordAdminActions(ctx, auditEntries);
 
       return results;
     }),
@@ -742,9 +747,10 @@ export const ossSponsorshipRouter = createTRPCRouter({
       if (sendEmail) {
         const ownerMemberships = await db
           .select({
-            kilo_user_id: organization_memberships.kilo_user_id,
+            email: kilocode_users.google_user_email,
           })
           .from(organization_memberships)
+          .innerJoin(kilocode_users, eq(kilocode_users.id, organization_memberships.kilo_user_id))
           .where(
             and(
               eq(organization_memberships.organization_id, organizationId),
@@ -752,19 +758,9 @@ export const ossSponsorshipRouter = createTRPCRouter({
             )
           );
 
-        const ownerEmails: string[] = [];
-        for (const membership of ownerMemberships) {
-          if (membership.kilo_user_id) {
-            const [user] = await db
-              .select({ email: kilocode_users.google_user_email })
-              .from(kilocode_users)
-              .where(eq(kilocode_users.id, membership.kilo_user_id))
-              .limit(1);
-            if (user?.email) {
-              ownerEmails.push(user.email);
-            }
-          }
-        }
+        const ownerEmails = ownerMemberships
+          .map(membership => membership.email)
+          .filter((email): email is string => Boolean(email));
 
         if (ownerEmails.length > 0) {
           await sendOssExistingOrgProvisionedEmail({

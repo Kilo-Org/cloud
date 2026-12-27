@@ -439,6 +439,33 @@ describe('UtsFeedDO cold start resilience', () => {
     expect(storage.transactionCalls).toBe(1);
   });
 
+  it('stops the head startup wait 100 ms ahead of the caller deadline', async () => {
+    vi.useFakeTimers({ now: Date.now() });
+    const now = Date.now();
+    const storage = new FakeStorage();
+    storage.failNextGet(KEY_STATE, 1);
+    const instance = await start(storage);
+    const gate = Promise.withResolvers<void>();
+    feedBackfill.gate = gate.promise;
+    try {
+      await expect(instance.publicKeys()).resolves.toMatchObject({ status: 'ok', feed: 0 });
+      expect(feedBackfill.entered).toBe(1);
+      const baselineTimers = vi.getTimerCount();
+
+      const atMargin = instance.head({ deadlineAt: now + 100 });
+      const pastMargin = instance.head({ deadlineAt: now + 110 });
+      await vi.advanceTimersByTimeAsync(1);
+      expect(vi.getTimerCount()).toBe(baselineTimers + 1);
+      await vi.advanceTimersByTimeAsync(9);
+      expect(vi.getTimerCount()).toBe(baselineTimers);
+      await expect(atMargin).resolves.toEqual({ status: 'unavailable' });
+      await expect(pastMargin).resolves.toEqual({ status: 'unavailable' });
+    } finally {
+      gate.resolve();
+      vi.useRealTimers();
+    }
+  });
+
   it('bounds the recovery alarm wait by its own timer when the startup backfill timer is lost', async () => {
     const storage = new FakeStorage();
     storage.failNextSetAlarm(1);

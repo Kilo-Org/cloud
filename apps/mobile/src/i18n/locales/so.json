@@ -5026,7 +5026,21 @@
     },
     "topProjects": "Mashaariicda ugu badan",
     "topUsers": "Isticmaalayaasha ugu badan",
-    "unattributed": "Aan la qoondayn"
+    "unattributed": "Aan la qoondayn",
+    "chartA11yByGranularity": "{{metric}} {{granularity}} ahaan",
+    "report": {
+      "granularity": "Qaybinta waqtiga",
+      "day": "Maalin",
+      "metrics": {
+        "costPerRequest": "Kharash / codsi",
+        "tokensPerRequest": "Token / codsi",
+        "errorRate": "Heerka khaladaadka",
+        "avgLatencyMs": "Celceliska daahitaanka",
+        "avgGenerationTimeMs": "Celceliska waqtiga abuurista",
+        "cacheHitRatio": "Saamiga helitaanka cache-ga",
+        "outputInputRatio": "Saamiga soo-saarka / gelinta"
+      }
+    }
   },
   "integrations": {
     "title": "Isku-xidhka",

@@ -5026,7 +5026,21 @@
     },
     "topProjects": "ಪ್ರಮುಖ ಯೋಜನೆಗಳು",
     "topUsers": "ಪ್ರಮುಖ ಬಳಕೆದಾರರು",
-    "unattributed": "ನಿಯೋಜಿಸದ"
+    "unattributed": "ನಿಯೋಜಿಸದ",
+    "chartA11yByGranularity": "{{granularity}} ಪ್ರಕಾರ {{metric}}",
+    "report": {
+      "granularity": "ಗ್ರ್ಯಾನ್ಯುಲಾರಿಟಿ",
+      "day": "ದಿನ",
+      "metrics": {
+        "costPerRequest": "ವೆಚ್ಚ / ವಿನಂತಿ",
+        "tokensPerRequest": "ಟೋಕನ್‌ಗಳು / ವಿನಂತಿ",
+        "errorRate": "ದೋಷ ದರ",
+        "avgLatencyMs": "ಸರಾಸರಿ ವಿಳಂಬ",
+        "avgGenerationTimeMs": "ಸರಾಸರಿ ಉತ್ಪಾದನಾ ಸಮಯ",
+        "cacheHitRatio": "ಕ್ಯಾಶ್ ಹಿಟ್ ಅನುಪಾತ",
+        "outputInputRatio": "ಔಟ್‌ಪುಟ್ / ಇನ್‌ಪುಟ್ ಅನುಪಾತ"
+      }
+    }
   },
   "integrations": {
     "title": "ಏಕೀಕರಣಗಳು",

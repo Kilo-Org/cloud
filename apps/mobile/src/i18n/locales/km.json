@@ -4939,7 +4939,21 @@
     },
     "topProjects": "គម្រោងកំពូល",
     "topUsers": "អ្នកប្រើប្រាស់កំពូល",
-    "unattributed": "មិនបានកំណត់ប្រភព"
+    "unattributed": "មិនបានកំណត់ប្រភព",
+    "chartA11yByGranularity": "{{metric}} តាម {{granularity}}",
+    "report": {
+      "granularity": "កម្រិតលម្អិត",
+      "day": "ថ្ងៃ",
+      "metrics": {
+        "costPerRequest": "ចំណាយ / សំណើ",
+        "tokensPerRequest": "តូខេន / សំណើ",
+        "errorRate": "អត្រាកំហុស",
+        "avgLatencyMs": "ភាពយឺតមធ្យម",
+        "avgGenerationTimeMs": "រយៈពេលបង្កើតមធ្យម",
+        "cacheHitRatio": "អត្រាប៉ះឃ្លាំងសម្ងាត់",
+        "outputInputRatio": "អត្រា លទ្ធផល / ការបញ្ចូល"
+      }
+    }
   },
   "integrations": {
     "title": "ការរួមបញ្ចូល",

@@ -5026,7 +5026,21 @@
     },
     "topProjects": "शीर्ष परियोजनाहरू",
     "topUsers": "शीर्ष प्रयोगकर्ताहरू",
-    "unattributed": "नतोकिएको"
+    "unattributed": "नतोकिएको",
+    "chartA11yByGranularity": "{{granularity}} अनुसार {{metric}}",
+    "report": {
+      "granularity": "कालखण्ड",
+      "day": "दिन",
+      "metrics": {
+        "costPerRequest": "लागत / अनुरोध",
+        "tokensPerRequest": "टोकन / अनुरोध",
+        "errorRate": "त्रुटि दर",
+        "avgLatencyMs": "औसत विलम्बता",
+        "avgGenerationTimeMs": "औसत जेनेरेसन समय",
+        "cacheHitRatio": "क्यास हिट अनुपात",
+        "outputInputRatio": "आउटपुट / इनपुट अनुपात"
+      }
+    }
   },
   "integrations": {
     "title": "एकीकरणहरू",

@@ -5026,7 +5026,21 @@
     },
     "topProjects": "Projektet kryesore",
     "topUsers": "Përdoruesit kryesorë",
-    "unattributed": "Pa atribuim"
+    "unattributed": "Pa atribuim",
+    "chartA11yByGranularity": "{{metric}} sipas {{granularity}}",
+    "report": {
+      "granularity": "Granulariteti",
+      "day": "Ditë",
+      "metrics": {
+        "costPerRequest": "Kosto / kërkesë",
+        "tokensPerRequest": "Tokenë / kërkesë",
+        "errorRate": "Norma e gabimeve",
+        "avgLatencyMs": "Latencë mesatare",
+        "avgGenerationTimeMs": "Koha mesatare e gjenerimit",
+        "cacheHitRatio": "Raporti i goditjeve të cache",
+        "outputInputRatio": "Raporti dalje / hyrje"
+      }
+    }
   },
   "integrations": {
     "title": "Integrimet",

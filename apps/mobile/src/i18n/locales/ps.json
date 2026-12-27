@@ -5026,7 +5026,21 @@
     },
     "topProjects": "مخکښ پروژې",
     "topUsers": "مخکښ کاروونکي",
-    "unattributed": "نه منسوب شوی"
+    "unattributed": "نه منسوب شوی",
+    "chartA11yByGranularity": "{{metric}} د {{granularity}} له مخې",
+    "report": {
+      "granularity": "د وخت کچه",
+      "day": "ورځ",
+      "metrics": {
+        "costPerRequest": "لګښت / غوښتنه",
+        "tokensPerRequest": "ټوکنونه / غوښتنه",
+        "errorRate": "د تېروتنې کچه",
+        "avgLatencyMs": "اوسط ځنډ",
+        "avgGenerationTimeMs": "د تولید اوسط وخت",
+        "cacheHitRatio": "د کیچ د اصابت کچه",
+        "outputInputRatio": "د وتلو / ننوتلو تناسب"
+      }
+    }
   },
   "integrations": {
     "title": "ادغامونه",

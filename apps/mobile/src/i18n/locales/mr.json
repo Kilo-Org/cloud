@@ -5026,7 +5026,21 @@
     },
     "topProjects": "आघाडीचे प्रकल्प",
     "topUsers": "आघाडीचे वापरकर्ते",
-    "unattributed": "श्रेय न दिलेले"
+    "unattributed": "श्रेय न दिलेले",
+    "chartA11yByGranularity": "{{granularity}}नुसार {{metric}}",
+    "report": {
+      "granularity": "ग्रॅन्युलॅरिटी",
+      "day": "दिवस",
+      "metrics": {
+        "costPerRequest": "खर्च / विनंती",
+        "tokensPerRequest": "टोकन / विनंती",
+        "errorRate": "त्रुटी दर",
+        "avgLatencyMs": "सरासरी विलंब",
+        "avgGenerationTimeMs": "सरासरी निर्मिती वेळ",
+        "cacheHitRatio": "कॅश हिट गुणोत्तर",
+        "outputInputRatio": "आउटपुट / इनपुट गुणोत्तर"
+      }
+    }
   },
   "integrations": {
     "title": "इंटिग्रेशन्स",

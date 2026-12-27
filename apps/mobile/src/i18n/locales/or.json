@@ -5026,7 +5026,21 @@
     },
     "topProjects": "ଶୀର୍ଷ ପ୍ରକଳ୍ପ",
     "topUsers": "ଶୀର୍ଷ ବ୍ୟବହାରକାରୀ",
-    "unattributed": "ଅଣ-ଆରୋପିତ"
+    "unattributed": "ଅଣ-ଆରୋପିତ",
+    "chartA11yByGranularity": "{{granularity}} ଅନୁସାରେ {{metric}}",
+    "report": {
+      "granularity": "ଗ୍ରାନ୍ୟୁଲାରିଟି",
+      "day": "ଦିନ",
+      "metrics": {
+        "costPerRequest": "ଖର୍ଚ୍ଚ / ଅନୁରୋଧ",
+        "tokensPerRequest": "ଟୋକନ୍ / ଅନୁରୋଧ",
+        "errorRate": "ତ୍ରୁଟି ହାର",
+        "avgLatencyMs": "ହାରାହାରି ଲାଟେନ୍ସି",
+        "avgGenerationTimeMs": "ହାରାହାରି ଜେନେରେସନ୍ ସମୟ",
+        "cacheHitRatio": "କ୍ୟାସ୍ ହିଟ୍ ଅନୁପାତ",
+        "outputInputRatio": "ଆଉଟପୁଟ୍ / ଇନପୁଟ୍ ଅନୁପାତ"
+      }
+    }
   },
   "integrations": {
     "title": "ଇଣ୍ଟିଗ୍ରେସନ୍",

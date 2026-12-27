@@ -5026,7 +5026,21 @@
     },
     "topProjects": "Miradi inayoongoza",
     "topUsers": "Watumiaji wanaoongoza",
-    "unattributed": "Bila kuhusishwa"
+    "unattributed": "Bila kuhusishwa",
+    "chartA11yByGranularity": "{{metric}} kwa {{granularity}}",
+    "report": {
+      "granularity": "Kiwango cha maelezo",
+      "day": "Siku",
+      "metrics": {
+        "costPerRequest": "Gharama / Ombi",
+        "tokensPerRequest": "Tokeni / Ombi",
+        "errorRate": "Kiwango cha hitilafu",
+        "avgLatencyMs": "Wastani wa ucheleweshaji",
+        "avgGenerationTimeMs": "Wastani wa muda wa kuzalisha",
+        "cacheHitRatio": "Uwiano wa kugonga akiba",
+        "outputInputRatio": "Uwiano wa matokeo / pembejeo"
+      }
+    }
   },
   "integrations": {
     "title": "Miunganisho",

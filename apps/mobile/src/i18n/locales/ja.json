@@ -4939,7 +4939,21 @@
     },
     "topProjects": "上位のプロジェクト",
     "topUsers": "上位のユーザー",
-    "unattributed": "未帰属"
+    "unattributed": "未帰属",
+    "chartA11yByGranularity": "{{granularity}}ごとの{{metric}}",
+    "report": {
+      "granularity": "粒度",
+      "day": "日",
+      "metrics": {
+        "costPerRequest": "コスト/リクエスト",
+        "tokensPerRequest": "トークン/リクエスト",
+        "errorRate": "エラー率",
+        "avgLatencyMs": "平均レイテンシ",
+        "avgGenerationTimeMs": "平均生成時間",
+        "cacheHitRatio": "キャッシュヒット率",
+        "outputInputRatio": "出力/入力比率"
+      }
+    }
   },
   "integrations": {
     "title": "連携",

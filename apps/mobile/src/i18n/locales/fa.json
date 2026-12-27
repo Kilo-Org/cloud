@@ -5026,7 +5026,21 @@
     },
     "topProjects": "پروژه‌های پرکاربرد",
     "topUsers": "کاربران پرکاربرد",
-    "unattributed": "تخصیص‌نیافته"
+    "unattributed": "تخصیص‌نیافته",
+    "chartA11yByGranularity": "{{metric}} بر اساس {{granularity}}",
+    "report": {
+      "granularity": "دانه‌بندی",
+      "day": "روز",
+      "metrics": {
+        "costPerRequest": "هزینه / درخواست",
+        "tokensPerRequest": "توکن / درخواست",
+        "errorRate": "نرخ خطا",
+        "avgLatencyMs": "میانگین تأخیر",
+        "avgGenerationTimeMs": "میانگین زمان تولید",
+        "cacheHitRatio": "نسبت برخورد کش",
+        "outputInputRatio": "نسبت خروجی / ورودی"
+      }
+    }
   },
   "integrations": {
     "title": "یکپارچه‌سازی‌ها",

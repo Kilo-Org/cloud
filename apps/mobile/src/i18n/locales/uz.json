@@ -5026,7 +5026,21 @@
     },
     "topProjects": "Yetakchi loyihalar",
     "topUsers": "Yetakchi foydalanuvchilar",
-    "unattributed": "Tayinlanmagan"
+    "unattributed": "Tayinlanmagan",
+    "chartA11yByGranularity": "{{granularity}} bo'yicha {{metric}}",
+    "report": {
+      "granularity": "Bo'linish darajasi",
+      "day": "Kun",
+      "metrics": {
+        "costPerRequest": "Xarajat / so'rov",
+        "tokensPerRequest": "Tokenlar / so'rov",
+        "errorRate": "Xatolik darajasi",
+        "avgLatencyMs": "O'rt. kechikish",
+        "avgGenerationTimeMs": "O'rt. generatsiya vaqti",
+        "cacheHitRatio": "Kesh hitlari nisbati",
+        "outputInputRatio": "Chiqish / Kirish nisbati"
+      }
+    }
   },
   "integrations": {
     "title": "Integratsiyalar",

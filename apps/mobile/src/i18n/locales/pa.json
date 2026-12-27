@@ -5026,7 +5026,21 @@
     },
     "topProjects": "ਪ੍ਰਮੁੱਖ ਪ੍ਰੋਜੈਕਟ",
     "topUsers": "ਪ੍ਰਮੁੱਖ ਉਪਭੋਗਤਾ",
-    "unattributed": "ਬਿਨਾਂ ਨਿਰਧਾਰਤ"
+    "unattributed": "ਬਿਨਾਂ ਨਿਰਧਾਰਤ",
+    "chartA11yByGranularity": "{{granularity}} ਅਨੁਸਾਰ {{metric}}",
+    "report": {
+      "granularity": "ਗ੍ਰੈਨਿਊਲਰਿਟੀ",
+      "day": "ਦਿਨ",
+      "metrics": {
+        "costPerRequest": "ਲਾਗਤ / ਬੇਨਤੀ",
+        "tokensPerRequest": "ਟੋਕਨ / ਬੇਨਤੀ",
+        "errorRate": "ਗਲਤੀ ਦਰ",
+        "avgLatencyMs": "ਔਸਤ ਲੇਟੈਂਸੀ",
+        "avgGenerationTimeMs": "ਔਸਤ ਜਨਰੇਸ਼ਨ ਸਮਾਂ",
+        "cacheHitRatio": "ਕੈਸ਼ ਹਿੱਟ ਅਨੁਪਾਤ",
+        "outputInputRatio": "ਆਊਟਪੁੱਟ / ਇਨਪੁੱਟ ਅਨੁਪਾਤ"
+      }
+    }
   },
   "integrations": {
     "title": "ਇੰਟੀਗ੍ਰੇਸ਼ਨ",

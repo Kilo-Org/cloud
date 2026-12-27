@@ -4939,7 +4939,21 @@
     },
     "topProjects": "最常用專案",
     "topUsers": "最常使用者",
-    "unattributed": "未歸屬"
+    "unattributed": "未歸屬",
+    "chartA11yByGranularity": "依{{granularity}}的{{metric}}",
+    "report": {
+      "granularity": "粒度",
+      "day": "日",
+      "metrics": {
+        "costPerRequest": "每次請求費用",
+        "tokensPerRequest": "每次請求詞元",
+        "errorRate": "錯誤率",
+        "avgLatencyMs": "平均延遲",
+        "avgGenerationTimeMs": "平均生成時間",
+        "cacheHitRatio": "快取命中率",
+        "outputInputRatio": "輸出／輸入比"
+      }
+    }
   },
   "integrations": {
     "title": "整合",

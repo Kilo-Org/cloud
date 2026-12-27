@@ -5026,7 +5026,21 @@
     },
     "topProjects": "Tetikasa be ampiasaina",
     "topUsers": "Mpampiasa ambony",
-    "unattributed": "Tsy voatondro"
+    "unattributed": "Tsy voatondro",
+    "chartA11yByGranularity": "{{metric}} isaky ny {{granularity}}",
+    "report": {
+      "granularity": "Fizarana",
+      "day": "Andro",
+      "metrics": {
+        "costPerRequest": "Sarany / Fangatahana",
+        "tokensPerRequest": "Token / Fangatahana",
+        "errorRate": "Tahan'ny fahadisoana",
+        "avgLatencyMs": "Fahatarana antonony",
+        "avgGenerationTimeMs": "Fotoana famoronana antonony",
+        "cacheHitRatio": "Tahan'ny cache voakitika",
+        "outputInputRatio": "Tahan'ny vokatra / fidirana"
+      }
+    }
   },
   "integrations": {
     "title": "Fampifandraisana",

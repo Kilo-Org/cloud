@@ -4938,7 +4938,21 @@
     },
     "topProjects": "常用项目",
     "topUsers": "常用用户",
-    "unattributed": "未归属"
+    "unattributed": "未归属",
+    "chartA11yByGranularity": "按{{granularity}}的{{metric}}",
+    "report": {
+      "granularity": "粒度",
+      "day": "天",
+      "metrics": {
+        "costPerRequest": "每次请求费用",
+        "tokensPerRequest": "每次请求词元数",
+        "errorRate": "错误率",
+        "avgLatencyMs": "平均延迟",
+        "avgGenerationTimeMs": "平均生成时间",
+        "cacheHitRatio": "缓存命中率",
+        "outputInputRatio": "输出/输入比"
+      }
+    }
   },
   "integrations": {
     "title": "集成",

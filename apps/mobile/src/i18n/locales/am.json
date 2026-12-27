@@ -5026,7 +5026,21 @@
     },
     "topProjects": "ዋና ፕሮጀክቶች",
     "topUsers": "ዋና ተጠቃሚዎች",
-    "unattributed": "ያልተመደበ"
+    "unattributed": "ያልተመደበ",
+    "chartA11yByGranularity": "{{metric}} በ{{granularity}}",
+    "report": {
+      "granularity": "የጊዜ ክፍፍል",
+      "day": "ቀን",
+      "metrics": {
+        "costPerRequest": "ወጪ / ጥያቄ",
+        "tokensPerRequest": "ቶከኖች / ጥያቄ",
+        "errorRate": "የስህተት መጠን",
+        "avgLatencyMs": "አማካይ መዘግየት",
+        "avgGenerationTimeMs": "አማካይ የማመንጨት ጊዜ",
+        "cacheHitRatio": "የመሸጎጫ ስኬት ምጣኔ",
+        "outputInputRatio": "የውጤት / ግብዓት ምጣኔ"
+      }
+    }
   },
   "integrations": {
     "title": "ውህደቶች",

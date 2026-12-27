@@ -23,7 +23,13 @@ vi.mock('@/components/ui/card', () => ({ Card: 'Card' }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 vi.mock('@/lib/format', () => ({ formatCalendarDate: (value: string) => value }));
 vi.mock('@/lib/hooks/use-theme-colors', () => ({
-  useThemeColors: () => ({ primary: '#101010', selection: '#202020', ringTrack: '#909090' }),
+  useThemeColors: () => ({
+    primary: '#101010',
+    selection: '#202020',
+    ringTrack: '#909090',
+    info: '#2260EB',
+    good: '#24784A',
+  }),
 }));
 
 const POINTS = [
@@ -115,5 +121,76 @@ describe('UsageBarChart bar direction', () => {
       expect(rightToLeft[index]).toBeGreaterThanOrEqual(0);
       expect((rightToLeft[index] ?? 0) + BAR_WIDTH).toBeLessThanOrEqual(VIEW_BOX);
     }
+  });
+});
+
+describe('UsageBarChart split legend', () => {
+  it('renders formatted totals for additive series', async () => {
+    const rendererRef: { current: TestRenderer.ReactTestRenderer | undefined } = {
+      current: undefined,
+    };
+    await act(() => {
+      rendererRef.current = TestRenderer.create(
+        createElement(UsageBarChart, {
+          points: [],
+          accessibilityLabel: 'Usage',
+          series: [
+            {
+              key: 'model-a',
+              label: 'Model A',
+              total: 5,
+              points: [{ datetime: '2026-11-14', value: 5 }],
+            },
+          ],
+          formatValue: value => `${value} req`,
+        })
+      );
+    });
+    const renderer = rendererRef.current;
+    if (!renderer) {
+      throw new Error('renderer was not created');
+    }
+    const legendRow = renderer.root.find(
+      node => Object.is(node.type, 'View') && node.props.accessibilityRole === 'text'
+    );
+    expect(legendRow.props.accessibilityLabel).toBe('Model A, 5 req');
+    expect(legendRow.findAllByType('Text').map(node => node.props.children)).toEqual([
+      'Model A',
+      '5 req',
+    ]);
+  });
+
+  it('omits totals for non-additive series where total is null', async () => {
+    const formatValue = vi.fn((value: number) => `${value * 100}%`);
+    const rendererRef: { current: TestRenderer.ReactTestRenderer | undefined } = {
+      current: undefined,
+    };
+    await act(() => {
+      rendererRef.current = TestRenderer.create(
+        createElement(UsageBarChart, {
+          points: [],
+          accessibilityLabel: 'Usage',
+          series: [
+            {
+              key: 'model-a',
+              label: 'Model A',
+              total: null,
+              points: [{ datetime: '2026-11-14', value: 0.25 }],
+            },
+          ],
+          formatValue,
+        })
+      );
+    });
+    const renderer = rendererRef.current;
+    if (!renderer) {
+      throw new Error('renderer was not created');
+    }
+    const legendRow = renderer.root.find(
+      node => Object.is(node.type, 'View') && node.props.accessibilityRole === 'text'
+    );
+    expect(formatValue).not.toHaveBeenCalled();
+    expect(legendRow.props.accessibilityLabel).toBe('Model A');
+    expect(legendRow.findAllByType('Text').map(node => node.props.children)).toEqual(['Model A']);
   });
 });

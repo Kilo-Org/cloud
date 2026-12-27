@@ -5026,7 +5026,21 @@
     },
     "topProjects": "ප්‍රමුඛ ව්‍යාපෘති",
     "topUsers": "ප්‍රමුඛ පරිශීලකයින්",
-    "unattributed": "ආරෝපණය නොකළ"
+    "unattributed": "ආරෝපණය නොකළ",
+    "chartA11yByGranularity": "{{granularity}} අනුව {{metric}}",
+    "report": {
+      "granularity": "කාල බෙදීම",
+      "day": "දිනය",
+      "metrics": {
+        "costPerRequest": "පිරිවැය / ඉල්ලීම",
+        "tokensPerRequest": "ටෝකන / ඉල්ලීම",
+        "errorRate": "දෝෂ අනුපාතය",
+        "avgLatencyMs": "සාමාන්‍ය ප්‍රමාදය",
+        "avgGenerationTimeMs": "සාමාන්‍ය ජනන කාලය",
+        "cacheHitRatio": "කෑෂ් හිට් අනුපාතය",
+        "outputInputRatio": "ප්‍රතිදානය / ආදානය අනුපාතය"
+      }
+    }
   },
   "integrations": {
     "title": "ඒකාබද්ධ කිරීම්",

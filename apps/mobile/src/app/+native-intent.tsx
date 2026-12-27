@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- every dev-only deep-link mapping stays in one table */
 import { getShareExtensionKey } from 'expo-share-intent';
 
 import { agentChatPickerFixtureRoute } from '@/lib/agent-chat-picker-fixture';
@@ -358,6 +359,15 @@ export function redirectSystemPath({
       );
     if (usageFiltersFixture) {
       return `/(auth)/usage-filters-fixture?state=${usageFiltersFixture[1]}`;
+    }
+    // Dev-only usage report control and trend states
+    // (`kiloapp:///dev/usage-report-controls-fixture/<state>`).
+    const usageReportControlsFixture =
+      /(?:^|\/)dev\/usage-report-controls-fixture\/(happy|split|sheet-metric|sheet-granularity|sheet-group|loading|empty|error)\/?$/.exec(
+        path
+      );
+    if (usageReportControlsFixture) {
+      return `/(auth)/usage-report-controls-fixture?state=${usageReportControlsFixture[1]}`;
     }
     // Dev-only usage breakdown states (`kiloapp:///dev/usage-breakdown-fixture/<state>`):
     // each link opens one fixed table state without a backend.

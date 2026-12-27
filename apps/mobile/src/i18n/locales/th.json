@@ -4940,7 +4940,21 @@
     },
     "topProjects": "โปรเจกต์ที่ใช้มากที่สุด",
     "topUsers": "ผู้ใช้ที่มีการใช้งานมากที่สุด",
-    "unattributed": "ไม่ได้ระบุ"
+    "unattributed": "ไม่ได้ระบุ",
+    "chartA11yByGranularity": "{{metric}} ตาม{{granularity}}",
+    "report": {
+      "granularity": "ความละเอียด",
+      "day": "วัน",
+      "metrics": {
+        "costPerRequest": "ค่าใช้จ่าย/คำขอ",
+        "tokensPerRequest": "โทเคน/คำขอ",
+        "errorRate": "อัตราข้อผิดพลาด",
+        "avgLatencyMs": "เวลาแฝงเฉลี่ย",
+        "avgGenerationTimeMs": "เวลาในการสร้างเฉลี่ย",
+        "cacheHitRatio": "อัตราการแคชฮิต",
+        "outputInputRatio": "อัตราส่วนเอาต์พุต/อินพุต"
+      }
+    }
   },
   "integrations": {
     "title": "การเชื่อมต่อ",

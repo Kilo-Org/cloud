@@ -4943,7 +4943,21 @@
     },
     "topProjects": "ໂປຣເຈັກທີ່ໃຊ້ຫຼາຍສຸດ",
     "topUsers": "ຜູ້ໃຊ້ທີ່ນຳໃຊ້ຫຼາຍສຸດ",
-    "unattributed": "ບໍ່ໄດ້ລະບຸ"
+    "unattributed": "ບໍ່ໄດ້ລະບຸ",
+    "chartA11yByGranularity": "{{metric}} ຕາມ {{granularity}}",
+    "report": {
+      "granularity": "ລະດັບຄວາມລະອຽດ",
+      "day": "ວັນ",
+      "metrics": {
+        "costPerRequest": "ຄ່າໃຊ້ຈ່າຍ / ຄຳຂໍ",
+        "tokensPerRequest": "ໂທເຄັນ / ຄຳຂໍ",
+        "errorRate": "ອັດຕາຄວາມຜິດພາດ",
+        "avgLatencyMs": "ແລັດເຕນຊີສະເລ່ຍ",
+        "avgGenerationTimeMs": "ເວລາການສ້າງສະເລ່ຍ",
+        "cacheHitRatio": "ອັດຕາການຖືກແຄຊ",
+        "outputInputRatio": "ອັດຕາສ່ວນຜົນອອກ / ປ້ອນເຂົ້າ"
+      }
+    }
   },
   "integrations": {
     "title": "ການເຊື່ອມໂຍງ",

@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the usage dashboard query hooks share one window, coverage and filter context */
 import { useQuery } from '@tanstack/react-query';
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 import { useCallback, useEffect, useMemo, useState } from 'react';
@@ -7,6 +8,14 @@ import {
   type UsageDimension,
   type UsageFilters,
 } from '@/components/usage/usage-filters';
+import {
+  buildUsageChartSeries,
+  type UsageChartSeries,
+  type UsageGranularity,
+  type UsageMetric,
+  type UsageSplitBy,
+  type UsageTimeseriesPoint,
+} from '@/components/usage/usage-report-controls.ts';
 import {
   scopeIncludesUserDimension,
   type UsageScope,
@@ -32,8 +41,8 @@ import {
 export type UsageTable = inferRouterOutputs<MobileRouter>['usageAnalytics']['getTable'];
 export type UsageTableRow = UsageTable['rows'][number];
 
-/** The three metrics the screen charts; the summary covers the rest. */
-export type UsageMetric = 'cost' | 'requests' | 'tokens';
+/** The report metric the screen charts; the summary covers the rest. */
+export type { UsageGranularity, UsageMetric, UsageSplitBy };
 
 const COVERAGE_STALE_MS = 5 * 60 * 1000;
 
@@ -60,11 +69,15 @@ function usageTableGrouping(
   return groupBy as UsageDimension;
 }
 
-function scopeFilters(scope: UsageScope, window: UsageWindow) {
+function scopeFilters(
+  scope: UsageScope,
+  window: UsageWindow,
+  granularity: UsageGranularity = 'day'
+) {
   // The screen flags missing history itself (`historyPartial`).
   return {
     ...window,
-    granularity: 'day' as const,
+    granularity,
     allowPartialHistory: true,
     ...usageScopeQueryInput(scope),
   };
@@ -147,10 +160,12 @@ export function useUsageNow(): Date {
   return now;
 }
 
+// eslint-disable-next-line max-params -- the optional activeFilters and granularity extend the shared window context
 function useUsageFiltersContext(
   scope: UsageScope,
   range: UsageRange,
-  activeFilters?: UsageFilters
+  activeFilters?: UsageFilters,
+  granularity: UsageGranularity = 'day'
 ) {
   const now = useUsageNow();
   // The window is memoized on the range and the moment it was measured: a
@@ -160,8 +175,8 @@ function useUsageFiltersContext(
   const filters = useMemo(() => {
     const filterInput =
       activeFilters === undefined ? EMPTY_FILTER_INPUT : toUsageAnalyticsFilterInput(activeFilters);
-    return { ...scopeFilters(scope, window), ...filterInput };
-  }, [scope, window, activeFilters]);
+    return { ...scopeFilters(scope, window, granularity), ...filterInput };
+  }, [scope, window, activeFilters, granularity]);
   return { window, filters };
 }
 
@@ -272,6 +287,70 @@ export function useUsageAnalytics(
       for (const query of queries) {
         void query.refetch();
       }
+    },
+  };
+}
+
+/**
+ * The trend series for a metric, granularity and optional split-by dimension.
+ * The consolidated dashboard keeps one daily series for the default chart; a
+ * non-default granularity, a split dimension or an extended metric reads the
+ * full series procedure so the chart and its legend match the controls.
+ */
+// eslint-disable-next-line max-params -- the scope, range, metric, granularity, split and active filters are independent query inputs
+export function useUsageTimeseries(
+  scope: UsageScope,
+  range: UsageRange,
+  metric: UsageMetric,
+  granularity: UsageGranularity,
+  splitBy: UsageSplitBy,
+  activeFilters?: UsageFilters,
+  enabled = true
+) {
+  const trpc = useTRPC();
+  const { window, filters } = useUsageFiltersContext(scope, range, activeFilters, granularity);
+  const { coverage, coverageStart, coveredWindow, historyPartial } = useUsageCoverage(
+    scope,
+    window,
+    enabled
+  );
+  const query = useQuery({
+    ...trpc.usageAnalytics.getTimeseries.queryOptions({
+      ...filters,
+      metric,
+      ...(splitBy === 'none' ? {} : { splitBy }),
+    }),
+    ...SETTLE_WHILE_OFFLINE,
+    enabled,
+  });
+  const timeseries: readonly UsageTimeseriesPoint[] | undefined = query.data?.timeseries;
+  const points = useMemo(() => {
+    if (timeseries === undefined) {
+      return undefined;
+    }
+    if (splitBy !== 'none' || granularity !== 'day' || coveredWindow === null) {
+      return [...timeseries];
+    }
+    return fillDailySeries(coveredWindow, timeseries);
+  }, [coveredWindow, granularity, splitBy, timeseries]);
+  const series: readonly UsageChartSeries[] | undefined = useMemo(() => {
+    if (timeseries === undefined || splitBy === 'none') {
+      return undefined;
+    }
+    return buildUsageChartSeries(timeseries, metric);
+  }, [metric, splitBy, timeseries]);
+  return {
+    points,
+    series,
+    effectiveGranularity: query.data?.effectiveGranularity ?? granularity,
+    isLoading: query.isPending,
+    error: query.error ?? null,
+    isFetching: query.isFetching || coverage.isFetching,
+    historyPartial,
+    coverageStart,
+    refetch: () => {
+      void query.refetch();
+      void coverage.refetch();
     },
   };
 }

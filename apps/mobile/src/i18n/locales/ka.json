@@ -5026,7 +5026,21 @@
     },
     "topProjects": "ტოპ პროექტები",
     "topUsers": "ტოპ მომხმარებლები",
-    "unattributed": "მიუკუთვნებელი"
+    "unattributed": "მიუკუთვნებელი",
+    "chartA11yByGranularity": "{{metric}} {{granularity}} მიხედვით",
+    "report": {
+      "granularity": "გრანულარობა",
+      "day": "დღე",
+      "metrics": {
+        "costPerRequest": "ღირებულება / მოთხოვნა",
+        "tokensPerRequest": "ტოკენები / მოთხოვნა",
+        "errorRate": "შეცდომების მაჩვენებელი",
+        "avgLatencyMs": "საშ. დაყოვნება",
+        "avgGenerationTimeMs": "საშ. გენერაციის დრო",
+        "cacheHitRatio": "ქეშის მოხვედრის კოეფიციენტი",
+        "outputInputRatio": "გამოყვანის / შეყვანის კოეფიციენტი"
+      }
+    }
   },
   "integrations": {
     "title": "ინტეგრაციები",

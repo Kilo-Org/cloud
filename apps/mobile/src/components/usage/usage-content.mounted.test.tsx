@@ -34,7 +34,7 @@ const usage = vi.hoisted(() => {
   };
   return {
     summary: summary as Summary | undefined,
-    points: [],
+    points: [] as { datetime: string; value: number }[],
     models: [] as Entry[] | undefined,
     features: [] as Entry[] | undefined,
     projects: [] as Entry[] | undefined,
@@ -54,10 +54,34 @@ const usage = vi.hoisted(() => {
   };
 });
 
+const timeseries = vi.hoisted(() => ({
+  points: undefined as { datetime: string; value: number }[] | undefined,
+  series: undefined as
+    | {
+        key: string;
+        label: string;
+        points: { datetime: string; value: number }[];
+        total: number | null;
+      }[]
+    | undefined,
+  effectiveGranularity: 'day',
+  isLoading: false,
+  error: null as unknown,
+  isFetching: false,
+  historyPartial: false,
+  coverageStart: null as string | null,
+  refetch: (): void => undefined,
+  calls: [] as unknown[][],
+}));
+
 vi.mock('@/lib/hooks/use-usage-analytics', () => ({
   useUsageAnalytics: (...args: unknown[]) => {
     usage.calls.push(args);
     return usage;
+  },
+  useUsageTimeseries: (...args: unknown[]) => {
+    timeseries.calls.push(args);
+    return timeseries;
   },
 }));
 // The tiles are the subject, so money renders as a fixed shape and the compact
@@ -90,6 +114,9 @@ vi.mock('@/components/usage/usage-breakdown-list', () => ({
 }));
 vi.mock('@/components/usage/usage-filters-bar', () => ({ UsageFiltersBar: 'UsageFiltersBar' }));
 vi.mock('@/components/usage/usage-filter-sheet', () => ({ UsageFilterSheet: 'UsageFilterSheet' }));
+vi.mock('@/components/usage/usage-report-controls.tsx', () => ({
+  UsageReportControls: 'UsageReportControls',
+}));
 vi.mock('@/components/ui/configure-row', () => ({ ConfigureRow: 'ConfigureRow' }));
 vi.mock('@/components/ui/row-group', () => ({ RowGroup: 'RowGroup' }));
 vi.mock('react-native', () => ({ View: 'View' }));
@@ -123,6 +150,14 @@ afterEach(() => {
   usage.isLoading = false;
   usage.isFetching = false;
   usage.refetch = () => undefined;
+  usage.points = [];
+  timeseries.points = undefined;
+  timeseries.series = undefined;
+  timeseries.isLoading = false;
+  timeseries.error = null;
+  timeseries.isFetching = false;
+  timeseries.refetch = () => undefined;
+  timeseries.calls = [];
 });
 
 describe('Usage totals grid accessibility', () => {
@@ -555,6 +590,147 @@ describe('UsageContent detailed breakdown entry', () => {
       range: '7d',
       filters: expect.objectContaining({ models: ['acme/model'] }),
     });
+    unmount();
+  });
+});
+
+describe('UsageContent report controls', () => {
+  it('offers the full controls and routes custom trends through the timeseries query', async () => {
+    usage.points = [{ datetime: '2026-12-17', value: 5 }];
+    timeseries.calls = [];
+    const { renderer, unmount } = await renderWithProviders(
+      createElement(UsageContent, { scope: { kind: 'personal' } })
+    );
+
+    let controls = renderer.root.findByType('UsageReportControls');
+    expect(controls.props.granularityOptions).toEqual(['day', 'week', 'month']);
+    expect(controls.props.canGroupByUser).toBe(false);
+    expect(renderer.root.findByType('UsageBarChart').props.points).toEqual(usage.points);
+
+    act(() => {
+      (controls.props.onMetricChange as (metric: string) => void)('inputTokens');
+    });
+    expect(usage.calls.at(-1)?.[2]).toBe('inputTokens');
+    expect(timeseries.calls.at(-1)?.slice(2, 5)).toEqual(['inputTokens', 'day', 'none']);
+    expect(timeseries.calls.at(-1)?.[6]).toBe(true);
+
+    timeseries.points = [{ datetime: '2026-12-18', value: 9 }];
+    act(() => {
+      controls = renderer.root.findByType('UsageReportControls');
+      (controls.props.onGranularityChange as (granularity: string) => void)('week');
+    });
+    expect(timeseries.calls.at(-1)?.slice(2, 5)).toEqual(['inputTokens', 'week', 'none']);
+
+    timeseries.series = [
+      {
+        key: 'acme/model',
+        label: 'acme/model',
+        total: 9,
+        points: [{ datetime: '2026-12-18', value: 9 }],
+      },
+    ];
+    act(() => {
+      controls = renderer.root.findByType('UsageReportControls');
+      (controls.props.onSplitByChange as (splitBy: string) => void)('model');
+    });
+    expect(timeseries.calls.at(-1)?.slice(2, 5)).toEqual(['inputTokens', 'week', 'model']);
+    expect(renderer.root.findByType('UsageBarChart').props.series).toEqual(timeseries.series);
+    unmount();
+  });
+
+  it('keeps the split chart visible for non-additive metrics whose series total is null', async () => {
+    usage.points = [{ datetime: '2026-12-17', value: 5 }];
+    timeseries.series = [
+      {
+        key: 'acme/model',
+        label: 'acme/model',
+        total: null,
+        points: [{ datetime: '2026-12-18', value: 0.25 }],
+      },
+    ];
+    const { renderer, unmount } = await renderWithProviders(
+      createElement(UsageContent, { scope: { kind: 'personal' } })
+    );
+
+    act(() => {
+      const controls = renderer.root.findByType('UsageReportControls');
+      (controls.props.onMetricChange as (metric: string) => void)('errorRate');
+      (controls.props.onSplitByChange as (splitBy: string) => void)('model');
+    });
+    expect(renderer.root.findByType('UsageBarChart').props.series).toEqual(timeseries.series);
+    unmount();
+  });
+
+  it('clamps an unsupported granularity to day when the range changes', async () => {
+    usage.points = [{ datetime: '2026-12-17', value: 5 }];
+    const { renderer, unmount } = await renderWithProviders(
+      createElement(UsageContent, { scope: { kind: 'personal' } })
+    );
+    const rangePicker = () =>
+      renderer.root.find(
+        node =>
+          Object.is(node.type, 'SegmentedControl') &&
+          node.props.accessibilityLabel === i18n.t('usage.rangePicker')
+      );
+
+    act(() => {
+      (
+        renderer.root.findByType('UsageReportControls').props.onGranularityChange as (
+          granularity: string
+        ) => void
+      )('week');
+    });
+    expect(renderer.root.findByType('UsageReportControls').props.granularity).toBe('week');
+
+    act(() => {
+      (rangePicker().props.onChange as (range: string) => void)('7d');
+    });
+    let controls = renderer.root.findByType('UsageReportControls');
+    expect(controls.props.granularityOptions).toEqual(['hour', 'day']);
+    expect(controls.props.granularity).toBe('day');
+
+    act(() => {
+      (controls.props.onGranularityChange as (granularity: string) => void)('hour');
+    });
+    expect(renderer.root.findByType('UsageReportControls').props.granularity).toBe('hour');
+
+    act(() => {
+      (rangePicker().props.onChange as (range: string) => void)('30d');
+    });
+    controls = renderer.root.findByType('UsageReportControls');
+    expect(controls.props.granularityOptions).toEqual(['day', 'week', 'month']);
+    expect(controls.props.granularity).toBe('day');
+    unmount();
+  });
+
+  it('offers user grouping only org-wide and resets it when leaving that scope', async () => {
+    usage.points = [{ datetime: '2026-12-17', value: 5 }];
+    const orgWide = { kind: 'organization' as const, organizationId: 'org-1', orgWide: true };
+    const { renderer, queryClient, unmount } = await renderWithProviders(
+      createElement(UsageContent, { scope: orgWide })
+    );
+
+    let controls = renderer.root.findByType('UsageReportControls');
+    expect(controls.props.canGroupByUser).toBe(true);
+    act(() => {
+      (controls.props.onSplitByChange as (splitBy: string) => void)('user');
+    });
+    expect(renderer.root.findByType('UsageReportControls').props.splitBy).toBe('user');
+    expect(timeseries.calls.at(-1)?.[4]).toBe('user');
+
+    act(() => {
+      renderer.update(
+        createElement(
+          QueryClientProvider,
+          { client: queryClient },
+          createElement(UsageContent, { scope: { kind: 'personal' } })
+        )
+      );
+    });
+    controls = renderer.root.findByType('UsageReportControls');
+    expect(controls.props.canGroupByUser).toBe(false);
+    expect(controls.props.splitBy).toBe('none');
+    expect(timeseries.calls.at(-1)?.[4]).toBe('none');
     unmount();
   });
 });

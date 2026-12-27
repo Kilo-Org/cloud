@@ -5026,7 +5026,21 @@
     },
     "topProjects": "Κορυφαία έργα",
     "topUsers": "Κορυφαίοι χρήστες",
-    "unattributed": "Χωρίς απόδοση"
+    "unattributed": "Χωρίς απόδοση",
+    "chartA11yByGranularity": "{{metric}} ανά {{granularity}}",
+    "report": {
+      "granularity": "Διαβάθμιση",
+      "day": "Ημέρα",
+      "metrics": {
+        "costPerRequest": "Κόστος / αίτημα",
+        "tokensPerRequest": "Διακριτικά / αίτημα",
+        "errorRate": "Ποσοστό σφαλμάτων",
+        "avgLatencyMs": "Μέση καθυστέρηση",
+        "avgGenerationTimeMs": "Μέσος χρόνος δημιουργίας",
+        "cacheHitRatio": "Ποσοστό επιτυχιών προσωρινής μνήμης",
+        "outputInputRatio": "Αναλογία εξόδου / εισόδου"
+      }
+    }
   },
   "integrations": {
     "title": "Ενσωματώσεις",

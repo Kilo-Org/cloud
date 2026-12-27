@@ -5026,7 +5026,21 @@
     },
     "topProjects": "Nangungunang mga proyekto",
     "topUsers": "Nangungunang mga user",
-    "unattributed": "Hindi nakatalaga"
+    "unattributed": "Hindi nakatalaga",
+    "chartA11yByGranularity": "{{metric}} ayon sa {{granularity}}",
+    "report": {
+      "granularity": "Antas ng detalye",
+      "day": "Araw",
+      "metrics": {
+        "costPerRequest": "Gastos / kahilingan",
+        "tokensPerRequest": "Mga token / kahilingan",
+        "errorRate": "Rate ng error",
+        "avgLatencyMs": "Avg na latency",
+        "avgGenerationTimeMs": "Avg na oras ng pagbuo",
+        "cacheHitRatio": "Ratio ng cache hit",
+        "outputInputRatio": "Ratio ng output / input"
+      }
+    }
   },
   "integrations": {
     "title": "Mga Integration",

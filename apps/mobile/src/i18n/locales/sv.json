@@ -5026,7 +5026,21 @@
     },
     "topProjects": "Mest använda projekt",
     "topUsers": "Mest använda användare",
-    "unattributed": "Ej attribuerad"
+    "unattributed": "Ej attribuerad",
+    "chartA11yByGranularity": "{{metric}} per {{granularity}}",
+    "report": {
+      "granularity": "Granularitet",
+      "day": "Dag",
+      "metrics": {
+        "costPerRequest": "Kostnad / begäran",
+        "tokensPerRequest": "Token / begäran",
+        "errorRate": "Felfrekvens",
+        "avgLatencyMs": "Snittlatens",
+        "avgGenerationTimeMs": "Snittgenereringstid",
+        "cacheHitRatio": "Cacheträffkvot",
+        "outputInputRatio": "Utdata / indata-kvot"
+      }
+    }
   },
   "integrations": {
     "title": "Integrationer",

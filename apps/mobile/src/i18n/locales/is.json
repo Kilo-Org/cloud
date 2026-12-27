@@ -5026,7 +5026,21 @@
     },
     "topProjects": "Mest notuðu verkefni",
     "topUsers": "Mest notuðu notendur",
-    "unattributed": "Óúthlutað"
+    "unattributed": "Óúthlutað",
+    "chartA11yByGranularity": "{{metric}} eftir {{granularity}}",
+    "report": {
+      "granularity": "Tímaupplausn",
+      "day": "Dagur",
+      "metrics": {
+        "costPerRequest": "Kostnaður / beiðni",
+        "tokensPerRequest": "Tókar / beiðni",
+        "errorRate": "Villuhlutfall",
+        "avgLatencyMs": "Meðalbiðtími",
+        "avgGenerationTimeMs": "Meðalmyndunartími",
+        "cacheHitRatio": "Skyndiminnishlutfall",
+        "outputInputRatio": "Hlutfall úttaks / inntaks"
+      }
+    }
   },
   "integrations": {
     "title": "Samþættingar",

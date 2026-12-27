@@ -5028,7 +5028,21 @@
     },
     "topProjects": "అగ్ర ప్రాజెక్ట్‌లు",
     "topUsers": "అగ్ర వినియోగదారులు",
-    "unattributed": "ఆపాదించబడని"
+    "unattributed": "ఆపాదించబడని",
+    "chartA11yByGranularity": "{{granularity}} వారీగా {{metric}}",
+    "report": {
+      "granularity": "కాల సూక్ష్మత",
+      "day": "రోజు",
+      "metrics": {
+        "costPerRequest": "ఖర్చు / అభ్యర్థన",
+        "tokensPerRequest": "టోకెన్లు / అభ్యర్థన",
+        "errorRate": "లోపాల రేటు",
+        "avgLatencyMs": "సగటు లేటెన్సీ",
+        "avgGenerationTimeMs": "సగటు జనరేషన్ సమయం",
+        "cacheHitRatio": "కాష్ హిట్ నిష్పత్తి",
+        "outputInputRatio": "అవుట్‌పుట్ / ఇన్‌పుట్ నిష్పత్తి"
+      }
+    }
   },
   "integrations": {
     "title": "ఇంటిగ్రేషన్‌లు",

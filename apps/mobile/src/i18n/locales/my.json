@@ -4944,7 +4944,21 @@
     },
     "topProjects": "ထိပ်တန်း ပရောဂျက်များ",
     "topUsers": "ထိပ်တန်း အသုံးပြုသူများ",
-    "unattributed": "မသတ်မှတ်ထားသော"
+    "unattributed": "မသတ်မှတ်ထားသော",
+    "chartA11yByGranularity": "{{granularity}} အလိုက် {{metric}}",
+    "report": {
+      "granularity": "အသေးစိတ်အဆင့်",
+      "day": "နေ့",
+      "metrics": {
+        "costPerRequest": "ကုန်ကျစရိတ်/တောင်းဆိုမှု",
+        "tokensPerRequest": "တိုကင်/တောင်းဆိုမှု",
+        "errorRate": "အမှားနှုန်း",
+        "avgLatencyMs": "ပျမ်းမျှ ကြာချိန်",
+        "avgGenerationTimeMs": "ပျမ်းမျှ ထုတ်ပေးချိန်",
+        "cacheHitRatio": "ကက်ရှ် ထိမှန်နှုန်း",
+        "outputInputRatio": "အထွက်/အဝင် အချိုး"
+      }
+    }
   },
   "integrations": {
     "title": "ပေါင်းစပ်မှုများ",

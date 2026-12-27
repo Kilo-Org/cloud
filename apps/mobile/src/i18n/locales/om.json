@@ -5026,7 +5026,21 @@
     },
     "topProjects": "Pirojektoota olaanoo",
     "topUsers": "Fayyadamtoota olaanoo",
-    "unattributed": "Kan hin ramadamne"
+    "unattributed": "Kan hin ramadamne",
+    "chartA11yByGranularity": "{{metric}} {{granularity}}",
+    "report": {
+      "granularity": "Hangii yeroo",
+      "day": "Guyyaa",
+      "metrics": {
+        "costPerRequest": "Baasii / gaaffii",
+        "tokensPerRequest": "Tookanoota / gaaffii",
+        "errorRate": "Sadarkaa dogoggoraa",
+        "avgLatencyMs": "Latensii giddugaleessaa",
+        "avgGenerationTimeMs": "Yeroo uumuu giddugaleessaa",
+        "cacheHitRatio": "Hangii tuqaa kaashii",
+        "outputInputRatio": "Hangii ba'aa / galtee"
+      }
+    }
   },
   "integrations": {
     "title": "Walitti hidhamiinsota",

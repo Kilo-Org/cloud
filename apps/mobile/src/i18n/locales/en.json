@@ -4980,6 +4980,20 @@
     },
     "metricPicker": "Chart metric",
     "chartA11y": "{{metric}} per day",
+    "chartA11yByGranularity": "{{metric}} by {{granularity}}",
+    "report": {
+      "granularity": "Granularity",
+      "day": "Day",
+      "metrics": {
+        "costPerRequest": "Cost / Request",
+        "tokensPerRequest": "Tokens / Request",
+        "errorRate": "Error Rate",
+        "avgLatencyMs": "Avg Latency",
+        "avgGenerationTimeMs": "Avg Generation Time",
+        "cacheHitRatio": "Cache Hit Ratio",
+        "outputInputRatio": "Output / Input Ratio"
+      }
+    },
     "avgCostPerRequest": "Avg cost / req",
     "topModels": "Top models",
     "topFeatures": "Top features",

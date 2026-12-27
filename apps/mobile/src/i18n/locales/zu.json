@@ -5026,7 +5026,21 @@
     },
     "topProjects": "Amaphrojekthi aphezulu",
     "topUsers": "Abasebenzisi abaphezulu",
-    "unattributed": "Okungabelwe"
+    "unattributed": "Okungabelwe",
+    "chartA11yByGranularity": "{{metric}} nge-{{granularity}}",
+    "report": {
+      "granularity": "Ubukhulu besikhathi",
+      "day": "Usuku",
+      "metrics": {
+        "costPerRequest": "Izindleko / isicelo",
+        "tokensPerRequest": "Amathokheni / isicelo",
+        "errorRate": "Izinga lamaphutha",
+        "avgLatencyMs": "Ukubambezeleka okumaphakathi",
+        "avgGenerationTimeMs": "Isikhathi sokukhiqiza esimaphakathi",
+        "cacheHitRatio": "Isilinganiso sokushaya kwekheshe",
+        "outputInputRatio": "Isilinganiso sokukhiphayo / sokufaka"
+      }
+    }
   },
   "integrations": {
     "title": "Ukuhlanganiswa",

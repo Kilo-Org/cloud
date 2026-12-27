@@ -5214,7 +5214,21 @@
     },
     "topProjects": "Топ праектаў",
     "topUsers": "Топ карыстальнікаў",
-    "unattributed": "Без прызначэння"
+    "unattributed": "Без прызначэння",
+    "chartA11yByGranularity": "{{metric}} па {{granularity}}",
+    "report": {
+      "granularity": "Гранулярнасць",
+      "day": "Дзень",
+      "metrics": {
+        "costPerRequest": "Кошт / запыт",
+        "tokensPerRequest": "Токены / запыт",
+        "errorRate": "Частата памылак",
+        "avgLatencyMs": "Сяр. затрымка",
+        "avgGenerationTimeMs": "Сяр. час генерацыі",
+        "cacheHitRatio": "Доля трапленняў у кэш",
+        "outputInputRatio": "Суадносіны выхаду / уваходу"
+      }
+    }
   },
   "integrations": {
     "title": "Інтэграцыі",

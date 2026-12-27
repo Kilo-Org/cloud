@@ -5026,7 +5026,21 @@
     },
     "topProjects": "শীর্ষ প্রকল্প",
     "topUsers": "শীর্ষ ব্যবহারকারী",
-    "unattributed": "অনির্ধারিত"
+    "unattributed": "অনির্ধারিত",
+    "chartA11yByGranularity": "{{granularity}} অনুযায়ী {{metric}}",
+    "report": {
+      "granularity": "গ্রানুলারিটি",
+      "day": "দিন",
+      "metrics": {
+        "costPerRequest": "খরচ / অনুরোধ",
+        "tokensPerRequest": "টোকেন / অনুরোধ",
+        "errorRate": "ত্রুটির হার",
+        "avgLatencyMs": "গড় লেটেন্সি",
+        "avgGenerationTimeMs": "গড় জেনারেশন সময়",
+        "cacheHitRatio": "ক্যাশ হিট অনুপাত",
+        "outputInputRatio": "আউটপুট / ইনপুট অনুপাত"
+      }
+    }
   },
   "integrations": {
     "title": "ইন্টিগ্রেশন",

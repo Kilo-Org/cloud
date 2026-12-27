@@ -5026,7 +5026,21 @@
     },
     "topProjects": "Жиі қолданылатын жобалар",
     "topUsers": "Жиі қолданылатын пайдаланушылар",
-    "unattributed": "Тағайындалмаған"
+    "unattributed": "Тағайындалмаған",
+    "chartA11yByGranularity": "{{granularity}} бойынша {{metric}}",
+    "report": {
+      "granularity": "Уақыт бөлінісі",
+      "day": "Күн",
+      "metrics": {
+        "costPerRequest": "Құн / сұрау",
+        "tokensPerRequest": "Токендер / сұрау",
+        "errorRate": "Қателер деңгейі",
+        "avgLatencyMs": "Орт. кідіріс",
+        "avgGenerationTimeMs": "Орт. генерациялау уақыты",
+        "cacheHitRatio": "Кэш сәттілігі коэффициенті",
+        "outputInputRatio": "Шығыс / кіріс қатынасы"
+      }
+    }
   },
   "integrations": {
     "title": "Интеграциялар",

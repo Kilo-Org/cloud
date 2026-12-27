@@ -5308,7 +5308,21 @@
     },
     "topProjects": "Il-proġetti l-aktar użati",
     "topUsers": "L-utenti l-aktar attivi",
-    "unattributed": "Mhux attribwit"
+    "unattributed": "Mhux attribwit",
+    "chartA11yByGranularity": "{{metric}} skont {{granularity}}",
+    "report": {
+      "granularity": "Granularità",
+      "day": "Jum",
+      "metrics": {
+        "costPerRequest": "Spiża / talba",
+        "tokensPerRequest": "Tokens / talba",
+        "errorRate": "Rata ta' żbalji",
+        "avgLatencyMs": "Latenza medja",
+        "avgGenerationTimeMs": "Ħin medju ta' ġenerazzjoni",
+        "cacheHitRatio": "Rata ta' hits tal-cache",
+        "outputInputRatio": "Proporzjon Output / Input"
+      }
+    }
   },
   "integrations": {
     "title": "Integrazzjonijiet",

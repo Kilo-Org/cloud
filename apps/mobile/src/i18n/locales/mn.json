@@ -5026,7 +5026,21 @@
     },
     "topProjects": "Их ашигласан төслүүд",
     "topUsers": "Их ашигласан хэрэглэгчид",
-    "unattributed": "Хуваарилагдаагүй"
+    "unattributed": "Хуваарилагдаагүй",
+    "chartA11yByGranularity": "{{granularity}} тус бүрээр {{metric}}",
+    "report": {
+      "granularity": "Нарийвчлал",
+      "day": "Өдөр",
+      "metrics": {
+        "costPerRequest": "Зардал / хүсэлт",
+        "tokensPerRequest": "Токен / хүсэлт",
+        "errorRate": "Алдааны хувь",
+        "avgLatencyMs": "Дундаж саатал",
+        "avgGenerationTimeMs": "Дундаж үүсгэлтийн хугацаа",
+        "cacheHitRatio": "Кэш онох хувь",
+        "outputInputRatio": "Гаралт / оролтын харьцаа"
+      }
+    }
   },
   "integrations": {
     "title": "Интеграцууд",

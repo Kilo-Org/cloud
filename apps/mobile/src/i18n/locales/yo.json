@@ -4946,7 +4946,21 @@
     },
     "topProjects": "Àwọn iṣẹ́ àkànṣe tó ga jù",
     "topUsers": "Àwọn olùlò tó ga jù",
-    "unattributed": "A kò fi mọ́"
+    "unattributed": "A kò fi mọ́",
+    "chartA11yByGranularity": "{{metric}} nípasẹ̀ {{granularity}}",
+    "report": {
+      "granularity": "Ìlà-ẹ̀ka",
+      "day": "Ọjọ́",
+      "metrics": {
+        "costPerRequest": "Iye owó / ìbéèrè",
+        "tokensPerRequest": "Tọ́kẹ́n / ìbéèrè",
+        "errorRate": "Ìwọ̀n àṣìṣe",
+        "avgLatencyMs": "Ìdádúró àpapọ̀",
+        "avgGenerationTimeMs": "Àkókò ìṣẹ̀dá àpapọ̀",
+        "cacheHitRatio": "Ìpín ìkọ́lu kàṣì",
+        "outputInputRatio": "Ìpín ìjáde / ìwọlé"
+      }
+    }
   },
   "integrations": {
     "title": "Àwọn Ìsopọ̀",

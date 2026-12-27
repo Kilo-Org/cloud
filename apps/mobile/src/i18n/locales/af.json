@@ -5026,7 +5026,21 @@
     },
     "topProjects": "Topprojekte",
     "topUsers": "Topgebruikers",
-    "unattributed": "Nie toegeskryf nie"
+    "unattributed": "Nie toegeskryf nie",
+    "chartA11yByGranularity": "{{metric}} per {{granularity}}",
+    "report": {
+      "granularity": "Granulariteit",
+      "day": "Dag",
+      "metrics": {
+        "costPerRequest": "Koste / versoek",
+        "tokensPerRequest": "Tekens / versoek",
+        "errorRate": "Foutkoers",
+        "avgLatencyMs": "Gem. vertraging",
+        "avgGenerationTimeMs": "Gem. genereringstyd",
+        "cacheHitRatio": "Kas-trefverhouding",
+        "outputInputRatio": "Uitset / insette-verhouding"
+      }
+    }
   },
   "integrations": {
     "title": "Integrasies",

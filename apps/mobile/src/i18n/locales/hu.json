@@ -5026,7 +5026,21 @@
     },
     "topProjects": "Leggyakoribb projektek",
     "topUsers": "Leggyakoribb felhasználók",
-    "unattributed": "Nincs hozzárendelve"
+    "unattributed": "Nincs hozzárendelve",
+    "chartA11yByGranularity": "{{metric}} {{granularity}} szerint",
+    "report": {
+      "granularity": "Részletesség",
+      "day": "Nap",
+      "metrics": {
+        "costPerRequest": "Költség / kérés",
+        "tokensPerRequest": "Token / kérés",
+        "errorRate": "Hibaarány",
+        "avgLatencyMs": "Átl. késleltetés",
+        "avgGenerationTimeMs": "Átl. generálási idő",
+        "cacheHitRatio": "Gyorsítótár-találati arány",
+        "outputInputRatio": "Kimenet / bemenet aránya"
+      }
+    }
   },
   "integrations": {
     "title": "Integrációk",

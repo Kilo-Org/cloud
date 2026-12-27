@@ -5026,7 +5026,21 @@
     },
     "topProjects": "Manyan ayyuka",
     "topUsers": "Manyan masu amfani",
-    "unattributed": "Ba a sanya wa ba"
+    "unattributed": "Ba a sanya wa ba",
+    "chartA11yByGranularity": "{{metric}} ta {{granularity}}",
+    "report": {
+      "granularity": "Matakin lokaci",
+      "day": "Rana",
+      "metrics": {
+        "costPerRequest": "Farashi / buƙata",
+        "tokensPerRequest": "Alamomi / buƙata",
+        "errorRate": "Yawan kuskure",
+        "avgLatencyMs": "Matsakaicin jinkiri",
+        "avgGenerationTimeMs": "Matsakaicin lokacin samarwa",
+        "cacheHitRatio": "Rabon samun cache",
+        "outputInputRatio": "Rabon fitarwa / shigarwa"
+      }
+    }
   },
   "integrations": {
     "title": "Haɗe-haɗe",

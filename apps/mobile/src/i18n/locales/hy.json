@@ -5026,7 +5026,21 @@
     },
     "topProjects": "Առաջատար նախագծեր",
     "topUsers": "Առաջատար օգտատերեր",
-    "unattributed": "Չվերագրված"
+    "unattributed": "Չվերագրված",
+    "chartA11yByGranularity": "{{metric}}՝ ըստ {{granularity}}",
+    "report": {
+      "granularity": "Խմբավորում",
+      "day": "Օր",
+      "metrics": {
+        "costPerRequest": "Արժեք / հարցում",
+        "tokensPerRequest": "Տոկեններ / հարցում",
+        "errorRate": "Սխալների մակարդակ",
+        "avgLatencyMs": "Միջին ուշացում",
+        "avgGenerationTimeMs": "Միջին գեներացման ժամանակ",
+        "cacheHitRatio": "Քեշի հիթերի հարաբերակցություն",
+        "outputInputRatio": "Ելքի / մուտքի հարաբերակցություն"
+      }
+    }
   },
   "integrations": {
     "title": "Ինտեգրումներ",

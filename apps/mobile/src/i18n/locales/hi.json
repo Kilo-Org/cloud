@@ -5027,7 +5027,21 @@
     },
     "topProjects": "शीर्ष परियोजनाएँ",
     "topUsers": "शीर्ष उपयोगकर्ता",
-    "unattributed": "श्रेय नहीं दिया गया"
+    "unattributed": "श्रेय नहीं दिया गया",
+    "chartA11yByGranularity": "{{granularity}} के अनुसार {{metric}}",
+    "report": {
+      "granularity": "ग्रैन्युलैरिटी",
+      "day": "दिन",
+      "metrics": {
+        "costPerRequest": "लागत / अनुरोध",
+        "tokensPerRequest": "टोकन / अनुरोध",
+        "errorRate": "त्रुटि दर",
+        "avgLatencyMs": "औसत विलंबता",
+        "avgGenerationTimeMs": "औसत जनरेशन समय",
+        "cacheHitRatio": "कैश हिट अनुपात",
+        "outputInputRatio": "आउटपुट / इनपुट अनुपात"
+      }
+    }
   },
   "integrations": {
     "title": "इंटीग्रेशन",

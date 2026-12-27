@@ -5026,7 +5026,21 @@
     },
     "topProjects": "Dự án hàng đầu",
     "topUsers": "Người dùng hàng đầu",
-    "unattributed": "Chưa được phân bổ"
+    "unattributed": "Chưa được phân bổ",
+    "chartA11yByGranularity": "{{metric}} theo {{granularity}}",
+    "report": {
+      "granularity": "Độ chi tiết",
+      "day": "Ngày",
+      "metrics": {
+        "costPerRequest": "Chi phí / yêu cầu",
+        "tokensPerRequest": "Token / yêu cầu",
+        "errorRate": "Tỷ lệ lỗi",
+        "avgLatencyMs": "Độ trễ TB",
+        "avgGenerationTimeMs": "Thời gian tạo TB",
+        "cacheHitRatio": "Tỷ lệ trúng bộ đệm",
+        "outputInputRatio": "Tỷ lệ đầu ra / đầu vào"
+      }
+    }
   },
   "integrations": {
     "title": "Tích hợp",

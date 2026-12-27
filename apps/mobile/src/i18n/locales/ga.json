@@ -5308,7 +5308,21 @@
     },
     "topProjects": "Tionscadail is mó úsáid",
     "topUsers": "Úsáideoirí is mó úsáid",
-    "unattributed": "Neamhshannta"
+    "unattributed": "Neamhshannta",
+    "chartA11yByGranularity": "{{metric}} de réir {{granularity}}",
+    "report": {
+      "granularity": "Gránúlacht",
+      "day": "Lá",
+      "metrics": {
+        "costPerRequest": "Costas / iarratas",
+        "tokensPerRequest": "Comharthaí / iarratas",
+        "errorRate": "Ráta earráidí",
+        "avgLatencyMs": "Meánmhoill",
+        "avgGenerationTimeMs": "Meán-am giniúna",
+        "cacheHitRatio": "Cóimheas buailte taisce",
+        "outputInputRatio": "Cóimheas aschuir / ionchuir"
+      }
+    }
   },
   "integrations": {
     "title": "Comhtháthuithe",

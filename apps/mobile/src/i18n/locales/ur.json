@@ -5026,7 +5026,21 @@
     },
     "topProjects": "سرفہرست پروجیکٹس",
     "topUsers": "سرفہرست صارفین",
-    "unattributed": "غیر منسوب"
+    "unattributed": "غیر منسوب",
+    "chartA11yByGranularity": "{{granularity}} کے حساب سے {{metric}}",
+    "report": {
+      "granularity": "تفصیل کی سطح",
+      "day": "دن",
+      "metrics": {
+        "costPerRequest": "لاگت / درخواست",
+        "tokensPerRequest": "ٹوکن / درخواست",
+        "errorRate": "غلطی کی شرح",
+        "avgLatencyMs": "اوسط تاخیر",
+        "avgGenerationTimeMs": "اوسط جنریشن وقت",
+        "cacheHitRatio": "کیش ہٹ تناسب",
+        "outputInputRatio": "آؤٹ پٹ / ان پٹ تناسب"
+      }
+    }
   },
   "integrations": {
     "title": "انٹیگریشنز",

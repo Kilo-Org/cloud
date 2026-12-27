@@ -5026,7 +5026,21 @@
     },
     "topProjects": "Pwojè ki pi itilize",
     "topUsers": "Itilizatè ki pi itilize",
-    "unattributed": "Pa atribiye"
+    "unattributed": "Pa atribiye",
+    "chartA11yByGranularity": "{{metric}} pa {{granularity}}",
+    "report": {
+      "granularity": "Nivo detay",
+      "day": "Jou",
+      "metrics": {
+        "costPerRequest": "Pri / demann",
+        "tokensPerRequest": "Jeton / demann",
+        "errorRate": "To erè",
+        "avgLatencyMs": "Latansi mwayen",
+        "avgGenerationTimeMs": "Tan jenerasyon mwayen",
+        "cacheHitRatio": "Rapò jwenn nan kach",
+        "outputInputRatio": "Rapò sòti / antre"
+      }
+    }
   },
   "integrations": {
     "title": "Entegrasyon",

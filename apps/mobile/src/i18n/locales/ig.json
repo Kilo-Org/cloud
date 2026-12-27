@@ -4944,7 +4944,21 @@
     },
     "topProjects": "Ọrụ a kacha eji",
     "topUsers": "Ndị ọrụ a kacha eji",
-    "unattributed": "Ekenyeghị"
+    "unattributed": "Ekenyeghị",
+    "chartA11yByGranularity": "{{metric}} site na {{granularity}}",
+    "report": {
+      "granularity": "Ọkwa nkewa",
+      "day": "Ụbọchị",
+      "metrics": {
+        "costPerRequest": "Ọnụ ahịa / arịrịọ",
+        "tokensPerRequest": "Tokin / arịrịọ",
+        "errorRate": "Ọnụego njehie",
+        "avgLatencyMs": "Nkezi oge nzaghachi",
+        "avgGenerationTimeMs": "Nkezi oge mmepụta",
+        "cacheHitRatio": "Ọnụego irite cache",
+        "outputInputRatio": "Ọnụego mmepụta / ntinye"
+      }
+    }
   },
   "integrations": {
     "title": "Njikọ",

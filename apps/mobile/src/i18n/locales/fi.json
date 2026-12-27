@@ -5026,7 +5026,21 @@
     },
     "topProjects": "Käytetyimmät projektit",
     "topUsers": "Käytetyimmät käyttäjät",
-    "unattributed": "Kohdistamaton"
+    "unattributed": "Kohdistamaton",
+    "chartA11yByGranularity": "{{metric}} ({{granularity}})",
+    "report": {
+      "granularity": "Tarkkuus",
+      "day": "Päivä",
+      "metrics": {
+        "costPerRequest": "Kustannus / pyyntö",
+        "tokensPerRequest": "Tokenit / pyyntö",
+        "errorRate": "Virheprosentti",
+        "avgLatencyMs": "Keskimääräinen viive",
+        "avgGenerationTimeMs": "Keskimääräinen generointiaika",
+        "cacheHitRatio": "Välimuistin osumatarkkuus",
+        "outputInputRatio": "Tuotoksen ja syötteen suhde"
+      }
+    }
   },
   "integrations": {
     "title": "Integraatiot",

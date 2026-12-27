@@ -5026,7 +5026,21 @@
     },
     "topProjects": "Mest brukte prosjekter",
     "topUsers": "Mest brukte brukere",
-    "unattributed": "Ikke tilordnet"
+    "unattributed": "Ikke tilordnet",
+    "chartA11yByGranularity": "{{metric}} per {{granularity}}",
+    "report": {
+      "granularity": "Granularitet",
+      "day": "Dag",
+      "metrics": {
+        "costPerRequest": "Kostnad / forespørsel",
+        "tokensPerRequest": "Tokener / forespørsel",
+        "errorRate": "Feilrate",
+        "avgLatencyMs": "Snittlatens",
+        "avgGenerationTimeMs": "Snittgenereringstid",
+        "cacheHitRatio": "Andel cache-treff",
+        "outputInputRatio": "Utdata / inndata-forhold"
+      }
+    }
   },
   "integrations": {
     "title": "Integrasjoner",

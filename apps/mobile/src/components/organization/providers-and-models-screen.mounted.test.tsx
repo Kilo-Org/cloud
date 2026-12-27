@@ -57,6 +57,7 @@ const h = vi.hoisted(() => ({
     isError: false,
     isFetching: false,
   },
+  isMoneyRole: true,
 }));
 
 vi.mock('react-i18next', () => ({
@@ -68,6 +69,9 @@ vi.mock('@kilocode/app-shared/organizations', () => ({ canManageOrganization: ()
 vi.mock('react-native', () => ({ View: 'View' }));
 vi.mock('@/components/organization/model-access-form', () => ({
   ModelAccessForm: 'ModelAccessForm',
+}));
+vi.mock('@/components/organization/auto-routing-handoff-section', () => ({
+  AutoRoutingHandoffSection: 'AutoRoutingHandoffSection',
 }));
 vi.mock('@/components/organization/organization-boundary', () => ({
   OrganizationBoundary: 'OrganizationBoundary',
@@ -93,7 +97,7 @@ vi.mock('@/lib/hooks/use-org-settings-queries', () => ({
 vi.mock('@/lib/hooks/use-organization-queries', () => ({
   useOrgBoundary: () => h.boundary,
   useOrgWithMembers: () => ({ ...h.membership, refetch: h.refetch }),
-  isMoneyRole: () => true,
+  isMoneyRole: () => h.isMoneyRole,
 }));
 
 let renderer: TestRenderer.ReactTestRenderer | undefined = undefined;
@@ -117,6 +121,11 @@ function setCatalog(overrides: Partial<typeof h.catalog>): void {
 }
 
 beforeEach(() => {
+  h.boundary.organizationId = 'org-1';
+  h.boundary.role = 'owner';
+  h.boundary.org = { plan: 'enterprise' };
+  h.boundary.isResolving = false;
+  h.isMoneyRole = true;
   h.membership.data = {
     settings: {
       provider_allow_list: ['anthropic'],
@@ -196,5 +205,46 @@ describe('OrganizationProvidersAndModelsScreen query guards', () => {
 
     expect(root.findAllByType('ModelAccessForm' as never)).toHaveLength(0);
     expect(root.findAllByType('Skeleton' as never).length).toBeGreaterThan(0);
+  });
+});
+
+describe('OrganizationProvidersAndModelsScreen plan parity', () => {
+  it('shows the Auto routing hand-off instead of the enterprise-only empty state for a non-enterprise admin', () => {
+    h.boundary.org = { plan: 'teams' };
+
+    const root = mount();
+
+    const section = root.findByType('AutoRoutingHandoffSection' as never);
+    expect(section.props.organizationId).toBe('org-1');
+    expect(section.props.canEditBilling).toBe(true);
+    expect(root.findByType('ScreenHeader' as never).props.title).toBe(
+      'organizationModelAccess.autoRouting'
+    );
+    expect(root.findAllByType('EmptyState' as never)).toHaveLength(0);
+    expect(root.findAllByType('ModelAccessForm' as never)).toHaveLength(0);
+  });
+
+  it('keeps Auto routing read-only for a non-billing member on a non-enterprise plan', () => {
+    h.boundary.org = { plan: 'teams' };
+    h.boundary.role = 'member';
+    h.isMoneyRole = false;
+
+    const root = mount();
+
+    const section = root.findByType('AutoRoutingHandoffSection' as never);
+    expect(section.props.canEditBilling).toBe(false);
+    expect(root.findByType('ScreenHeader' as never).props.title).toBe(
+      'organizationModelAccess.autoRouting'
+    );
+    expect(root.findAllByType('EmptyState' as never)).toHaveLength(0);
+  });
+
+  it('titles the enterprise screen for providers and models', () => {
+    const root = mount();
+
+    expect(root.findByType('ScreenHeader' as never).props.title).toBe(
+      'organization.settingsOnWeb.providersAndModels'
+    );
+    expect(root.findByType('ModelAccessForm' as never)).toBeDefined();
   });
 });

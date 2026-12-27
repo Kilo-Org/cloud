@@ -46,6 +46,8 @@ import {
   PAID_CASE_BATCH_LIMIT,
   pausePaidBenchmarkRequestStatements,
   platformCoverageStatements,
+  readActiveRequestLiveness,
+  readActiveRequestLivenessBatch,
   readPaidBenchmarkProgress,
   readPaidBenchmarkRequest,
   readPaidCasePayers,
@@ -4443,6 +4445,139 @@ describe('canonical spend and live case status', () => {
     expect(closed.counts.queued).toBe(1);
     expect(closed.counts.running).toBe(0);
     expect(closed.cases[0]?.status).toBe('queued');
+  });
+
+  it('derives active-request liveness from canonical runs despite stale mirrored rows', async () => {
+    const run = await caseRun(db);
+    expect(await readActiveRequestLiveness(db, 'request-a')).toEqual({
+      live: true,
+      usable: false,
+      backfillQueued: false,
+    });
+
+    // The mirror is still queued while its canonical run settled with a usable result, and no
+    // migration backfill row exists to repair it: raw status would report live=true/usable=false.
+    sqlite
+      .prepare(
+        `UPDATE benchmark_case_runs SET status = 'settled', result_usable = 1
+        WHERE generation = ?`
+      )
+      .run(run.generation);
+    expect(await readActiveRequestLiveness(db, 'request-a')).toEqual({
+      live: false,
+      usable: true,
+      backfillQueued: false,
+    });
+    const batch = await readActiveRequestLivenessBatch(db, ['request-a', 'request-missing']);
+    expect(batch.get('request-a')).toEqual({
+      live: false,
+      usable: true,
+      backfillQueued: false,
+    });
+    expect(batch.get('request-missing')).toEqual({
+      live: false,
+      usable: false,
+      backfillQueued: false,
+    });
+
+    // A recorded failed row is usable when its canonical run proves a usable result.
+    sqlite
+      .prepare(
+        `UPDATE paid_benchmark_request_cases SET status = 'failed'
+        WHERE request_id = 'request-a'`
+      )
+      .run();
+    expect(await readActiveRequestLiveness(db, 'request-a')).toMatchObject({
+      live: false,
+      usable: true,
+    });
+    // A recorded failed row whose canonical run is unusable is neither live nor usable.
+    sqlite
+      .prepare(
+        `UPDATE benchmark_case_runs SET status = 'failed', result_usable = 0
+        WHERE generation = ?`
+      )
+      .run(run.generation);
+    expect(await readActiveRequestLiveness(db, 'request-a')).toMatchObject({
+      live: false,
+      usable: false,
+    });
+
+    // A queued mirror whose canonical run failed is no longer live even without backfill.
+    sqlite
+      .prepare(
+        `UPDATE paid_benchmark_request_cases SET status = 'queued'
+        WHERE request_id = 'request-a'`
+      )
+      .run();
+    expect(await readActiveRequestLiveness(db, 'request-a')).toEqual({
+      live: false,
+      usable: false,
+      backfillQueued: false,
+    });
+  });
+
+  it('keeps active-request liveness scoped to canonical generations and recorded rows', async () => {
+    const run = await caseRun(db);
+
+    // A newer-generation mirror row never adopts an older run's settled status.
+    sqlite
+      .prepare(
+        `UPDATE paid_benchmark_request_cases SET generation = ?
+        WHERE request_id = 'request-a'`
+      )
+      .run(run.generation + 1);
+    sqlite
+      .prepare(
+        `UPDATE benchmark_case_runs SET status = 'settled', result_usable = 1
+        WHERE generation = ?`
+      )
+      .run(run.generation);
+    expect(await readActiveRequestLiveness(db, 'request-a')).toEqual({
+      live: true,
+      usable: false,
+      backfillQueued: false,
+    });
+
+    // A missing canonical run leaves a queued mirror live and still allows the legacy queue.
+    sqlite.prepare(`DELETE FROM benchmark_case_runs WHERE generation = ?`).run(run.generation);
+    sqlite
+      .prepare(
+        `UPDATE paid_benchmark_request_cases SET generation = ?
+        WHERE request_id = 'request-a'`
+      )
+      .run(run.generation);
+    sqlite
+      .prepare(`INSERT INTO paid_benchmark_display_backfill (request_id) VALUES ('request-a')`)
+      .run();
+    expect(await readActiveRequestLiveness(db, 'request-a')).toEqual({
+      live: true,
+      usable: false,
+      backfillQueued: true,
+    });
+
+    // A recorded done/reused row stays usable without a matching canonical run; a recorded
+    // paused row stays neither live nor usable.
+    sqlite
+      .prepare(
+        `UPDATE paid_benchmark_request_cases SET status = 'done'
+        WHERE request_id = 'request-a'`
+      )
+      .run();
+    expect(await readActiveRequestLiveness(db, 'request-a')).toMatchObject({
+      live: false,
+      usable: true,
+    });
+    sqlite
+      .prepare(
+        `UPDATE paid_benchmark_request_cases SET status = 'paused'
+        WHERE request_id = 'request-a'`
+      )
+      .run();
+    expect(await readActiveRequestLiveness(db, 'request-a')).toMatchObject({
+      live: false,
+      usable: false,
+    });
   });
 
   it('treats a late usable terminal run as done with no reason', async () => {

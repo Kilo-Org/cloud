@@ -3546,31 +3546,58 @@ export async function readPaidBenchmarkRequest(
 }
 
 export type ActiveRequestLiveness = {
-  /** Any display row still queued or running. */
+  /** Any canonical display row still queued or running. */
   live: boolean;
-  /** Any display row already done or reused (a usable result exists). */
+  /** Any canonical display row done or reused (a usable result exists). */
   usable: boolean;
   /** Still waiting in migration 0046's one-time display backfill queue. */
   backfillQueued: boolean;
 };
 
 /**
- * O(1) status existence probes for an active request: whether any display row is still
- * live, and whether any usable display row exists. Each probe is an indexed seek on
- * `IX_paid_benchmark_request_cases_status`, so active settlement no longer groups every
- * staged row on every cron tick.
+ * Canonical live/usable predicates for an active request's display rows, evaluated against
+ * the joined `benchmark_case_runs` row via {@link liveRequestCaseRunJoinSql}. A recorded
+ * `done`/`reused` row is usable on its own; a recorded `queued`/`running` row is live only
+ * while its canonical run is missing, queued or running; and a recorded `queued`/`running`/
+ * `failed` row is usable when its canonical run settled or failed with a usable result.
+ * Recorded `paused` rows are neither live nor usable, matching the live display status.
+ */
+function activeRequestCaseLivenessPredicatesSql(
+  requestCaseAlias: string,
+  runAlias: string
+): { live: string; usable: string } {
+  const rc = requestCaseAlias;
+  const canonicalStatus = canonicalRequestCaseStatusSql(rc, runAlias);
+  return {
+    live: `${rc}.status IN ('queued', 'running')
+      AND (${canonicalStatus}) IN ('queued', 'running')`,
+    usable: `(${rc}.status IN ('done', 'reused')
+      OR (${rc}.status IN ('queued', 'running', 'failed') AND (${canonicalStatus}) = 'done'))`,
+  };
+}
+
+/**
+ * O(1) canonical status existence probes for an active request: whether any display row is
+ * still live, and whether any usable display row exists. Each probe seeks
+ * `IX_paid_benchmark_request_cases_status` by request id and joins the canonical
+ * `benchmark_case_runs` row, so a stale mirrored status never decides liveness without a
+ * migration backfill row to repair it.
  */
 export async function readActiveRequestLiveness(
   db: D1Database,
   requestId: string
 ): Promise<ActiveRequestLiveness> {
+  const join = `LEFT JOIN benchmark_case_runs AS run ON ${liveRequestCaseRunJoinSql('rc', 'run')}`;
+  const predicates = activeRequestCaseLivenessPredicatesSql('rc', 'run');
   const row = await db
     .prepare(
       `SELECT
-        EXISTS (SELECT 1 FROM paid_benchmark_request_cases
-          WHERE request_id = ?1 AND status IN ('queued', 'running')) AS live,
-        EXISTS (SELECT 1 FROM paid_benchmark_request_cases
-          WHERE request_id = ?1 AND status IN ('done', 'reused')) AS usable,
+        EXISTS (SELECT 1 FROM paid_benchmark_request_cases AS rc
+          ${join}
+          WHERE rc.request_id = ?1 AND ${predicates.live}) AS live,
+        EXISTS (SELECT 1 FROM paid_benchmark_request_cases AS rc
+          ${join}
+          WHERE rc.request_id = ?1 AND ${predicates.usable}) AS usable,
         EXISTS (SELECT 1 FROM paid_benchmark_display_backfill
           WHERE request_id = ?1) AS backfill_queued`
     )
@@ -3598,14 +3625,18 @@ export async function readActiveRequestLivenessBatch(
   const liveness = new Map<string, ActiveRequestLiveness>();
   const ids = [...new Set(requestIds)];
   if (ids.length === 0) return liveness;
+  const join = `LEFT JOIN benchmark_case_runs AS run ON ${liveRequestCaseRunJoinSql('rc', 'run')}`;
+  const predicates = activeRequestCaseLivenessPredicatesSql('rc', 'run');
   const rows = await db
     .prepare(
       `SELECT
         ids.value AS request_id,
-        EXISTS (SELECT 1 FROM paid_benchmark_request_cases AS cases
-          WHERE cases.request_id = ids.value AND cases.status IN ('queued', 'running')) AS live,
-        EXISTS (SELECT 1 FROM paid_benchmark_request_cases AS cases
-          WHERE cases.request_id = ids.value AND cases.status IN ('done', 'reused')) AS usable,
+        EXISTS (SELECT 1 FROM paid_benchmark_request_cases AS rc
+          ${join}
+          WHERE rc.request_id = ids.value AND ${predicates.live}) AS live,
+        EXISTS (SELECT 1 FROM paid_benchmark_request_cases AS rc
+          ${join}
+          WHERE rc.request_id = ids.value AND ${predicates.usable}) AS usable,
         EXISTS (SELECT 1 FROM paid_benchmark_display_backfill AS backfill
           WHERE backfill.request_id = ids.value) AS backfill_queued
       FROM json_each(?) AS ids`

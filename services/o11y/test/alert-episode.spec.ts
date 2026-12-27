@@ -116,12 +116,12 @@ describe('alert episode state storage', () => {
     );
   });
 
-  it('escapes colons and percent signs and keeps distinct tuples distinct', () => {
+  it('escapes colons and percent signs in a versioned namespace and keeps distinct tuples distinct', () => {
     expect(alertEpisodeKey('page:error_rate', 'a:b', 'c', 'd')).toBe(
-      'o11y:episode:page:error_rate:a%3Ab:c:d'
+      'o11y:v2:episode:page:error_rate:a%3Ab:c:d'
     );
     expect(alertEpisodeKey('page:error_rate', 'a%3Ab', 'c', 'd')).toBe(
-      'o11y:episode:page:error_rate:a%253Ab:c:d'
+      'o11y:v2:episode:page:error_rate:a%253Ab:c:d'
     );
     expect(alertEpisodeKey('page:error_rate', 'a:b', 'c', 'd')).not.toBe(
       alertEpisodeKey('page:error_rate', 'a', 'b:c', 'd')
@@ -134,22 +134,21 @@ describe('alert episode state storage', () => {
     ).resolves.toEqual({ state: { active: false, consecutiveBelowCount: 0 }, absent: true });
   });
 
-  it('falls back to the legacy unescaped key when the canonical episode is missing', async () => {
+  it('falls back to the unambiguous legacy key when the canonical episode is missing', async () => {
     const kv = makeKv({
-      'o11y:episode:page:error_rate:a:b:c:d': JSON.stringify({
+      'o11y:episode:page:error_rate:a%3Ab:c:d': JSON.stringify({
         active: true,
         consecutiveBelowCount: 1,
       }),
     });
-    await expect(readAlertEpisodeState(kv, 'page:error_rate', 'a:b', 'c', 'd')).resolves.toEqual({
+    await expect(readAlertEpisodeState(kv, 'page:error_rate', 'a%3Ab', 'c', 'd')).resolves.toEqual({
       state: { active: true, consecutiveBelowCount: 1 },
       absent: false,
     });
   });
 
-  it('does not fall back to the legacy key when the canonical episode is corrupt', async () => {
+  it('ignores ambiguous legacy keys for tuples containing a colon', async () => {
     const kv = makeKv({
-      'o11y:episode:page:error_rate:a%3Ab:c:d': '{',
       'o11y:episode:page:error_rate:a:b:c:d': JSON.stringify({
         active: true,
         consecutiveBelowCount: 1,
@@ -159,20 +158,38 @@ describe('alert episode state storage', () => {
       state: { active: false, consecutiveBelowCount: 0 },
       absent: true,
     });
+    await expect(readAlertEpisodeState(kv, 'page:error_rate', 'a', 'b:c', 'd')).resolves.toEqual({
+      state: { active: false, consecutiveBelowCount: 0 },
+      absent: true,
+    });
   });
 
-  it('prefers the canonical episode over the legacy key when both exist', async () => {
+  it('does not fall back to the legacy key when the canonical episode is corrupt', async () => {
     const kv = makeKv({
+      'o11y:v2:episode:page:error_rate:a%253Ab:c:d': '{',
       'o11y:episode:page:error_rate:a%3Ab:c:d': JSON.stringify({
         active: true,
         consecutiveBelowCount: 1,
       }),
-      'o11y:episode:page:error_rate:a:b:c:d': JSON.stringify({
+    });
+    await expect(readAlertEpisodeState(kv, 'page:error_rate', 'a%3Ab', 'c', 'd')).resolves.toEqual({
+      state: { active: false, consecutiveBelowCount: 0 },
+      absent: true,
+    });
+  });
+
+  it('prefers the canonical episode over the legacy key when both exist', async () => {
+    const kv = makeKv({
+      'o11y:v2:episode:page:error_rate:a%253Ab:c:d': JSON.stringify({
+        active: true,
+        consecutiveBelowCount: 1,
+      }),
+      'o11y:episode:page:error_rate:a%3Ab:c:d': JSON.stringify({
         active: false,
         consecutiveBelowCount: 0,
       }),
     });
-    await expect(readAlertEpisodeState(kv, 'page:error_rate', 'a:b', 'c', 'd')).resolves.toEqual({
+    await expect(readAlertEpisodeState(kv, 'page:error_rate', 'a%3Ab', 'c', 'd')).resolves.toEqual({
       state: { active: true, consecutiveBelowCount: 1 },
       absent: false,
     });
@@ -204,30 +221,52 @@ describe('alert episode state storage', () => {
     ).resolves.toEqual({ state: { active: false, consecutiveBelowCount: 0 }, absent: true });
   });
 
-  it('writes legacy and canonical keys when the dimension needs escaping', async () => {
+  it('writes only the versioned canonical key when the dimension needs escaping', async () => {
     const kv = makeKv();
     await writeAlertEpisodeState(kv, 'page:error_rate', 'a:b', 'c', 'd', {
       active: false,
       consecutiveBelowCount: 0,
     });
-    expect(kv.puts.map(entry => entry.key)).toEqual([
-      'o11y:episode:page:error_rate:a:b:c:d',
-      'o11y:episode:page:error_rate:a%3Ab:c:d',
-    ]);
+    expect(kv.puts.map(entry => entry.key)).toEqual(['o11y:v2:episode:page:error_rate:a%3Ab:c:d']);
     for (const entry of kv.puts) {
       expect(entry.options).toEqual({ expirationTtl: 900 });
       expect(JSON.parse(entry.value)).toEqual({ active: false, consecutiveBelowCount: 0 });
     }
   });
 
-  it('writes an active episode to both keys without a TTL when escaping is needed', async () => {
+  it('writes an active episode to only the canonical key without a TTL when escaping is needed', async () => {
     const kv = makeKv();
     await writeAlertEpisodeState(kv, 'page:error_rate', 'a:b', 'c', 'd', {
       active: true,
       consecutiveBelowCount: 0,
     });
-    expect(kv.puts).toHaveLength(2);
+    expect(kv.puts).toHaveLength(1);
     for (const entry of kv.puts) expect(entry.options).toBeUndefined();
+  });
+
+  it('keeps colon-colliding tuples and percent-named tuples isolated', async () => {
+    const kv = makeKv();
+    await writeAlertEpisodeState(kv, 'page:error_rate', 'a:b', 'c', 'd', {
+      active: true,
+      consecutiveBelowCount: 0,
+    });
+    await expect(readAlertEpisodeState(kv, 'page:error_rate', 'a', 'b:c', 'd')).resolves.toEqual({
+      state: { active: false, consecutiveBelowCount: 0 },
+      absent: true,
+    });
+
+    await writeAlertEpisodeState(kv, 'page:error_rate', 'a%3Ab', 'c', 'd', {
+      active: true,
+      consecutiveBelowCount: 1,
+    });
+    await expect(readAlertEpisodeState(kv, 'page:error_rate', 'a:b', 'c', 'd')).resolves.toEqual({
+      state: { active: true, consecutiveBelowCount: 0 },
+      absent: false,
+    });
+    await expect(readAlertEpisodeState(kv, 'page:error_rate', 'a%3Ab', 'c', 'd')).resolves.toEqual({
+      state: { active: true, consecutiveBelowCount: 1 },
+      absent: false,
+    });
   });
 
   it('expires a closed episode with the legacy page cooldown', async () => {
@@ -243,6 +282,32 @@ describe('alert episode state storage', () => {
     });
   });
 
+  it('does not resurrect a closed migrated episode from a legacy active key after the TTL', async () => {
+    const legacyKey = 'o11y:episode:page:error_rate:a%3Ab:c:d';
+    const canonicalKey = 'o11y:v2:episode:page:error_rate:a%253Ab:c:d';
+    const kv = makeKv({
+      [legacyKey]: JSON.stringify({ active: true, consecutiveBelowCount: 0 }),
+    });
+
+    await expect(readAlertEpisodeState(kv, 'page:error_rate', 'a%3Ab', 'c', 'd')).resolves.toEqual({
+      state: { active: true, consecutiveBelowCount: 0 },
+      absent: false,
+    });
+
+    await writeAlertEpisodeState(kv, 'page:error_rate', 'a%3Ab', 'c', 'd', {
+      active: false,
+      consecutiveBelowCount: 0,
+    });
+    expect(kv.store.has(legacyKey)).toBe(false);
+
+    // Simulate KV expiring the closed canonical record after the page cooldown.
+    kv.store.delete(canonicalKey);
+    await expect(readAlertEpisodeState(kv, 'page:error_rate', 'a%3Ab', 'c', 'd')).resolves.toEqual({
+      state: { active: false, consecutiveBelowCount: 0 },
+      absent: true,
+    });
+  });
+
   it('writes an active episode without a TTL so a telemetry gap cannot close it', async () => {
     const kv = makeKv();
     await writeAlertEpisodeState(kv, 'page:error_rate', 'openai', 'gpt-4', 'kilo-gateway', {
@@ -252,11 +317,11 @@ describe('alert episode state storage', () => {
     expect(kv.puts.at(-1)?.options).toBeUndefined();
   });
 
-  it('reads legacy keys for escaped dimensions in bulk and keys the map by canonical key', async () => {
+  it('reads unambiguous legacy keys for escaped dimensions in bulk and keys the map by canonical key', async () => {
     const calls: string[][] = [];
     const values = new Map<string, string | null>([
       [
-        'o11y:episode:page:error_rate:a:b:c:d',
+        'o11y:episode:page:error_rate:a%3Ab:c:d',
         JSON.stringify({ active: false, consecutiveBelowCount: 0 }),
       ],
       [
@@ -272,28 +337,48 @@ describe('alert episode state storage', () => {
     } as unknown as KVNamespace;
 
     const reads = await readAlertEpisodeStates(kv, 'page:error_rate', [
-      { provider: 'a:b', model: 'c', clientName: 'd' },
-      { provider: 'a:b', model: 'c', clientName: 'd' },
-      { provider: 'x:y', model: 'm', clientName: 'n' },
+      { provider: 'a%3Ab', model: 'c', clientName: 'd' },
+      { provider: 'a%3Ab', model: 'c', clientName: 'd' },
+      { provider: 'x%3Ay', model: 'm', clientName: 'n' },
     ]);
 
     expect(calls).toEqual([
       [
+        'o11y:v2:episode:page:error_rate:a%253Ab:c:d',
         'o11y:episode:page:error_rate:a%3Ab:c:d',
-        'o11y:episode:page:error_rate:a:b:c:d',
+        'o11y:v2:episode:page:error_rate:x%253Ay:m:n',
         'o11y:episode:page:error_rate:x%3Ay:m:n',
-        'o11y:episode:page:error_rate:x:y:m:n',
       ],
     ]);
     expect(reads.size).toBe(2);
-    expect(reads.get('o11y:episode:page:error_rate:a%3Ab:c:d')).toEqual({
+    expect(reads.get('o11y:v2:episode:page:error_rate:a%253Ab:c:d')).toEqual({
       state: { active: false, consecutiveBelowCount: 0 },
       absent: false,
     });
-    expect(reads.get('o11y:episode:page:error_rate:x%3Ay:m:n')).toEqual({
+    expect(reads.get('o11y:v2:episode:page:error_rate:x%253Ay:m:n')).toEqual({
       state: { active: true, consecutiveBelowCount: 2 },
       absent: false,
     });
+  });
+
+  it('does not read ambiguous legacy keys in bulk for colon-containing tuples', async () => {
+    const calls: string[][] = [];
+    const kv = {
+      get: async (keys: string[]) => {
+        calls.push(keys);
+        return new Map(keys.map(key => [key, null]));
+      },
+    } as unknown as KVNamespace;
+
+    const reads = await readAlertEpisodeStates(kv, 'page:error_rate', [
+      { provider: 'a:b', model: 'c', clientName: 'd' },
+      { provider: 'a', model: 'b:c', clientName: 'd' },
+    ]);
+
+    expect(calls).toEqual([
+      ['o11y:v2:episode:page:error_rate:a%3Ab:c:d', 'o11y:v2:episode:page:error_rate:a:b%3Ac:d'],
+    ]);
+    expect(reads.size).toBe(2);
   });
 
   it('keeps escaped bulk reads within the KV multi-get bound', async () => {
@@ -305,7 +390,7 @@ describe('alert episode state storage', () => {
       },
     } as unknown as KVNamespace;
     const dimensions = Array.from({ length: 60 }, (_, index) => ({
-      provider: 'p:q',
+      provider: 'p%q',
       model: `m${index}`,
       clientName: 'c',
     }));

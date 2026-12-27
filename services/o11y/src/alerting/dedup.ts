@@ -54,7 +54,7 @@ export async function readAlertMarkers(
   alertType: string,
   dimensions: Iterable<AlertMarkerDimension>
 ): Promise<Map<string, boolean>> {
-  const legacyByCanonical = new Map<string, string>();
+  const legacyByCanonical = new Map<string, string | null>();
   for (const dimension of dimensions) {
     const { canonical, legacy } = alertMarkerKeyVariants(
       severity,
@@ -69,7 +69,7 @@ export async function readAlertMarkers(
   const fetchKeys: string[] = [];
   const seen = new Set<string>();
   for (const [canonical, legacy] of legacyByCanonical) {
-    for (const key of canonical === legacy ? [canonical] : [canonical, legacy]) {
+    for (const key of legacy ? [canonical, legacy] : [canonical]) {
       if (seen.has(key)) continue;
       seen.add(key);
       fetchKeys.push(key);
@@ -86,7 +86,7 @@ export async function readAlertMarkers(
   const markers = new Map<string, boolean>();
   for (const [canonical, legacy] of legacyByCanonical) {
     let raw = rawValues.get(canonical) ?? null;
-    if (raw === null && legacy !== canonical) raw = rawValues.get(legacy) ?? null;
+    if (raw === null && legacy) raw = rawValues.get(legacy) ?? null;
     markers.set(canonical, Boolean(raw));
   }
   return markers;
@@ -138,7 +138,7 @@ export async function shouldSuppress(
     );
     const existing = await kv.get(canonical);
     if (existing === null || existing === undefined) {
-      if (legacy !== canonical && (await kv.get(legacy))) return true;
+      if (legacy && (await kv.get(legacy))) return true;
       continue;
     }
     if (existing) return true;
@@ -158,17 +158,8 @@ export async function recordAlertFired(
   model: string,
   clientName: string
 ): Promise<void> {
-  const { canonical, legacy } = alertMarkerKeyVariants(
-    severity,
-    alertType,
-    provider,
-    model,
-    clientName
-  );
+  const { canonical } = alertMarkerKeyVariants(severity, alertType, provider, model, clientName);
   const value = new Date().toISOString();
   const ttl = cooldownForSeverity(severity);
-  const keys = canonical === legacy ? [canonical] : [legacy, canonical];
-  for (const key of keys) {
-    await kv.put(key, value, { expirationTtl: ttl });
-  }
+  await kv.put(canonical, value, { expirationTtl: ttl });
 }

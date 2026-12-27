@@ -800,6 +800,34 @@ describe('RepositorySettingsScreen repository picker', () => {
     expect(invalidateRepositoryCount).toHaveBeenCalledTimes(1);
   });
 
+  it('waits for the GitHub settings page to close before invalidating the repository count', async () => {
+    let resolveHandoff: () => void = () => undefined;
+    manageAccess.openAppShellHandoff.mockImplementationOnce(
+      () =>
+        new Promise<void>(resolve => {
+          resolveHandoff = resolve;
+        })
+    );
+    repositories.data = [];
+    const { renderer } = await mount();
+
+    act(emptyStateAction(renderer));
+    await vi.waitFor(() => {
+      expect(manageAccess.openAppShellHandoff).toHaveBeenCalledTimes(1);
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(repositories.refetch).not.toHaveBeenCalled();
+    expect(invalidateRepositoryCount).not.toHaveBeenCalled();
+
+    resolveHandoff();
+    await vi.waitFor(() => {
+      expect(repositories.refetch).toHaveBeenCalledTimes(1);
+    });
+    expect(invalidateRepositoryCount).toHaveBeenCalledTimes(1);
+  });
+
   it('names the organization on the hand-off target', async () => {
     repositories.data = [];
     const { renderer } = await mount('org_123');

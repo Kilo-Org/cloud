@@ -52,6 +52,10 @@
       "specifier": "../../tools/oxlint/mobile-mutation-network-mode/index.ts"
     },
     {
+      "name": "mobile-mutation-invalidation",
+      "specifier": "../../tools/oxlint/mobile-mutation-invalidation/index.ts"
+    },
+    {
       "name": "sheet-safe-area",
       "specifier": "../../tools/oxlint/sheet-safe-area/index.ts"
     },
@@ -424,6 +428,7 @@
     "mobile-reduced-motion/require-reduced-motion-gate": "error",
     "mobile-trpc-error-envelope/require-envelope-helper": "error",
     "mobile-mutation-error-toast/require-refusal-copy": "error",
+    "mobile-mutation-invalidation/no-awaited-invalidation": "error",
     "mobile-optimistic-rollback/require-generation-guard": "error",
     "no-json-stringify-equality/no-json-stringify-equality": "error",
     // Prose lives in comments; code whitespace is still reported.
@@ -993,6 +998,27 @@
       ],
       "rules": {
         "mobile-reduced-motion/require-reduced-motion-gate": "off"
+      }
+    },
+    {
+      // These existing mutation modules await query invalidation inside terminal
+      // callbacks, which can pin mutation settlement on refetches; they are
+      // grandfathered here so new mutation callbacks fire-and-forget instead.
+      "files": [
+        "src/components/organization/spend-alerts-screen.tsx",
+        "src/components/todos/session-todo-link.tsx",
+        "src/lib/hooks/use-integrations.ts",
+        "src/lib/hooks/use-org-settings-queries.ts",
+        "src/lib/hooks/use-review-memory.ts",
+        "src/lib/hooks/use-security-agent-mutations.ts",
+        "src/lib/hooks/use-security-findings.ts",
+        "src/lib/hooks/use-security-orphaned-findings.ts",
+        "src/lib/hooks/use-security-remediation.ts",
+        "src/lib/hooks/use-todos.ts",
+        "src/lib/pr-review/use-pr-review-mutations.ts"
+      ],
+      "rules": {
+        "mobile-mutation-invalidation/no-awaited-invalidation": "off"
       }
     },
     {

@@ -476,6 +476,82 @@ test('scopes shadowed all to enclosing blocks and lambda parameters', () => {
   ]);
 });
 
+test('checks shadowed all at each occurrence inside expression slices', () => {
+  const source = [
+    'import android.content.SharedPreferences',
+    'fun SharedPreferences.parse() {',
+    '  JSONObject(run { val all = listOf(1); all.first().toString() })',
+    '  JSONObject(all.values.first() as String)',
+    '}',
+  ].join('\n');
+  assert.deepEqual(violations([['scripts/slice-shadow.kt', source]], []), [
+    'Unwaived unguarded-prefs-json scripts/slice-shadow.kt:4',
+  ]);
+});
+
+test('treats lambda parameters as shadowing only inside the lambda body', () => {
+  const source = [
+    'import android.content.SharedPreferences',
+    'fun SharedPreferences.parse() {',
+    '  all.values.forEach { all -> JSONObject(all as String) }',
+    '  JSONObject(all.values.first() as String)',
+    '}',
+  ].join('\n');
+  assert.deepEqual(violations([['scripts/lambda-receiver.kt', source]], []), [
+    'Unwaived unguarded-prefs-json scripts/lambda-receiver.kt:3',
+    'Unwaived unguarded-prefs-json scripts/lambda-receiver.kt:4',
+  ]);
+});
+
+test('ends braceless for-loop shadow scopes at a top-level semicolon', () => {
+  const source = [
+    'import android.content.SharedPreferences',
+    'fun SharedPreferences.parse(items: List<String>) {',
+    '  for (all in items) println(all); JSONObject(all.values.first() as String)',
+    '}',
+  ].join('\n');
+  assert.deepEqual(violations([['scripts/for-scope.kt', source]], []), [
+    'Unwaived unguarded-prefs-json scripts/for-scope.kt:3',
+  ]);
+});
+
+test('bounds default-argument shadow declarations to their enclosing lambda', () => {
+  const source = [
+    'import android.content.SharedPreferences',
+    'fun SharedPreferences.parse(ignored: Any? = run { val all = listOf(1); all.first() }) {',
+    '  JSONObject(all.values.first() as String)',
+    '}',
+  ].join('\n');
+  assert.deepEqual(violations([['scripts/default-shadow.kt', source]], []), [
+    'Unwaived unguarded-prefs-json scripts/default-shadow.kt:3',
+  ]);
+});
+
+test('collects lambda parameter shadow scopes inside default arguments', () => {
+  const source = [
+    'import android.content.SharedPreferences',
+    'fun SharedPreferences.parse(items: List<String>, parsed: JSONObject? = items.firstOrNull { all -> JSONObject(all) }) {',
+    '  JSONObject(all.values.first() as String)',
+    '}',
+  ].join('\n');
+  assert.deepEqual(violations([['scripts/default-lambda.kt', source]], []), [
+    'Unwaived unguarded-prefs-json scripts/default-lambda.kt:3',
+  ]);
+});
+
+test('skips when blocks whose subjects contain nested parentheses', () => {
+  const source = [
+    'import android.content.SharedPreferences',
+    'fun SharedPreferences.parse(result: Any?) = when (id(result)) {',
+    '  all -> JSONObject(all.values.first() as String)',
+    '  else -> null',
+    '}',
+  ].join('\n');
+  assert.deepEqual(violations([['scripts/when-subject.kt', source]], []), [
+    'Unwaived unguarded-prefs-json scripts/when-subject.kt:3',
+  ]);
+});
+
 test('continues property declarations across newlines before by', () => {
   const source = [
     'import android.content.SharedPreferences',

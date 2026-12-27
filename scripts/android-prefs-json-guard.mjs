@@ -503,7 +503,7 @@ function collectDeclarations(code, range, allRanges) {
     }
     if (eq < 0) continue;
     const rhsStart = eq + 1;
-    const rhsEnd = Math.min(findExpressionBodyEnd(code, rhsStart), range.bodyEnd);
+    const rhsEnd = Math.min(findExpressionBodyEnd(code, rhsStart, true), range.bodyEnd);
     declarations.push({
       name: match[1],
       rhs: code.slice(rhsStart, rhsEnd),
@@ -524,7 +524,7 @@ function collectDeclarations(code, range, allRanges) {
       const bodyClose = matchingClose(code, body);
       scopeEnd = bodyClose < 0 ? range.bodyEnd : Math.min(bodyClose, range.bodyEnd);
     } else {
-      scopeEnd = Math.min(findExpressionBodyEnd(code, body), range.bodyEnd);
+      scopeEnd = Math.min(findExpressionBodyEnd(code, body, true), range.bodyEnd);
     }
     const destructured = /^\s*(?:val\s+)?\(([^)]*)\)\s+in\s+([\s\S]+)$/.exec(header);
     if (destructured) {
@@ -607,7 +607,8 @@ function hasPrefsRead(text, context, allowShadowedAll = false, sourceIndex) {
     const dotted = before >= 0 && text[before] === '.';
     if (!dotted) {
       if (!context.implicitPrefs) continue;
-      if (!allowShadowedAll && isAllShadowedAt(context, sourceIndex)) continue;
+      const absoluteIndex = typeof sourceIndex === 'number' ? sourceIndex + nameIndex : sourceIndex;
+      if (!allowShadowedAll && isAllShadowedAt(context, absoluteIndex)) continue;
       if (before >= 0 && text[before] === ':' && text[before - 1] !== '?') continue;
     }
     let next = nameIndex + match[0].length;
@@ -655,7 +656,7 @@ function findTaintedLambdas(code, range, context) {
       const receiverStart = receiverExpressionStart(code, dotIndex);
       if (receiverStart >= 0) {
         const receiverText = code.slice(receiverStart, dotIndex);
-        tainted = isTextTainted(receiverText, context, braceStart);
+        tainted = isTextTainted(receiverText, context, receiverStart);
         receiverLambda = RECEIVER_LAMBDA_METHODS.has(callMatch[2]);
       }
     } else if (prefix.endsWith(')')) {
@@ -665,7 +666,7 @@ function findTaintedLambdas(code, range, context) {
         const beforeOpen = code.slice(contextStart, openIndex).trimEnd();
         if (/(?:^|[^A-Za-z0-9_$.])with$/.test(beforeOpen)) {
           const argText = code.slice(openIndex + 1, closeIndex);
-          tainted = isTextTainted(argText, context, braceStart);
+          tainted = isTextTainted(argText, context, openIndex + 1);
           receiverLambda = true;
         }
       }
@@ -695,7 +696,7 @@ function findTaintedLambdas(code, range, context) {
 
 function enclosingBlockEnd(code, index, range) {
   const stack = [];
-  for (let pos = range.bodyStart; pos < index; pos++) {
+  for (let pos = range.start; pos < index; pos++) {
     if (code[pos] === '{') stack.push(pos);
     else if (code[pos] === '}') stack.pop();
   }
@@ -705,15 +706,23 @@ function enclosingBlockEnd(code, index, range) {
   return close < 0 ? range.bodyEnd : close;
 }
 
+function endsWithWhenSubject(prefix) {
+  if (/(?:^|[^A-Za-z0-9_$])when$/.test(prefix)) return true;
+  if (!prefix.endsWith(')')) return false;
+  const open = matchingOpen(prefix, prefix.length - 1);
+  if (open < 0) return false;
+  return /(?:^|[^A-Za-z0-9_$])when$/.test(prefix.slice(0, open).trimEnd());
+}
+
 function collectLambdaParamScopes(code, range) {
   const scopes = [];
-  const start = range.bodyStart;
+  const start = range.start;
   for (let braceStart = start; braceStart < range.bodyEnd; braceStart++) {
     if (code[braceStart] !== '{') continue;
     const braceEnd = matchingClose(code, braceStart);
     if (braceEnd < 0 || braceEnd > range.bodyEnd) continue;
     const prefix = code.slice(start, braceStart).trimEnd();
-    if (/(?:^|[^A-Za-z0-9_$])when\s*(?:\([^()]*\))?$/.test(prefix)) continue;
+    if (endsWithWhenSubject(prefix)) continue;
     const lead = code.slice(braceStart + 1, Math.min(braceEnd, braceStart + 200));
     const multi = /^\s*\(([^)]*)\)\s*->/.exec(lead);
     const single = /^\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?::[^{}\n;]+?)?\s*->/.exec(lead);
@@ -725,7 +734,7 @@ function collectLambdaParamScopes(code, range) {
     } else if (single) {
       params = [single[1]];
     }
-    if (params.includes('all')) scopes.push({ start: braceStart, end: braceEnd });
+    if (params.includes('all')) scopes.push({ start: braceStart + 1, end: braceEnd });
   }
   return scopes;
 }
@@ -914,7 +923,7 @@ function isMethodReferenceTainted(code, index, range, context) {
   const receiverStart = receiverExpressionStart(code, dot);
   if (receiverStart < 0) return false;
   const receiverText = code.slice(receiverStart, dot);
-  if (isTextTainted(receiverText, context, index)) return true;
+  if (isTextTainted(receiverText, context, receiverStart)) return true;
   // If the method reference is nested inside a tainted lambda, its argument
   // inherits the lambda receiver.
   for (const lambda of context.lambdas) {

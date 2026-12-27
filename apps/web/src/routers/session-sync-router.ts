@@ -7,14 +7,15 @@ import {
 } from '@kilocode/web-shared/lib/trpc/init';
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
-import { SESSION_SYNC_GRANTS_EXCHANGE_SCOPE } from '@kilocode/uts-contracts';
-import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
-import { presentedUtsScope } from '@kilocode/web-shared/lib/user/kilo-api-bearer-family';
+import {
+  personalUtsBearerSsoContext,
+  type InteractiveOrganizationSsoContext,
+} from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { isServiceFetchTimeoutError } from '@kilocode/web-shared/lib/service-fetch-timeout';
 import {
   assertSignedOrganizationScope,
   ensureOrganizationAccess,
 } from '@kilocode/web-shared/routers/organizations/utils';
-import { ServiceFetchTimeoutError } from '@/lib/bounded-service-fetch';
 import {
   SessionSyncError,
   applySessionBatch,
@@ -138,7 +139,7 @@ function sessionSyncTrpcError(error: unknown): TRPCError {
         });
     }
   }
-  if (error instanceof ServiceFetchTimeoutError) {
+  if (isServiceFetchTimeoutError(error)) {
     return new TRPCError({
       code: 'SERVICE_UNAVAILABLE',
       message: 'Session sync is unavailable',
@@ -164,16 +165,16 @@ async function runSessionSync<T>(work: () => Promise<T>): Promise<T> {
 }
 
 /**
- * A UTS bearer the Web app already verified is forwarded directly only when it names Session
- * Sync's exchange scope; every other caller reaches Session Sync through a fresh sync grant.
+ * Non-UTS credentials that lack verified browser-session SSO provenance still
+ * answer to an organization's live SSO policy. A legacy credential or a cookie
+ * session without `webSessionId` carries no verified provenance, so supplying an
+ * empty `browserSso` makes it fail closed instead of letting `assertOrganizationSso`
+ * skip the policy read. UTS credentials keep their existing provenance rules.
  */
-function admittedUtsBearer(ctx: TRPCContext): string | undefined {
-  if (ctx.userBearerFamily !== 'uts') return undefined;
-  const authorization = ctx.headersList?.get('authorization');
-  if (authorization === null || authorization === undefined) return undefined;
-  const token = extractBearerToken(authorization);
-  if (!token) return undefined;
-  return presentedUtsScope(token) === SESSION_SYNC_GRANTS_EXCHANGE_SCOPE ? token : undefined;
+function failClosedOrganizationSsoContext<T extends InteractiveOrganizationSsoContext>(ctx: T): T {
+  if (ctx.userBearerFamily === 'uts') return personalUtsBearerSsoContext(ctx);
+  if (ctx.browserSso !== undefined) return ctx;
+  return { ...ctx, browserSso: {} };
 }
 
 async function resolveCaller(
@@ -183,14 +184,12 @@ async function resolveCaller(
   assertSignedOrganizationScope(ctx, organizationId);
   let canonicalOrganizationId: string | undefined;
   if (organizationId !== undefined) {
-    await ensureOrganizationAccess(ctx, organizationId);
+    await ensureOrganizationAccess(failClosedOrganizationSsoContext(ctx), organizationId);
     canonicalOrganizationId = organizationId.toLowerCase();
   }
-  const bearer = admittedUtsBearer(ctx);
   return {
     user: { id: ctx.user.id, api_token_pepper: ctx.user.api_token_pepper },
     ...(canonicalOrganizationId === undefined ? {} : { organizationId: canonicalOrganizationId }),
-    ...(bearer === undefined ? {} : { admittedUtsBearer: bearer }),
   };
 }
 

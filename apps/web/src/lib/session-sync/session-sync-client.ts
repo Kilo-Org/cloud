@@ -1,5 +1,6 @@
 import 'server-only';
 
+import { createHash } from 'node:crypto';
 import {
   SESSION_SYNC_ID_MAX_CHARS,
   sessionStatusValueSchema,
@@ -14,13 +15,14 @@ import {
 } from '@kilocode/worker-utils/cloud-agent-session-sync';
 import { KILO_API_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { signModernKiloToken } from '@kilocode/worker-utils/kilo-token-policy';
+import { isServiceFetchTimeoutError } from '@kilocode/web-shared/lib/service-fetch-timeout';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { z } from 'zod';
 import {
   CONTROL_PLANE_UPSTREAM_BUDGET_MS,
-  ServiceFetchTimeoutError,
   fetchWithinBudget,
   readJsonWithinBudget,
+  untilAborted,
   withinBudget,
 } from '@/lib/bounded-service-fetch';
 import { SESSION_SYNC_WORKER_URL } from '@/lib/web-config.server';
@@ -157,7 +159,10 @@ export const sessionIDSchema = z
   .min(3)
   .max(LIMITS.idChars)
   .startsWith('ses')
-  .refine(value => !hasControlCharacter(value), 'Session IDs cannot contain control characters');
+  .refine(
+    value => !hasControlCharacter(value) && value.isWellFormed(),
+    'Session IDs cannot contain control characters or unpaired surrogates'
+  );
 
 const uuidSchema = z.uuid();
 
@@ -287,8 +292,8 @@ export function decodeCursor(encoded: string): Cursor | undefined {
 
 export const pageQueryShape = {
   cursor: z.string().min(1).max(LIMITS.cursorChars).optional(),
-  limit: z.coerce.number().int().min(1).max(LIMITS.pageItems).optional(),
-  revision: z.coerce.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
+  limit: z.number().int().min(1).max(LIMITS.pageItems).optional(),
+  revision: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
 } as const;
 
 export function pageCursorIssue(cursor: string | undefined): string | undefined {
@@ -423,11 +428,6 @@ export type SessionSyncCaller = {
   };
   /** Canonical lowercase organization UUID when the call is organization-scoped. */
   organizationId?: string;
-  /**
-   * A UTS bearer the Web authentication layer already admitted for Session Sync's exchange
-   * scope. When present the client forwards it directly and never mints another credential.
-   */
-  admittedUtsBearer?: string;
 };
 
 export type SessionSyncOperationOptions = {
@@ -485,7 +485,7 @@ async function fetchBounded(
       { budgetMs: remaining }
     );
   } catch (error) {
-    if (error instanceof ServiceFetchTimeoutError) {
+    if (isServiceFetchTimeoutError(error)) {
       throw new SessionSyncError('transport', 'Session sync request timed out', {
         detail: error,
       });
@@ -530,7 +530,7 @@ async function readResponseJson<T>(
   try {
     raw = await readJsonWithinBudget(response, budget.remaining(), budget.total, signal);
   } catch (error) {
-    if (error instanceof ServiceFetchTimeoutError) {
+    if (isServiceFetchTimeoutError(error)) {
       throw new SessionSyncError('transport', 'Session sync request timed out', {
         detail: error,
       });
@@ -555,7 +555,7 @@ async function readSecret(budget: Budget): Promise<string> {
   try {
     return await withinBudget(readNextAuthSecret(), budget.remaining(), 'credential');
   } catch (error) {
-    if (error instanceof ServiceFetchTimeoutError) {
+    if (isServiceFetchTimeoutError(error)) {
       throw new SessionSyncError('transport', 'Session sync authorization timed out', {
         detail: error,
       });
@@ -590,12 +590,82 @@ async function transcriptAuthorization(
   }
 }
 
-async function exchangeSyncGrant(
-  caller: SessionSyncCaller,
+type SyncGrant = {
+  token: string;
+  expiresAtMs: number;
+};
+
+type CachedSyncGrant = {
+  promise: Promise<SyncGrant>;
+  expiresAtMs?: number;
+};
+
+/**
+ * Write operations arrive as frequent small requests, so exchange grants are cached per user,
+ * credential pepper, and tenant and reused until shortly before expiry. Concurrent mints for one
+ * key share a single exchange with its own budget and no caller signal, so one caller aborting
+ * or running out of time cannot fail another; each caller waits under its own budget and signal.
+ * Failed, near-expiry, and 401-rejected entries are evicted so the next call mints a fresh grant.
+ */
+const SYNC_GRANT_CACHE_LIMIT = 1_000;
+const SYNC_GRANT_REUSE_MARGIN_MS = 30_000;
+
+const syncGrantCache = new Map<string, CachedSyncGrant>();
+
+/** Test seam: the cache lives for the life of an isolate. */
+export function resetSessionSyncGrantCacheForTest(): void {
+  syncGrantCache.clear();
+}
+
+function syncGrantCacheKey(baseUrl: string, caller: SessionSyncCaller): string {
+  const environment = deploymentEnvironment() ?? '';
+  const organization = caller.organizationId?.toLowerCase() ?? '';
+  const pepperFingerprint =
+    caller.user.api_token_pepper === null
+      ? null
+      : createHash('sha256').update(caller.user.api_token_pepper).digest('hex');
+  return JSON.stringify([baseUrl, environment, caller.user.id, organization, pepperFingerprint]);
+}
+
+function evictCachedSyncGrant(key: string, entry: CachedSyncGrant): void {
+  if (syncGrantCache.get(key) === entry) syncGrantCache.delete(key);
+}
+
+function syncGrantIsReusable(expiresAtMs: number): boolean {
+  return expiresAtMs > Date.now() + SYNC_GRANT_REUSE_MARGIN_MS;
+}
+
+async function awaitSyncGrant(
+  promise: Promise<SyncGrant>,
   budget: Budget,
   signal: AbortSignal | undefined
-): Promise<string> {
-  const baseUrl = sessionSyncBaseUrl();
+): Promise<SyncGrant> {
+  const remaining = budget.remaining();
+  if (remaining <= 0) {
+    throw new SessionSyncError('transport', 'Session sync authorization timed out');
+  }
+  try {
+    const bounded = withinBudget(promise, remaining, 'credential');
+    return await (signal === undefined ? bounded : untilAborted(bounded, signal));
+  } catch (error) {
+    if (error instanceof SessionSyncError) throw error;
+    if (isServiceFetchTimeoutError(error)) {
+      throw new SessionSyncError('transport', 'Session sync authorization timed out', {
+        detail: error,
+      });
+    }
+    throw new SessionSyncError('transport', 'Session sync is unavailable', {
+      detail: error,
+    });
+  }
+}
+
+async function mintSyncGrant(
+  caller: SessionSyncCaller,
+  baseUrl: string,
+  budget: Budget
+): Promise<SyncGrant> {
+  const signal = undefined;
   const secret = await readSecret(budget);
   let kiloToken: string;
   try {
@@ -615,7 +685,7 @@ async function exchangeSyncGrant(
     );
     kiloToken = signed.token;
   } catch (error) {
-    if (error instanceof ServiceFetchTimeoutError) {
+    if (isServiceFetchTimeoutError(error)) {
       throw new SessionSyncError('transport', 'Session sync authorization timed out', {
         detail: error,
       });
@@ -661,22 +731,73 @@ async function exchangeSyncGrant(
   if (grant.userID !== caller.user.id || !tenantMatches) {
     throw new SessionSyncError('bad_gateway', 'Session Sync returned a grant for another tenant');
   }
-  if (Date.parse(grant.expiresAt) <= Date.now()) {
+  const expiresAtMs = Date.parse(grant.expiresAt);
+  if (!Number.isFinite(expiresAtMs) || expiresAtMs <= Date.now()) {
     throw new SessionSyncError('bad_gateway', 'Session Sync returned an expired grant');
   }
-  return grant.token;
+  return { token: grant.token, expiresAtMs };
+}
+
+type WriteAuthorization = {
+  authorization: string;
+  evict: () => void;
+};
+
+async function exchangeSyncGrant(
+  caller: SessionSyncCaller,
+  budget: Budget,
+  signal: AbortSignal | undefined
+): Promise<{ token: string; evict: () => void }> {
+  const baseUrl = sessionSyncBaseUrl();
+  const key = syncGrantCacheKey(baseUrl, caller);
+  const cached = syncGrantCache.get(key);
+  if (cached !== undefined) {
+    if (cached.expiresAtMs === undefined || syncGrantIsReusable(cached.expiresAtMs)) {
+      const grant = await awaitSyncGrant(cached.promise, budget, signal);
+      if (syncGrantIsReusable(grant.expiresAtMs)) {
+        if (syncGrantCache.get(key) === cached) {
+          syncGrantCache.delete(key);
+          syncGrantCache.set(key, cached);
+        }
+        return { token: grant.token, evict: () => evictCachedSyncGrant(key, cached) };
+      }
+    }
+    evictCachedSyncGrant(key, cached);
+  }
+  if (syncGrantCache.size >= SYNC_GRANT_CACHE_LIMIT) {
+    for (const [entryKey, existing] of syncGrantCache) {
+      if (existing.expiresAtMs !== undefined && !syncGrantIsReusable(existing.expiresAtMs)) {
+        syncGrantCache.delete(entryKey);
+      }
+    }
+    if (syncGrantCache.size >= SYNC_GRANT_CACHE_LIMIT) {
+      const oldest = syncGrantCache.keys().next().value;
+      if (oldest !== undefined) syncGrantCache.delete(oldest);
+    }
+  }
+  const promise = mintSyncGrant(caller, baseUrl, createBudget());
+  const entry: CachedSyncGrant = { promise };
+  syncGrantCache.set(key, entry);
+  void promise.then(
+    grant => {
+      entry.expiresAtMs = grant.expiresAtMs;
+      if (!syncGrantIsReusable(grant.expiresAtMs)) evictCachedSyncGrant(key, entry);
+    },
+    () => {
+      evictCachedSyncGrant(key, entry);
+    }
+  );
+  const grant = await awaitSyncGrant(promise, budget, signal);
+  return { token: grant.token, evict: () => evictCachedSyncGrant(key, entry) };
 }
 
 async function writeAuthorization(
   caller: SessionSyncCaller,
   budget: Budget,
   signal: AbortSignal | undefined
-): Promise<string> {
-  if (caller.admittedUtsBearer !== undefined) {
-    return `Bearer ${caller.admittedUtsBearer}`;
-  }
-  const grant = await exchangeSyncGrant(caller, budget, signal);
-  return `Bearer ${grant}`;
+): Promise<WriteAuthorization> {
+  const { token, evict } = await exchangeSyncGrant(caller, budget, signal);
+  return { authorization: `Bearer ${token}`, evict };
 }
 
 type SessionSyncRequest = {
@@ -696,10 +817,15 @@ async function requestSessionSync<T>(
   schema: z.ZodType<T>
 ): Promise<T> {
   const baseUrl = sessionSyncBaseUrl();
-  const authorization =
-    request.auth === 'transcript'
-      ? await transcriptAuthorization(caller, request.sessionID, request.budget)
-      : await writeAuthorization(caller, request.budget, request.signal);
+  let authorization: string;
+  let evictGrant: (() => void) | undefined;
+  if (request.auth === 'transcript') {
+    authorization = await transcriptAuthorization(caller, request.sessionID, request.budget);
+  } else {
+    const writeAuth = await writeAuthorization(caller, request.budget, request.signal);
+    authorization = writeAuth.authorization;
+    evictGrant = writeAuth.evict;
+  }
   const headers: Record<string, string> = { Authorization: authorization };
   if (request.body !== undefined) headers['Content-Type'] = 'application/json';
   const response = await fetchBounded(
@@ -712,7 +838,10 @@ async function requestSessionSync<T>(
     request.budget,
     request.signal
   );
-  if (!response.ok) throw await upstreamFailure(response, request.budget, request.signal);
+  if (!response.ok) {
+    if (response.status === 401) evictGrant?.();
+    throw await upstreamFailure(response, request.budget, request.signal);
+  }
   return readResponseJson(response, schema, request.label, request.budget, request.signal);
 }
 

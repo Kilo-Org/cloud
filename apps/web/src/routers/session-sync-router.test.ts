@@ -41,7 +41,10 @@ import { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
 import { defineTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import type { User } from '@kilocode/db/schema';
 import { rootRouter } from '@/routers/root-router';
-import { encodeCursor } from '@/lib/session-sync/session-sync-client';
+import {
+  encodeCursor,
+  resetSessionSyncGrantCacheForTest,
+} from '@/lib/session-sync/session-sync-client';
 
 const SESSION_ID = 'ses_session_sync_router';
 const SOURCE_ID = '00000000-0000-4000-8000-000000000001';
@@ -62,6 +65,7 @@ const member: User = defineTestUser({
 });
 
 beforeEach(() => {
+  resetSessionSyncGrantCacheForTest();
   mockEnsureOrganizationAccess.mockReset();
   mockEnsureOrganizationAccess.mockImplementation(async (_ctx, organizationId) => {
     if (organizationId === FOREIGN_ORG) {
@@ -187,7 +191,10 @@ describe('sessionSync router', () => {
     });
 
     expect(result).toEqual(expected);
-    expect(mockEnsureOrganizationAccess).toHaveBeenCalledWith(expect.anything(), ORG_A);
+    expect(mockEnsureOrganizationAccess).toHaveBeenCalledWith(
+      expect.objectContaining({ browserSso: {} }),
+      ORG_A
+    );
     const authorization = authorizationOf(fetchMock.mock.calls[0]?.[1]);
     const claims = decodeJwt(authorization?.split(' ')[1] ?? '');
     expect(claims).toMatchObject({
@@ -196,6 +203,27 @@ describe('sessionSync router', () => {
       organizationID: ORG_A,
       aud: 'session-sync:transcript',
     });
+  });
+
+  test('evaluates organization SSO fail-closed for a personal UTS bearer', async () => {
+    const fetchMock = installFetch();
+    const expected = liveState(member.id, {
+      tenant: { type: 'organization', id: ORG_A },
+    });
+    fetchMock.mockResolvedValueOnce(jsonResponse(expected));
+
+    await callerFor(member, { userBearerFamily: 'uts' }).sessionSync.getState({
+      sessionID: SESSION_ID,
+      organizationId: ORG_A,
+    });
+
+    expect(mockEnsureOrganizationAccess).toHaveBeenCalledWith(
+      expect.objectContaining({
+        userBearerFamily: 'uts',
+        utsInteractiveSso: { amr: undefined },
+      }),
+      ORG_A
+    );
   });
 
   test('register exchanges a short-lived server credential for a sync grant and never forwards raw Kilo credentials', async () => {
@@ -312,6 +340,177 @@ describe('sessionSync router', () => {
     expect(new Headers(init?.headers).get('content-type')).toBe('application/json');
   });
 
+  test('reuses a cached sync grant for repeated writes in the same tenant', async () => {
+    const fetchMock = installFetch();
+    const request = { version: 1 as const, sourceID: SOURCE_ID };
+    const expected = liveState(member.id, { sourceID: SOURCE_ID });
+    const cachedGrant = 'cached-grant';
+    fetchMock
+      .mockResolvedValueOnce(
+        jsonResponse(exchangeResponse({ type: 'user', id: member.id }, cachedGrant))
+      )
+      .mockResolvedValueOnce(jsonResponse(expected, 201))
+      .mockResolvedValueOnce(jsonResponse(expected, 201));
+
+    const caller = callerFor(member);
+    await caller.sessionSync.register({ sessionID: SESSION_ID, request });
+    await caller.sessionSync.register({ sessionID: SESSION_ID, request });
+
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(String(fetchMock.mock.calls[0]?.[0])).toBe(`${BASE_URL}/v1/auth/exchange`);
+    expect(authorizationOf(fetchMock.mock.calls[1]?.[1])).toBe(`Bearer ${cachedGrant}`);
+    expect(authorizationOf(fetchMock.mock.calls[2]?.[1])).toBe(`Bearer ${cachedGrant}`);
+  });
+
+  test('exchanges a fresh sync grant when the cached grant is near expiry', async () => {
+    const fetchMock = installFetch();
+    const request = { version: 1 as const, sourceID: SOURCE_ID };
+    const expected = liveState(member.id, { sourceID: SOURCE_ID });
+    const nearExpiryGrant = 'near-expiry-grant';
+    const freshGrant = 'fresh-grant';
+    const nearExpiry = {
+      ...exchangeResponse({ type: 'user', id: member.id }, nearExpiryGrant),
+      expiresAt: new Date(Date.now() + 10_000).toISOString(),
+    };
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse(nearExpiry))
+      .mockResolvedValueOnce(jsonResponse(expected, 201))
+      .mockResolvedValueOnce(
+        jsonResponse(exchangeResponse({ type: 'user', id: member.id }, freshGrant))
+      )
+      .mockResolvedValueOnce(jsonResponse(expected, 201));
+
+    const caller = callerFor(member);
+    await caller.sessionSync.register({ sessionID: SESSION_ID, request });
+    await caller.sessionSync.register({ sessionID: SESSION_ID, request });
+
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(String(fetchMock.mock.calls[0]?.[0])).toBe(`${BASE_URL}/v1/auth/exchange`);
+    expect(authorizationOf(fetchMock.mock.calls[1]?.[1])).toBe(`Bearer ${nearExpiryGrant}`);
+    expect(String(fetchMock.mock.calls[2]?.[0])).toBe(`${BASE_URL}/v1/auth/exchange`);
+    expect(authorizationOf(fetchMock.mock.calls[3]?.[1])).toBe(`Bearer ${freshGrant}`);
+  });
+
+  test('exchanges separate sync grants for personal and organization tenants', async () => {
+    const fetchMock = installFetch();
+    const request = { version: 1 as const, sourceID: SOURCE_ID };
+    const personal = liveState(member.id, { sourceID: SOURCE_ID });
+    const orgTenant = { type: 'organization' as const, id: ORG_A };
+    const orgDeleted = deletedState(orgTenant);
+    const personalGrant = 'personal-grant';
+    const orgGrant = 'org-grant';
+    fetchMock
+      .mockResolvedValueOnce(
+        jsonResponse(exchangeResponse({ type: 'user', id: member.id }, personalGrant))
+      )
+      .mockResolvedValueOnce(jsonResponse(personal, 201))
+      .mockResolvedValueOnce(jsonResponse(exchangeResponse(orgTenant, orgGrant)))
+      .mockResolvedValueOnce(jsonResponse(orgDeleted));
+
+    const caller = callerFor(member);
+    await caller.sessionSync.register({ sessionID: SESSION_ID, request });
+    await caller.sessionSync.delete({ sessionID: SESSION_ID, organizationId: ORG_A });
+
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(fetchMock.mock.calls[0]?.[1]?.body).toBe(JSON.stringify({ version: 1 }));
+    expect(fetchMock.mock.calls[2]?.[1]?.body).toBe(
+      JSON.stringify({ version: 1, organizationID: ORG_A })
+    );
+    expect(authorizationOf(fetchMock.mock.calls[1]?.[1])).toBe(`Bearer ${personalGrant}`);
+    expect(authorizationOf(fetchMock.mock.calls[3]?.[1])).toBe(`Bearer ${orgGrant}`);
+  });
+
+  test('exchanges a fresh sync grant after api_token_pepper rotation', async () => {
+    const fetchMock = installFetch();
+    const request = { version: 1 as const, sourceID: SOURCE_ID };
+    const expected = liveState(member.id, { sourceID: SOURCE_ID });
+    const oldGrant = 'old-pepper-grant';
+    const newGrant = 'new-pepper-grant';
+    fetchMock
+      .mockResolvedValueOnce(
+        jsonResponse(exchangeResponse({ type: 'user', id: member.id }, oldGrant))
+      )
+      .mockResolvedValueOnce(jsonResponse(expected, 201))
+      .mockResolvedValueOnce(
+        jsonResponse(exchangeResponse({ type: 'user', id: member.id }, newGrant))
+      )
+      .mockResolvedValueOnce(jsonResponse(expected, 201));
+
+    await callerFor(member).sessionSync.register({ sessionID: SESSION_ID, request });
+    await callerFor({ ...member, api_token_pepper: 'rotated-pepper' }).sessionSync.register({
+      sessionID: SESSION_ID,
+      request,
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(authorizationOf(fetchMock.mock.calls[1]?.[1])).toBe(`Bearer ${oldGrant}`);
+    expect(authorizationOf(fetchMock.mock.calls[3]?.[1])).toBe(`Bearer ${newGrant}`);
+  });
+
+  test('evicts a cached sync grant when a write returns 401', async () => {
+    const fetchMock = installFetch();
+    const request = { version: 1 as const, sourceID: SOURCE_ID };
+    const expected = liveState(member.id, { sourceID: SOURCE_ID });
+    const staleGrant = 'stale-grant';
+    const freshGrant = 'fresh-grant';
+    fetchMock
+      .mockResolvedValueOnce(
+        jsonResponse(exchangeResponse({ type: 'user', id: member.id }, staleGrant))
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({ error: { code: 'invalid_grant', message: 'Sync grant expired' } }, 401)
+      )
+      .mockResolvedValueOnce(
+        jsonResponse(exchangeResponse({ type: 'user', id: member.id }, freshGrant))
+      )
+      .mockResolvedValueOnce(jsonResponse(expected, 201));
+
+    const caller = callerFor(member);
+    await expect(
+      caller.sessionSync.register({ sessionID: SESSION_ID, request })
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    await caller.sessionSync.register({ sessionID: SESSION_ID, request });
+
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(authorizationOf(fetchMock.mock.calls[1]?.[1])).toBe(`Bearer ${staleGrant}`);
+    expect(authorizationOf(fetchMock.mock.calls[3]?.[1])).toBe(`Bearer ${freshGrant}`);
+  });
+
+  test('keeps a shared in-flight exchange alive when the first caller aborts', async () => {
+    const fetchMock = installFetch();
+    const request = { version: 1 as const, sourceID: SOURCE_ID };
+    const expected = liveState(member.id, { sourceID: SOURCE_ID });
+    const sharedGrant = 'shared-grant';
+    const exchangeGate = Promise.withResolvers<Response>();
+    const exchangeStarted = Promise.withResolvers<void>();
+    fetchMock
+      .mockImplementationOnce(() => {
+        exchangeStarted.resolve();
+        return exchangeGate.promise;
+      })
+      .mockResolvedValueOnce(jsonResponse(expected, 201));
+
+    const firstController = new AbortController();
+    const firstCaller = createRootCaller({ user: member } as never, {
+      signal: firstController.signal,
+    });
+    const secondCaller = callerFor(member);
+    const first = firstCaller.sessionSync.register({ sessionID: SESSION_ID, request });
+    await exchangeStarted.promise;
+    const second = secondCaller.sessionSync.register({ sessionID: SESSION_ID, request });
+    firstController.abort();
+
+    await expect(first).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+    exchangeGate.resolve(
+      jsonResponse(exchangeResponse({ type: 'user', id: member.id }, sharedGrant))
+    );
+    await expect(second).resolves.toEqual(expected);
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(String(fetchMock.mock.calls[0]?.[0])).toBe(`${BASE_URL}/v1/auth/exchange`);
+    expect(authorizationOf(fetchMock.mock.calls[1]?.[1])).toBe(`Bearer ${sharedGrant}`);
+  });
+
   test('setStatus sends the exact status request and returns the stored status', async () => {
     const fetchMock = installFetch();
     const request = {
@@ -369,21 +568,25 @@ describe('sessionSync router', () => {
     expect(authorizationOf(init)).toMatch(/^SessionTranscript /);
   });
 
-  test('forwards an already admitted session-sync UTS bearer without exchanging', async () => {
+  test('exchanges a sync grant instead of forwarding the caller authorization header', async () => {
     const fetchMock = installFetch();
     const header = Buffer.from(JSON.stringify({ alg: 'EdDSA', typ: 'at+jwt' })).toString(
       'base64url'
     );
-    const payload = Buffer.from(JSON.stringify({ scope: 'session-sync:grants.exchange' })).toString(
+    const payload = Buffer.from(JSON.stringify({ scope: 'kilo-api:mcp.call' })).toString(
       'base64url'
     );
-    const utsToken = `${header}.${payload}.signature`;
+    const presented = `${header}.${payload}.signature`;
     const request = { version: 1 as const, sourceID: SOURCE_ID };
-    fetchMock.mockResolvedValueOnce(jsonResponse(liveState(member.id, { sourceID: SOURCE_ID })));
+    const serverSyncGrant = 'server-sync-grant';
+    fetchMock
+      .mockResolvedValueOnce(
+        jsonResponse(exchangeResponse({ type: 'user', id: member.id }, serverSyncGrant))
+      )
+      .mockResolvedValueOnce(jsonResponse(liveState(member.id, { sourceID: SOURCE_ID }), 201));
 
     const caller = callerFor(member, {
-      userBearerFamily: 'uts',
-      headersList: new Headers({ authorization: `Bearer ${utsToken}` }),
+      headersList: new Headers({ authorization: `Bearer ${presented}` }),
     });
     const result = await caller.sessionSync.register({
       sessionID: SESSION_ID,
@@ -391,10 +594,13 @@ describe('sessionSync router', () => {
     });
 
     expect(result).toMatchObject({ sourceID: SOURCE_ID });
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    const [url, init] = fetchMock.mock.calls[0] ?? [];
-    expect(String(url)).toBe(`${BASE_URL}/v1/sessions/${SESSION_ID}`);
-    expect(authorizationOf(init)).toBe(`Bearer ${utsToken}`);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const [exchangeUrl, exchangeInit] = fetchMock.mock.calls[0] ?? [];
+    expect(String(exchangeUrl)).toBe(`${BASE_URL}/v1/auth/exchange`);
+    expect(authorizationOf(exchangeInit)).not.toBe(`Bearer ${presented}`);
+    const [writeUrl, writeInit] = fetchMock.mock.calls[1] ?? [];
+    expect(String(writeUrl)).toBe(`${BASE_URL}/v1/sessions/${SESSION_ID}`);
+    expect(authorizationOf(writeInit)).toBe(`Bearer ${serverSyncGrant}`);
   });
 
   test('rejects a personal target from an organization-bound credential', async () => {
@@ -494,8 +700,22 @@ describe('sessionSync router', () => {
     await expect(
       caller.sessionSync.getState({ sessionID: `ses_${String.fromCharCode(1)}` })
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await expect(caller.sessionSync.getState({ sessionID: 'ses_\ud800' })).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+    });
     await expect(
       caller.sessionSync.getEntities({ sessionID: SESSION_ID, cursor: 'not-a-cursor' })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    for (const revision of [null, false, '', '0']) {
+      await expect(
+        caller.sessionSync.getEntities({
+          sessionID: SESSION_ID,
+          revision: revision as never,
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    }
+    await expect(
+      caller.sessionSync.getEntities({ sessionID: SESSION_ID, limit: true as never })
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     await expect(
       caller.sessionSync.applyBatch({

@@ -1,14 +1,9 @@
 import 'server-only';
 
-import { CODE_REVIEW_CANCELLATION_MESSAGES } from '@kilocode/app-shared/code-review';
-import { and, eq, sql } from 'drizzle-orm';
-import { agent_configs, platform_integrations } from '@kilocode/db/schema';
+import { sql } from 'drizzle-orm';
 import { CodeReviewAgentConfigSchema } from '@kilocode/db/schema-types';
-import {
-  BitbucketWorkspaceSlugSchema,
-  CachedBitbucketRepositoryListSchema,
-} from '@kilocode/worker-utils/bitbucket-workspace-access-token';
-import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { BitbucketWorkspaceSlugSchema } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
+import { db } from '@kilocode/web-shared/lib/drizzle';
 import { getAgentConfigForOwner } from '@/lib/agent-config/db/agent-configs';
 import { getUnblockedBotUserForOrg } from '@/lib/bot-users/bot-user-service';
 import {
@@ -20,20 +15,15 @@ import {
   type CancelledReviewRow,
   type ReviewScope,
 } from '@/lib/code-reviews/db/code-reviews';
-import { codeReviewWorkerClient } from '@/lib/code-reviews/client/code-review-worker-client';
-import { settleCodeReviewLedgerRow } from '@/lib/code-reviews/code-review-ledger';
 import { tryDispatchPendingReviews } from '@/lib/code-reviews/dispatch/dispatch-pending-reviews';
 import { getBitbucketCodeReviewerReadiness } from './workspace-access-token-repository-cache';
-import {
-  getBitbucketWorkspaceIdentity,
-  isEligibleBitbucketWorkspaceIntegration,
-} from './workspace-integration-eligibility';
 import { fetchBitbucketPullRequestFromTokenService } from './token-service-client';
-
-type SelectedRepository = {
-  uuid: string;
-  fullName: string;
-};
+import {
+  bitbucketPullRequestLockKey,
+  interruptCancelledReviews,
+  selectedRepositoryFromCurrentLifecycleState,
+  settleCancelledReviews,
+} from './code-review-lifecycle';
 
 type ParsedBitbucketPullRequestUrl = {
   workspaceSlug: string;
@@ -140,114 +130,6 @@ function parseBitbucketPullRequestUrl(value: string): ParsedBitbucketPullRequest
     repositoryFullName: `${workspaceSlug}/${repositorySlug}`,
     pullRequestId,
   };
-}
-
-function selectedRepositoryFromConfig(
-  integrationRepositories: unknown,
-  configValue: unknown,
-  workspaceSlug: string,
-  repositoryUuid: string
-): SelectedRepository | null {
-  const config = CodeReviewAgentConfigSchema.safeParse(configValue);
-  if (
-    !config.success ||
-    config.data.repository_selection_mode !== 'selected' ||
-    !config.data.selected_repository_ids?.includes(repositoryUuid)
-  ) {
-    return null;
-  }
-
-  const repositories = CachedBitbucketRepositoryListSchema.safeParse(integrationRepositories);
-  if (!repositories.success) return null;
-  const repository = repositories.data.find(candidate => candidate.id === repositoryUuid);
-  if (!repository) return null;
-
-  const [repositoryWorkspace, repositorySlug, extraSegment] = repository.full_name.split('/');
-  if (
-    repositoryWorkspace !== workspaceSlug ||
-    !repositorySlug ||
-    extraSegment !== undefined ||
-    !BitbucketWorkspaceSlugSchema.safeParse(repositorySlug).success
-  ) {
-    return null;
-  }
-
-  return { uuid: repository.id, fullName: repository.full_name };
-}
-
-async function selectedRepositoryFromCurrentLifecycleState(
-  tx: DrizzleTransaction,
-  input: {
-    organizationId: string;
-    integrationId: string;
-    workspaceUuid: string;
-    workspaceSlug: string;
-    repositoryUuid: string;
-    repositoryFullName: string;
-  }
-): Promise<SelectedRepository | null> {
-  const [integration] = await tx
-    .select()
-    .from(platform_integrations)
-    .where(eq(platform_integrations.id, input.integrationId))
-    .limit(1);
-  const currentWorkspace = getBitbucketWorkspaceIdentity(integration);
-  if (
-    !integration ||
-    !currentWorkspace ||
-    !isEligibleBitbucketWorkspaceIntegration(integration, input.organizationId) ||
-    currentWorkspace.uuid !== input.workspaceUuid ||
-    currentWorkspace.slug !== input.workspaceSlug
-  ) {
-    return null;
-  }
-
-  const [config] = await tx
-    .select()
-    .from(agent_configs)
-    .where(
-      and(
-        eq(agent_configs.owned_by_organization_id, input.organizationId),
-        eq(agent_configs.agent_type, 'code_review'),
-        eq(agent_configs.platform, 'bitbucket')
-      )
-    )
-    .limit(1);
-  if (!config?.is_enabled) return null;
-
-  const selectedRepository = selectedRepositoryFromConfig(
-    integration.repositories,
-    config.config,
-    currentWorkspace.slug,
-    input.repositoryUuid
-  );
-  return selectedRepository?.fullName === input.repositoryFullName ? selectedRepository : null;
-}
-
-async function interruptCancelledReviews(cancelledReviews: CancelledReviewRow[]): Promise<void> {
-  await Promise.allSettled(
-    cancelledReviews
-      .filter(review => review.prevStatus === 'queued' || review.prevStatus === 'running')
-      .map(review =>
-        codeReviewWorkerClient.cancelReview(
-          review.id,
-          CODE_REVIEW_CANCELLATION_MESSAGES.bitbucketPullRequestChanged,
-          review.latestActiveAttemptId ?? undefined,
-          'superseded'
-        )
-      )
-  );
-}
-
-async function settleCancelledReviews(cancelledReviews: CancelledReviewRow[]): Promise<void> {
-  for (const review of cancelledReviews) {
-    await settleCodeReviewLedgerRow({
-      reviewId: review.id,
-      status: 'cancelled',
-      terminalReason: 'superseded',
-      triggerSource: review.triggerSource,
-    });
-  }
 }
 
 export async function triggerManualBitbucketCodeReview(input: {
@@ -410,14 +292,13 @@ export async function triggerManualBitbucketCodeReview(input: {
         );
       }
 
-      const pullRequestLockKey = [
-        'bitbucket-code-review',
-        ownerWithBot.type,
-        ownerWithBot.id,
+      const pullRequestLockKey = bitbucketPullRequestLockKey({
+        ownerType: ownerWithBot.type,
+        ownerId: ownerWithBot.id,
         integrationId,
-        selectedRepository.id,
-        pullRequest.id,
-      ].join(':');
+        repositoryUuid: selectedRepository.id,
+        pullRequestId: pullRequest.id,
+      });
       await tx.execute(
         sql`SELECT pg_advisory_xact_lock(hashtextextended(${pullRequestLockKey}, 0))`
       );

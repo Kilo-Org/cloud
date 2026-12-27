@@ -16,7 +16,20 @@ import {
   type LinesRemovedSelect,
 } from '../db/sqlite-schema';
 import migrations from '../../drizzle/migrations';
-import type { AttributionsTrackRequestBody } from '../schemas';
+import type {
+  AttributionsTrackRequestBody,
+  AttributionDebugCursor,
+  AttributionDebugData,
+  AttributionDebugRow,
+  AttributionSummary,
+} from '../schemas';
+
+export type {
+  AttributionDebugCursor,
+  AttributionDebugData,
+  AttributionDebugRow,
+  AttributionSummary,
+} from '../schemas';
 
 /**
  * The logical target a request asks about. Rows store these labels, so every read
@@ -28,44 +41,10 @@ export type AttributionTarget = {
   file_path: string;
 };
 
-/** Totals over a set of stored attributions. */
-export type AttributionSummary = {
-  total_attributions: number;
-  total_lines_added: number;
-  total_lines_removed: number;
-  by_status: Record<string, number>;
-  by_branch: Record<string, number>;
-};
-
-/** One stored attribution with its line records, as the debug listing serves it. */
-export type AttributionDebugRow = AttributionsMetadataSelect & {
-  lines_added: LinesAddedSelect[];
-  lines_removed: LinesRemovedSelect[];
-  /**
-   * Full stored line counts, present on paginated pages where the returned
-   * line arrays are capped.
-   */
-  lines_added_count?: number;
-  lines_removed_count?: number;
-};
-
-/** Keyset cursor for paginated debug listings, ordered by (created_at DESC, id DESC). */
-export type AttributionDebugCursor = {
-  created_at: string;
-  id: number;
-};
-
 export type AttributionDebugDataOptions = {
   branch?: string;
   limit?: number;
   cursor?: AttributionDebugCursor | null;
-};
-
-export type AttributionDebugData = {
-  attributions: AttributionDebugRow[];
-  summary: AttributionSummary;
-  instance_summary: AttributionSummary;
-  nextCursor: AttributionDebugCursor | null;
 };
 
 /** Keyset cursor for paginated attribution event reads, ordered by (created_at, id). */

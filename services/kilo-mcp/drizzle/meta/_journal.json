@@ -120,6 +120,13 @@
       "when": 1797100000000,
       "tag": "0016_refresh_token_role",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "6",
+      "when": 1797200000000,
+      "tag": "0017_refresh_token_history_legacy",
+      "breakpoints": true
     }
   ]
 }

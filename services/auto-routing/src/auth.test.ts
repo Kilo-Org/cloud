@@ -1,5 +1,16 @@
-import { AUTO_ROUTING_PRODUCTION_ORIGIN } from '@kilocode/auto-routing-contracts';
-import { STS_ISSUERS, STS_SCOPE_REGISTRY } from '@kilocode/sts-contracts';
+import {
+  AUTO_ROUTING_ADMIN_CLASSIFIER_MODEL_PATH,
+  AUTO_ROUTING_ADMIN_ROUTING_MODE_PATH,
+  AUTO_ROUTING_CLASSIFY_PATH,
+  AUTO_ROUTING_DECIDE_PATH,
+  AUTO_ROUTING_PREVIEW_PATH,
+  AUTO_ROUTING_PRODUCTION_ORIGIN,
+  CUSTOM_ROUTER_DECIDE_PATH,
+  CUSTOM_ROUTER_EVAL_CASE_PATH,
+  CUSTOM_ROUTER_EVAL_PLAN_PATH,
+  CUSTOM_ROUTER_EVAL_RESULT_PATH,
+} from '@kilocode/auto-routing-contracts';
+import { STS_ISSUERS, STS_SCOPE_REGISTRY, STS_SCOPE_WORKLOADS } from '@kilocode/sts-contracts';
 import { resetInternalAuthObservation } from '@kilocode/worker-utils/internal-auth-observation';
 import { Hono } from 'hono';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -34,10 +45,10 @@ const LEGACY_SECRET = 'legacy-internal-value';
 const PRODUCTION = { STS_ENVIRONMENT: 'production' };
 
 const FAMILY_ROUTE: Record<RouteFamily, { method: string; path: string }> = {
-  adminRead: { method: 'GET', path: '/admin/classifier-model' },
-  adminWrite: { method: 'PUT', path: '/admin/routing-mode' },
-  decide: { method: 'POST', path: '/decide' },
-  classify: { method: 'POST', path: '/classify' },
+  adminRead: { method: 'GET', path: AUTO_ROUTING_ADMIN_CLASSIFIER_MODEL_PATH },
+  adminWrite: { method: 'PUT', path: AUTO_ROUTING_ADMIN_ROUTING_MODE_PATH },
+  decide: { method: 'POST', path: AUTO_ROUTING_DECIDE_PATH },
+  classify: { method: 'POST', path: AUTO_ROUTING_CLASSIFY_PATH },
 };
 const FAMILY_WORKLOAD: Record<RouteFamily, string> = {
   adminRead: 'web',
@@ -286,7 +297,7 @@ describe('the classify route', () => {
     const handler = vi.fn(() => new Response(null, { status: 204 }));
     const hono = new Hono<HonoEnv>();
     hono.use('*', createAuthMiddleware());
-    hono.post('/classify', handler);
+    hono.post(AUTO_ROUTING_CLASSIFY_PATH, handler);
     const decideOnly = await signToken(
       signer,
       serviceClaims({
@@ -299,7 +310,7 @@ describe('the classify route', () => {
 
     const response = await call(
       hono,
-      { method: 'POST', path: '/classify' },
+      { method: 'POST', path: AUTO_ROUTING_CLASSIFY_PATH },
       env,
       bearer(decideOnly)
     );
@@ -314,8 +325,8 @@ describe('the classify route', () => {
     const handler = vi.fn(() => new Response(null, { status: 204 }));
     const hono = new Hono<HonoEnv>();
     hono.use('*', createAuthMiddleware());
-    hono.post('/classify', handler);
-    const route = { method: 'POST', path: '/classify' };
+    hono.post(AUTO_ROUTING_CLASSIFY_PATH, handler);
+    const route = { method: 'POST', path: AUTO_ROUTING_CLASSIFY_PATH };
     const legacy = { 'x-internal-api-key': LEGACY_SECRET };
 
     const headerOnly = await call(hono, route, env, legacy);
@@ -346,21 +357,24 @@ describe('the classify route', () => {
     expect(secretReads()).toBe(0);
   });
 
-  it.each(['/decide', '/preview'])('keeps %s on the decide credential only', async path => {
-    const { env } = makeEnv(PRODUCTION);
-    const hono = testApp();
-    const route = { method: 'POST', path };
+  it.each([AUTO_ROUTING_DECIDE_PATH, AUTO_ROUTING_PREVIEW_PATH])(
+    'keeps %s on the decide credential only',
+    async path => {
+      const { env } = makeEnv(PRODUCTION);
+      const hono = testApp();
+      const route = { method: 'POST', path };
 
-    expect((await call(hono, route, env, bearer(await token('decide')))).status).toBe(200);
-    expect((await call(hono, route, env, bearer(await token('classify')))).status).toBe(403);
-  });
+      expect((await call(hono, route, env, bearer(await token('decide')))).status).toBe(200);
+      expect((await call(hono, route, env, bearer(await token('classify')))).status).toBe(403);
+    }
+  );
 });
 
 describe('STS token checks', () => {
   it('limits /preview to the gateway decide credential', async () => {
     const { env, secretReads } = makeEnv(PRODUCTION);
     const hono = testApp();
-    const preview = { method: 'POST', path: '/preview' };
+    const preview = { method: 'POST', path: AUTO_ROUTING_PREVIEW_PATH };
 
     expect((await call(hono, preview, env, bearer(await token('decide')))).status).toBe(200);
     expect((await call(hono, preview, env, bearer(await token('adminRead')))).status).toBe(403);
@@ -403,6 +417,15 @@ describe('STS token checks', () => {
       Object.values(ROUTE_CONTRACTS).map(contract => contract.scope)
     );
   });
+
+  it('derives every route family workload allowlist from STS_SCOPE_WORKLOADS', () => {
+    for (const family of FAMILIES) {
+      const contract = ROUTE_CONTRACTS[family];
+      expect(contract.workloads).toBe(
+        STS_SCOPE_WORKLOADS[contract.scope as keyof typeof STS_SCOPE_WORKLOADS]
+      );
+    }
+  });
 });
 
 describe('unregistered paths', () => {
@@ -411,7 +434,7 @@ describe('unregistered paths', () => {
     const hono = testApp();
     for (const route of [
       { method: 'GET', path: '/admin/unregistered' },
-      { method: 'GET', path: '/decide' },
+      { method: 'GET', path: AUTO_ROUTING_DECIDE_PATH },
     ]) {
       expect((await call(hono, route, env)).status).toBe(404);
       expect((await call(hono, route, env, bearer(LEGACY_SECRET))).status).toBe(404);
@@ -424,17 +447,20 @@ describe('unregistered paths', () => {
 
 describe('route table', () => {
   it('names every registered internal route, and nothing else', () => {
+    const publicRoutes = new Set([
+      'GET /health',
+      `POST ${CUSTOM_ROUTER_DECIDE_PATH}`,
+      `POST ${CUSTOM_ROUTER_EVAL_PLAN_PATH}`,
+      `POST ${CUSTOM_ROUTER_EVAL_CASE_PATH}`,
+      `POST ${CUSTOM_ROUTER_EVAL_RESULT_PATH}`,
+    ]);
     // Hono lists one entry per handler, so a route with a validator appears twice.
     const registered = [
       ...new Set(
         workerApp.routes
-          .filter(
-            r =>
-              r.method !== 'ALL' &&
-              (r.path.startsWith('/admin/') ||
-                ['/decide', '/preview', '/classify'].includes(r.path))
-          )
+          .filter(r => r.method !== 'ALL')
           .map(r => `${r.method} ${r.path}`)
+          .filter(route => !publicRoutes.has(route))
       ),
     ].sort();
     expect(GOVERNED_ROUTES.map(r => `${r.method} ${r.path}`).sort()).toEqual(registered);

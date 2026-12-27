@@ -2166,9 +2166,11 @@ describe('queue organization changes', () => {
       [
         {
           status: null,
+          statusUpdatedAt: null,
           parentSessionId: null,
           cloudAgentSessionId: null,
           cloudAgentSessionScopeId: null,
+          organizationId: null,
         },
       ],
       [{ id: 'mem_1' }],
@@ -2177,6 +2179,7 @@ describe('queue organization changes', () => {
     const selectResult = vi.fn(async () => selectResults.shift() ?? []);
     const select = {
       from: vi.fn(() => select),
+      leftJoin: vi.fn(() => select),
       // hasOrganizationAccess joins memberships → organizations (deleted_at IS NULL).
       innerJoin: vi.fn(() => select),
       where: vi.fn(() => select),
@@ -2254,6 +2257,86 @@ describe('queue organization changes', () => {
     expect(getSessionAccessCacheDO).toHaveBeenCalledWith(env, { kiloUserId: 'usr_test' });
     expect(remove).toHaveBeenCalledWith(sessionId);
   });
+
+  it('drops a legacy queued upload for an organization session when effective access is revoked', async () => {
+    const sessionId = 'ses_legacy_revoked_1';
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    const sessionRow = {
+      session_id: sessionId,
+      parent_session_id: null,
+      created_on_platform: null,
+      organization_id: organizationId,
+    };
+    const createQuery = (result: unknown[]) => {
+      const membershipQuery = {
+        from: vi.fn(),
+        leftJoin: vi.fn(),
+        where: vi.fn(),
+        limit: vi.fn(async () => [{ directRole: null, inheritedRole: null }]),
+      };
+      membershipQuery.from.mockReturnValue(membershipQuery);
+      membershipQuery.leftJoin.mockReturnValue(membershipQuery);
+      membershipQuery.where.mockReturnValue(membershipQuery);
+      const query = {
+        from: vi.fn(),
+        leftJoin: vi.fn(() => membershipQuery),
+        innerJoin: vi.fn(),
+        where: vi.fn(),
+        limit: vi.fn(async () => result),
+      };
+      query.from.mockReturnValue(query);
+      query.innerJoin.mockReturnValue(query);
+      query.where.mockReturnValue(query);
+      return query;
+    };
+    const db = { select: vi.fn(() => createQuery([sessionRow])) };
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+    const ingest = vi.fn(async () => ({ accepted: true, changes: [] }));
+    vi.mocked(getSessionIngestDO).mockReturnValue({
+      ingest,
+      ingestScoped: ingest,
+      abandonPendingPersonalDiff: async () => {},
+      releaseReplayableDiffObjects: async () => {},
+    } as never);
+    const deleteObject = vi.fn(async () => undefined);
+    const body = JSON.stringify({ data: [{ type: 'message', data: { id: 'msg_legacy' } }] });
+    const env = {
+      HYPERDRIVE: { connectionString: 'postgres://test' },
+      SESSION_INGEST_R2: {
+        get: vi.fn(async () => new Response(body)),
+        put: vi.fn(async () => undefined),
+        delete: deleteObject,
+      },
+    } as never;
+    const ack = vi.fn();
+    const retry = vi.fn();
+
+    await queue(
+      {
+        messages: [
+          {
+            body: encodeIngestQueueMessage({
+              r2Key: `ingest/usr_test/${sessionId}/legacy`,
+              kiloUserId: 'usr_test',
+              sessionId,
+              ingestVersion: 1,
+              ingestedAt: 1,
+            }),
+            ack,
+            retry,
+          },
+        ],
+      } as never,
+      env,
+      { waitUntil: vi.fn() } as unknown as ExecutionContext
+    );
+
+    expect(ingest).not.toHaveBeenCalled();
+    expect(recordClosedTurns).not.toHaveBeenCalled();
+    expect(ack).toHaveBeenCalledOnce();
+    expect(retry).not.toHaveBeenCalled();
+    expect(deleteObject).toHaveBeenCalledWith(`ingest/usr_test/${sessionId}/legacy`);
+  });
 });
 
 describe('queue status notifications', () => {
@@ -2277,9 +2360,11 @@ describe('queue status notifications', () => {
       [
         {
           status: 'busy',
+          statusUpdatedAt: '2026-05-05T00:00:00.000Z',
           parentSessionId: null,
           cloudAgentSessionId: null,
           cloudAgentSessionScopeId: null,
+          organizationId: null,
         },
       ],
       [persistedSession],
@@ -2287,6 +2372,7 @@ describe('queue status notifications', () => {
     const selectResult = vi.fn(async () => selectResults.shift() ?? []);
     const select = {
       from: vi.fn(() => select),
+      leftJoin: vi.fn(() => select),
       where: vi.fn(() => select),
       limit: vi.fn(() => select),
       for: vi.fn(() => select),

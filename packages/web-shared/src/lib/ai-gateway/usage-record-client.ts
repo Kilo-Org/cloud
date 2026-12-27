@@ -81,6 +81,7 @@ export async function recordUsageInPrimaryRegion(
       });
 
       if (!response.ok) {
+        await response.body?.cancel().catch(() => {});
         lastReason = `http_${response.status}`;
         if (!isRetryableStatus(response.status)) break;
       } else {

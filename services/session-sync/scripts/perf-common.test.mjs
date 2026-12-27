@@ -23,7 +23,7 @@ import {
   checkpointSeconds,
   workloadDefaults,
 } from './perf-common.mjs';
-import { currentDeployment } from './perf-identity.mjs';
+import { currentDeployment, runIDPattern } from './perf-identity.mjs';
 import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -32,6 +32,18 @@ import { join } from 'node:path';
 import { budgetLimits, forecast } from './perf-budget.mjs';
 
 const s = session({ runID: 'qualification' }, 99999);
+test('runID validation uses the canonical pattern across perf helpers', () => {
+  for (const valid of ['abc', 'load-1', 'a'.repeat(32)]) {
+    assert(runIDPattern.test(valid), valid);
+    assert.equal(configSchema.shape.runID.safeParse(valid).success, true);
+    assert.doesNotThrow(() => limiterConfig(valid));
+  }
+  for (const invalid of ['ab', 'a'.repeat(33), '-abc', 'abc-', 'a--b', 'A-B', 'a_b', '../x']) {
+    assert.equal(runIDPattern.test(invalid), false, invalid);
+    assert.equal(configSchema.shape.runID.safeParse(invalid).success, false, invalid);
+    assert.throws(() => limiterConfig(invalid));
+  }
+});
 test('shared checkpoint cadence and workload defaults match the strict config schema', () => {
   assert.equal(workloadDefaults.checkpointSeconds, checkpointSeconds);
   assert.equal(configSchema.shape.checkpointSeconds.safeParse(checkpointSeconds).success, true);
@@ -302,15 +314,13 @@ function targetFixture() {
         { name: 'SESSION_NOTIFICATIONS_DO', class_name: 'SessionNotificationsDO' },
       ],
     },
-    secrets_store_secrets: [
-      'NEXTAUTH_SECRET',
-      'SESSION_SYNC_SECRET',
-      'INTERNAL_API_SECRET_PROD',
-    ].map(binding => ({
-      binding,
-      store_id: '342a86d9e3a94da698e82d0c6e2a36f0',
-      secret_name: binding + '_STAGING_LOADTEST',
-    })),
+    secrets_store_secrets: ['NEXTAUTH_SECRET', 'SESSION_SYNC_SECRET', 'CLIENT_GEO_HASH_KEY'].map(
+      binding => ({
+        binding,
+        store_id: '342a86d9e3a94da698e82d0c6e2a36f0',
+        secret_name: binding + '_STAGING_LOADTEST',
+      })
+    ),
   };
   const inventory = {
     runID,

@@ -24,6 +24,7 @@ permissions: {}
 concurrency:
   group: uts-production-migrations
   cancel-in-progress: false
+  queue: max
 
 jobs:
   # Installs the launcher's packages without lifecycle scripts and without id-token, and hands

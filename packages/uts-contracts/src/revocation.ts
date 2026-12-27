@@ -926,35 +926,30 @@ export function httpsFeedSources(feedOrigin: string, fetcher: FeedFetch): UtsFee
     }
     if (response.status !== 200) return await rejectNonOk(response);
     const bytes = await readCapped(response, BATCH_RESPONSE_LIMIT);
-    // Count the newline-delimited segments first, so a wrong line count keeps precedence
-    // over per-line content errors and an excess answer fails before it is examined.
+    // Collect the newline-delimited slices in one scan, bounding the segment count so an
+    // excess answer fails before it is examined and a wrong count keeps precedence over
+    // per-line content errors.
+    const lists: Uint8Array<ArrayBuffer>[] = [];
     let start = 0;
-    let lineCount = 0;
     for (;;) {
-      lineCount += 1;
-      if (lineCount > hashes.length) {
+      if (lists.length >= hashes.length) {
         throw new Error('feed lists answered the wrong number of lists');
       }
       const newline = bytes.indexOf(0x0a, start);
+      const end = newline === -1 ? bytes.byteLength : newline;
+      lists.push(bytes.subarray(start, end));
       if (newline === -1) break;
       start = newline + 1;
     }
-    if (lineCount !== hashes.length) {
+    if (lists.length !== hashes.length) {
       throw new Error('feed lists answered the wrong number of lists');
     }
-    const lists: Uint8Array<ArrayBuffer>[] = [];
-    start = 0;
-    for (let index = 0; index < hashes.length; index++) {
-      const newline = bytes.indexOf(0x0a, start);
-      const end = newline === -1 ? bytes.byteLength : newline;
-      const list = bytes.subarray(start, end);
+    for (const list of lists) {
       if (isNullLine(list)) throw new Error('feed list not_found');
       if (list.byteLength === 0) throw new Error('feed lists answer is malformed');
       if (list.byteLength > UTS_FEED_LIST_BODY_LIMIT) {
         throw new Error('feed list exceeds the list body limit');
       }
-      lists.push(list);
-      start = end + 1;
     }
     return lists;
   }

@@ -19,10 +19,9 @@ import {
   SUMMARIES_ROUTE,
   USER_ERASE_ROUTE,
 } from './internal-receiver';
+import { failureResponse as failure } from './http-error';
 import { jsonResponse } from './metrics';
 import {
-  ERROR_STATUS,
-  errorBody,
   fail,
   ok,
   sessionIDSchema,
@@ -60,16 +59,6 @@ export type OrganizationAccessCheck = (
   env: Pick<Env, 'HYPERDRIVE'>,
   input: { userID: string; organizationID: string }
 ) => Promise<boolean>;
-
-function failure(error: SyncError): Response {
-  const response = jsonResponse(errorBody(error), {
-    status: ERROR_STATUS[error.code],
-    headers: { 'cache-control': 'no-store' },
-  });
-  if (error.code === 'tenant_unavailable') response.headers.set('Retry-After', '60');
-  if (error.code === 'service_overloaded') response.headers.set('Retry-After', '3');
-  return response;
-}
 
 /** Reads a bounded JSON body; an unreadable or oversized body is a typed refusal. */
 async function readJson(request: Request): Promise<Result<unknown>> {

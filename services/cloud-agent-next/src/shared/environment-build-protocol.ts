@@ -3,6 +3,7 @@ import { CONTROL_PLANE_GIT_PLATFORMS } from './control-plane-protocol.js';
 import { ISOLATED_CONTAINER_WORKSPACE_PATH } from './environment-workspace.js';
 import { SANDBOX_LOG_DIRECTORY } from './runtime-distribution.js';
 import { setupScriptSchema } from './setup-script.js';
+import { MAX_GIT_BRANCH_LENGTH } from './git-branch.js';
 
 /**
  * Environment builder <-> Worker protocol (plan "Build admission and
@@ -80,7 +81,7 @@ export const environmentBuildMemberPinSchema = z
   .object({
     repoFullName: z.string().min(1).max(500),
     commit: z.string().regex(/^[0-9a-f]{40}$/),
-    branch: z.string().min(1).max(256),
+    branch: z.string().min(1).max(MAX_GIT_BRANCH_LENGTH),
   })
   .strict();
 
@@ -169,7 +170,7 @@ export const environmentBuildResultSchema = z.union([
       outcome: z.literal('ready'),
       /** The exact default-branch commit the workspace was prepared at. */
       commit: z.string().regex(/^[0-9a-f]{40}$/),
-      branch: z.string().min(1).max(256),
+      branch: z.string().min(1).max(MAX_GIT_BRANCH_LENGTH),
       members: z.undefined().optional(),
       setupDurationMs: z.number().int().nonnegative(),
     })

@@ -131,9 +131,10 @@ function AnalyticsScreen({ scope }: Readonly<{ scope: string }>) {
 
   const number = (value: number) => formatNumber(value, i18n.language);
 
-  // Cached metrics with a refresh that cannot run: the notice carries the
-  // action that refreshes them, and it stays mounted while that retry runs, so
-  // stale figures never pose as current without a way out.
+  // Cached metrics with a refresh that cannot run: the notice stays mounted
+  // while that retry runs and offers Retry only when the read is paused or the
+  // error is retryable (`isRetryableTrpcError`); terminal refetch errors omit
+  // the retry action.
   const stale = dashboard.data != null && (dashboard.isError || dashboard.fetchStatus === 'paused');
   const stalePaused = !dashboard.isError && dashboard.fetchStatus === 'paused';
 

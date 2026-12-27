@@ -103,14 +103,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
+import { PARKED_REQUESTED_AT } from '../src/parked-requested-at.js';
 import { DISPATCH_LEASE_ID, OPERATOR_PAUSE_PREFIX } from '../src/scheduler-dispatch-lock.js';
 
 const directory = fileURLToPath(new URL('..', import.meta.url));
 const config = fileURLToPath(new URL('../wrangler.jsonc', import.meta.url));
 const localWrangler = fileURLToPath(new URL('../node_modules/.bin/wrangler', import.meta.url));
 
-/** `PARKED_REQUESTED_AT` in `src/db.ts`: earlier than any cutover, so no drain selects it. */
-export const PARKED_REQUESTED_AT = '1970-01-01T00:00:00.000Z';
+export { PARKED_REQUESTED_AT };
 
 /**
  * Stored in `benchmark_runs.error` on the cancelled run. The legacy wire only has

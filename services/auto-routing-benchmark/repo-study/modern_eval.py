@@ -63,7 +63,7 @@ def solver_environment(out, task, cfg, run_dir):
         attrs = container.attrs
         isolation_path = run_dir / "isolation" / "isolation.json"
         isolation = {**study.load(isolation_path), "user": attrs["Config"]["User"], "memory": attrs["HostConfig"]["Memory"], "nano_cpus": attrs["HostConfig"]["NanoCpus"], "pids_limit": attrs["HostConfig"]["PidsLimit"], "snapshot": snapshot}
-        if not modern_panel.isolation_valid(isolation, image.id) or attrs["HostConfig"]["Privileged"] is not False or any(re.search(r"(?:KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL)=.+", value, re.I) for value in attrs["Config"].get("Env", [])):
+        if not modern_panel.isolation_valid(isolation, image.id) or attrs["HostConfig"]["Privileged"] is not False or study.credential_environment_variables(attrs["Config"].get("Env", [])):
             raise RuntimeError("Solver container isolation differs from the proven runtime contract")
         study.save(isolation_path, isolation)
     except BaseException:
@@ -93,9 +93,8 @@ def grade(out, task, run, patch):
         receipt = modern_panel.evaluate(out, task, run, patch)
     except Exception as error:
         return {"grade_valid": False, "reason": "grader_infra_invalid", "error": {"kind": getattr(error, "original_type", type(error).__name__), "message": str(error), "retryable": getattr(error, "retryable", False), "run_id": getattr(error, "run_id", None)}}
-    result = receipt.get("result")
-    case = result[1].get(task["instance_id"], {}) if isinstance(result, list) and len(result) > 1 and isinstance(result[1], dict) else {}
-    return {**receipt, "grade_valid": type(case.get("resolved")) is bool}
+    case = study.evaluation_case(receipt.get("result"), task["instance_id"])
+    return {**receipt, "grade_valid": study.grade_error(case, task) is None}
 
 
 def rollout(out, ledger_out, task, private, candidate, row, approval, cfg, manifest, batch_id, *, classifier, model_factory=None):

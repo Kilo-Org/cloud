@@ -18,6 +18,11 @@ import * as z from 'zod';
 import type { StoredEvent } from '../../websocket/types.js';
 import type { EventId } from '../../types/ids.js';
 import type { AssistantMessagePart } from '../types.js';
+import {
+  MESSAGE_ITEM_ID_PREFIX,
+  MESSAGE_ITEM_ID_RANGE,
+  getMessageItemIdentity,
+} from '@kilocode/session-ingest-contracts';
 import { events } from '../../control-plane/session/sqlite-schema.js';
 import type { SQL } from 'drizzle-orm';
 import { CALLBACK_ACTIVITY_MESSAGE_LIMIT } from '../../callbacks/recent-activity.js';
@@ -306,12 +311,12 @@ export function createEventQueries(db: DrizzleSqliteDODatabase, rawSql: SqlStora
         and(
           eq(starts.session_id, sessionId),
           sql`+${starts.stream_event_type} = 'kilocode'`,
-          gte(starts.entity_id, 'message/'),
-          lt(starts.entity_id, 'message0'),
+          sql`${starts.entity_id} >= ${sql.raw(`'${MESSAGE_ITEM_ID_RANGE.start}'`)}`,
+          sql`${starts.entity_id} < ${sql.raw(`'${MESSAGE_ITEM_ID_RANGE.end}'`)}`,
           sql`json_valid(${starts.payload})`,
           eq(sql.raw(messageFieldSql('sessionID', 'sessionID', startPayload)), kiloSessionId),
           or(
-            eq(starts.entity_id, `message/${promptMessageId}`),
+            eq(starts.entity_id, getMessageItemIdentity(promptMessageId)),
             and(
               sql.raw(assistantRowSql(startPayload)),
               eq(sql.raw(messageFieldSql('parentID', 'parentID', startPayload)), promptMessageId)
@@ -327,8 +332,8 @@ export function createEventQueries(db: DrizzleSqliteDODatabase, rawSql: SqlStora
     return and(
       eq(events.session_id, sessionId),
       sql`+${events.stream_event_type} = 'kilocode'`,
-      gte(events.entity_id, 'message/'),
-      lt(events.entity_id, 'message0'),
+      sql`${events.entity_id} >= ${sql.raw(`'${MESSAGE_ITEM_ID_RANGE.start}'`)}`,
+      sql`${events.entity_id} < ${sql.raw(`'${MESSAGE_ITEM_ID_RANGE.end}'`)}`,
       sql`json_valid(${events.payload})`,
       sql.raw(assistantRowSql('"events"."payload"')),
       eq(sql.raw(messageFieldSql('sessionID', 'sessionID', '"events"."payload"')), kiloSessionId),
@@ -418,7 +423,7 @@ export function createEventQueries(db: DrizzleSqliteDODatabase, rawSql: SqlStora
       promptMessageId: string
     ): string | null {
       const messageRow = finalTurnAssistantRow(sessionId, kiloSessionId, promptMessageId);
-      return messageRow?.entity_id?.slice('message/'.length) ?? null;
+      return messageRow?.entity_id?.slice(MESSAGE_ITEM_ID_PREFIX.length) ?? null;
     },
 
     getAssistantAnswerByMessageId(
@@ -430,7 +435,7 @@ export function createEventQueries(db: DrizzleSqliteDODatabase, rawSql: SqlStora
         .from(events)
         .where(
           and(
-            eq(events.entity_id, `message/${assistantMessageId}`),
+            eq(events.entity_id, getMessageItemIdentity(assistantMessageId)),
             eq(events.session_id, sessionId),
             eq(events.stream_event_type, 'kilocode'),
             sql`json_valid(${events.payload})`,

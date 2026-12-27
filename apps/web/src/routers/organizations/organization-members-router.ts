@@ -18,6 +18,7 @@ import {
   runHeldWebAuthorityMutation,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
 import { runAfterResponse } from '@/lib/after-response';
+import { invalidateOpenAiChatGptConnectorCache } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/connector-cache';
 import { cleanupRemovedClaudeProfilesForUser } from '@/lib/claude-billing/delete';
 import { InviteEmailSchema } from '@/lib/organizations/invite-email';
 import {
@@ -966,6 +967,7 @@ export const organizationsMembersRouter = createTRPCRouter({
             )
           );
           if (removed.length > 0) {
+            invalidateOpenAiChatGptConnectorCache(memberId);
             await runAfterResponse(async () => {
               await cleanupRemovedClaudeProfilesForUser(memberId).catch(() => undefined);
             });

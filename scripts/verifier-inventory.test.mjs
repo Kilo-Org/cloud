@@ -459,6 +459,15 @@ const EXCEPTIONS = {
     reason: sharedWorker,
     signals: { 'helper-call': 1 },
   },
+  'packages/worker-utils/src/connection-ticket.ts': {
+    reason:
+      'Definition of the connection ticket MAC verifier shared by the listed event-service and session-ingest surfaces',
+    signals: { primitive: 2 },
+    pins: [
+      'export function createConnectionTicketCodec(',
+      'const verifyConnectionTicket = async (',
+    ],
+  },
   'packages/worker-utils/src/git-token-assertion.ts': {
     reason: 'The shared proof format signs in Web and verifies only at the Git Token receiver.',
     signals: { 'helper-call': 1, primitive: 1, 'auth-library-import': 1 },

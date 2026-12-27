@@ -50,6 +50,8 @@ describe('UsageScopePicker', () => {
       (trigger.props.onPress as () => void)();
     });
 
+    expect(ui.renderer.root.findByType('Sheet').props.visible).toBe(true);
+
     const choices = ui.renderer.root.findAllByType('ChoiceRow');
     expect(choices.map(choice => choice.props.label)).toEqual(['Personal', 'Acme', 'All Usage']);
     expect(choices[0]?.props.selected).toBe(true);
@@ -64,6 +66,7 @@ describe('UsageScopePicker', () => {
       (secondChoice.props.onPress as () => void)();
     });
     expect(onChange).toHaveBeenCalledWith('org-1');
+    expect(ui.renderer.root.findByType('Sheet').props.visible).toBe(false);
     ui.unmount();
   });
 

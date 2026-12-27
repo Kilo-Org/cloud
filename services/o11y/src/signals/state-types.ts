@@ -42,29 +42,27 @@ export type SignalBaselineRecord = RefusalBaselineRecord & {
   lastInvariantCompletedHourMs: number | null;
 };
 
+export const PRIMARY_REFUSAL_SOURCE_ID = 'vercel' as const;
 /** The refusal telemetry sources, each with its own baseline and backfill progress. */
 export const REFUSAL_SOURCE_IDS = [
-  'vercel',
+  PRIMARY_REFUSAL_SOURCE_ID,
   'kilo_audit',
   'vercel_events',
   'cloudflare_logpush',
   'cloudflare_workers_uts',
 ] as const;
 export type RefusalSourceId = (typeof REFUSAL_SOURCE_IDS)[number];
-/** Additional sources beyond `vercel`; `vercel` keeps baseline row id 1 for deployed-DO compatibility. */
-export const EXTRA_REFUSAL_SOURCE_IDS = [
-  'kilo_audit',
-  'vercel_events',
-  'cloudflare_logpush',
-  'cloudflare_workers_uts',
-] as const;
+export const EXTRA_REFUSAL_SOURCE_IDS = REFUSAL_SOURCE_IDS.filter(
+  (source): source is Exclude<RefusalSourceId, typeof PRIMARY_REFUSAL_SOURCE_ID> =>
+    source !== PRIMARY_REFUSAL_SOURCE_ID
+);
 export type ExtraRefusalSourceId = (typeof EXTRA_REFUSAL_SOURCE_IDS)[number];
 /**
  * Fixed `signal_baseline` row ids: row 1 stays `vercel` (no migration), the
  * additional sources slot into rows 2-5.
  */
 export const REFUSAL_SOURCE_BASELINE_ROW_IDS: Readonly<Record<RefusalSourceId, number>> = {
-  vercel: 1,
+  [PRIMARY_REFUSAL_SOURCE_ID]: 1,
   kilo_audit: 2,
   vercel_events: 3,
   cloudflare_logpush: 4,

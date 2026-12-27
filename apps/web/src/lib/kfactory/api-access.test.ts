@@ -53,7 +53,7 @@ describe('KFactory personal API admission', () => {
     jest.restoreAllMocks();
   });
 
-  it('returns 404 before authentication or storage when KFactory is disabled', async () => {
+  it('returns 404 before authentication or storage when KFactory is unavailable in this deployment', async () => {
     mockKFactoryEnabled.mockReturnValue(false);
     const admission = await admit(
       new Request(contentUrl, { headers: { cookie: 'session=secret' } })

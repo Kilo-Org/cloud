@@ -10,6 +10,7 @@ import {
 } from '@kilocode/auto-routing-contracts';
 import {
   classifyWithSystemOne,
+  createSystemOneClient,
   DEFAULT_CLASSIFIER_MODEL,
   type SystemOneClient,
 } from '@kilocode/auto-routing-contracts/classifier';
@@ -74,13 +75,7 @@ async function main() {
   const outputPath = values.out ?? defaultOutput;
   const apiKey = process.env.OPENROUTER_API_KEY;
   if (!apiKey) throw new Error('OPENROUTER_API_KEY is required');
-  const client = {
-    apiKey,
-    attributionHeaders: {
-      'HTTP-Referer': 'https://kilo.ai',
-      'X-Title': 'Kilo Auto Routing Benchmark',
-    },
-  };
+  const client = createSystemOneClient(apiKey);
   await labelCaseComplexity(outputPath, client, { resume: values.resume });
 }
 

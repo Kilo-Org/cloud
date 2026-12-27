@@ -11,6 +11,7 @@ import {
   type CaseResultRow,
   type ProfileAttemptClassificationInput,
 } from './profile-failure-history';
+import { BENCHMARK_PROFILE_FAILURE_REASON_MAX_LENGTH } from '@kilocode/auto-routing-contracts';
 import { caseResults, profileAttemptHistory } from './db-schema';
 import {
   getCaseResults,
@@ -18,7 +19,11 @@ import {
   markProfilesReadyForRun,
   reuseDeciderCaseResults,
 } from './db';
-import { PROFILE_FAILURE_BUDGET } from './profile-failure';
+import {
+  GATEWAY_MISCONFIGURED_FAILURE_CLASS,
+  PROFILE_FAILURE_BUDGET,
+  parseProfileState,
+} from './profile-failure';
 import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
 
 const HOUR = 3600_000;
@@ -501,6 +506,114 @@ describe('profile failure history (production migrations and real SQLite)', () =
     const next = await settleFailure(4, { at: T0 + 4 * HOUR });
     expect(next[0]).toMatchObject({ outcome: 'failed' });
     expect(stored().failure_attempts).toBe(1);
+  });
+
+  it('preserves counters and history for a zero-progress Gateway configuration stop', async () => {
+    await settleFailure(1);
+    const before = stored();
+    insertRun('gateway-stop', iso(T0 + 2 * HOUR));
+    claimProfile('gateway-stop');
+    const longReason =
+      'Gateway misconfigured: ' + 'x'.repeat(BENCHMARK_PROFILE_FAILURE_REASON_MAX_LENGTH + 10);
+    const settled = await settleProfileRunAttempts(db, {
+      runId: 'gateway-stop',
+      router: 'efficient',
+      engineIdentity: ENGINE,
+      repetitions: 1,
+      nowIso: iso(T0 + 2 * HOUR),
+      rows: [],
+      attempts: [
+        {
+          entry: { model: MODEL, variant: null },
+          failure: { failureClass: 'unknown', reason: longReason },
+          gatewayMisconfigured: true,
+        },
+      ],
+    });
+    expect(settled[0]).toMatchObject({
+      outcome: 'skip',
+      reason: GATEWAY_MISCONFIGURED_FAILURE_CLASS,
+    });
+    expect(attemptCount()).toBe(1);
+    const after = stored();
+    expect(after).toMatchObject({
+      status: 'failed',
+      failure_class: GATEWAY_MISCONFIGURED_FAILURE_CLASS,
+      failure_attempts: before.failure_attempts,
+      model_failure_attempts: before.model_failure_attempts,
+      first_failed_at: before.first_failed_at,
+      retry_after: iso(T0 + 3 * HOUR),
+    });
+    expect(after.failure_reason).toBe(
+      longReason.slice(0, BENCHMARK_PROFILE_FAILURE_REASON_MAX_LENGTH)
+    );
+    const times = sqlite
+      .prepare('SELECT updated_at, completed_at FROM benchmark_profiles WHERE model = ?')
+      .get(MODEL) as { updated_at: string; completed_at: string };
+    expect(times).toEqual({ updated_at: iso(T0 + 2 * HOUR), completed_at: iso(T0 + 2 * HOUR) });
+    const state = parseProfileState({
+      status: 'failed',
+      run_id: null,
+      failure_reason: after.failure_reason,
+      failure_class: after.failure_class,
+      failure_attempts: after.failure_attempts,
+      model_failure_attempts: after.model_failure_attempts,
+      first_failed_at: after.first_failed_at,
+      retry_after: after.retry_after,
+      completed_at: iso(T0 + 2 * HOUR),
+      updated_at: iso(T0 + 2 * HOUR),
+    });
+    expect(state).toMatchObject({
+      kind: 'retryable_failure',
+      failure: { failureClass: 'unknown', attempts: before.failure_attempts },
+    });
+  });
+
+  it('resets history and records progress for a Gateway stop with fresh progress', async () => {
+    await settleFailure(1);
+    insertRun('gateway-progress', iso(T0 + 2 * HOUR));
+    claimProfile('gateway-progress');
+    const progressRow = row({ run_id: 'gateway-progress', score: 0 });
+    insertResult('gateway-progress', { score: 0 });
+    const longReason =
+      'Gateway misconfigured: ' + 'y'.repeat(BENCHMARK_PROFILE_FAILURE_REASON_MAX_LENGTH + 10);
+    const settled = await settleProfileRunAttempts(db, {
+      runId: 'gateway-progress',
+      router: 'efficient',
+      engineIdentity: ENGINE,
+      repetitions: 1,
+      nowIso: iso(T0 + 2 * HOUR),
+      rows: [progressRow],
+      attempts: [
+        {
+          entry: { model: MODEL, variant: null },
+          failure: { failureClass: 'unknown', reason: longReason },
+          gatewayMisconfigured: true,
+        },
+      ],
+    });
+    expect(settled[0]).toMatchObject({ outcome: 'progress', freshValid: 1 });
+    expect(attemptCount()).toBe(2);
+    expect(
+      sqlite
+        .prepare(
+          `SELECT outcome FROM profile_attempt_history
+           WHERE run_id = 'gateway-progress' AND model = ? AND variant = ''`
+        )
+        .get(MODEL)
+    ).toEqual({ outcome: 'progress' });
+    const after = stored();
+    expect(after).toMatchObject({
+      status: 'failed',
+      failure_class: GATEWAY_MISCONFIGURED_FAILURE_CLASS,
+      failure_attempts: 0,
+      model_failure_attempts: 0,
+      first_failed_at: iso(T0 + 2 * HOUR),
+      retry_after: iso(T0 + 3 * HOUR),
+    });
+    expect(after.failure_reason).toBe(
+      longReason.slice(0, BENCHMARK_PROFILE_FAILURE_REASON_MAX_LENGTH)
+    );
   });
 
   it('never counts a payer failure as an attempt or a model failure', async () => {

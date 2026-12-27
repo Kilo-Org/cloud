@@ -5023,7 +5023,10 @@
       "myUsageNotice": "በ{{organization}} ውስጥ የእኔን አጠቃቀም እያዩ ነው።",
       "thisOrganization": "ይህ ድርጅት",
       "viewOrgWide": "በድርጅቱ ሁሉ ያለውን አጠቃቀም ይመልከቱ"
-    }
+    },
+    "topProjects": "ዋና ፕሮጀክቶች",
+    "topUsers": "ዋና ተጠቃሚዎች",
+    "unattributed": "ያልተመደበ"
   },
   "integrations": {
     "title": "ውህደቶች",

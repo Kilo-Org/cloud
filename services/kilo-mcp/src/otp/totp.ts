@@ -21,7 +21,10 @@ export const AUTHENTICATOR_DIGITS = 6;
 /** How many steps either side of the current one a submitted code may match. */
 export const AUTHENTICATOR_WINDOW_STEPS = 1;
 
-/** Length of a `verifyTotp` code: exactly `AUTHENTICATOR_DIGITS` ASCII digits. */
+/** Longest accepted raw OTP input, including surrounding and interior spaces. */
+export const MAX_TOTP_INPUT_LENGTH = 16;
+
+/** A normalized `parseTotpCode` / `verifyTotp` code: exactly `AUTHENTICATOR_DIGITS` ASCII digits. */
 const CODE_PATTERN = /^[0-9]{6}$/;
 
 /** RFC 4648 §6 base32 alphabet, uppercase. */
@@ -137,6 +140,23 @@ function normalizeCode(code: string): string {
   return code.trim().replace(' ', '');
 }
 
+/**
+ * Validate and normalize a caller-supplied authenticator code. Accepts only a
+ * string between `AUTHENTICATOR_DIGITS` and `MAX_TOTP_INPUT_LENGTH` characters
+ * whose normalized form is exactly `AUTHENTICATOR_DIGITS` ASCII digits; returns
+ * the normalized code or `null`. Never echoes its input.
+ */
+export function parseTotpCode(value: unknown): string | null {
+  if (typeof value !== 'string') {
+    return null;
+  }
+  if (value.length < AUTHENTICATOR_DIGITS || value.length > MAX_TOTP_INPUT_LENGTH) {
+    return null;
+  }
+  const normalized = normalizeCode(value);
+  return CODE_PATTERN.test(normalized) ? normalized : null;
+}
+
 /** Length-checked, value-constant-time digit comparison. */
 function constantTimeEquals(a: string, b: string): boolean {
   if (a.length !== b.length) {
@@ -161,8 +181,8 @@ export async function verifyTotp(
   code: string,
   nowMs: number
 ): Promise<TotpVerification> {
-  const normalized = normalizeCode(code);
-  if (!CODE_PATTERN.test(normalized)) {
+  const normalized = parseTotpCode(code);
+  if (normalized === null) {
     return { ok: false };
   }
   const keyBytes = decodeBase32(secret);

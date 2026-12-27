@@ -1,5 +1,9 @@
 import { STS_ISSUERS, STS_SESSION_INGEST_USER_DATA_EXPORT_READ } from '@kilocode/sts-contracts';
 import {
+  USER_DATA_EXPORT_SESSION_TRANSCRIPT_NOT_FOUND_ERROR,
+  USER_DATA_EXPORT_SESSION_TRANSCRIPT_PATH,
+} from '@kilocode/worker-utils';
+import {
   serviceClaims,
   signToken,
   testSigner,
@@ -222,6 +226,14 @@ async function readTranscript(
 }
 
 describe('user data export session transcript read', () => {
+  it('pins the shared transcript route and not-found error contract', () => {
+    expect(USER_DATA_EXPORT_SESSION_TRANSCRIPT_PATH).toBe(
+      '/internal/user-data-export/session-transcript'
+    );
+    expect(USER_DATA_EXPORT_SESSION_TRANSCRIPT_NOT_FOUND_ERROR).toBe(
+      'session_transcript_not_found'
+    );
+  });
   it('streams a transcript for the user-data-export workload only', async () => {
     const response = await readTranscript();
 

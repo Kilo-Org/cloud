@@ -2,6 +2,7 @@
 
 // Web Jest compiles JSX with the classic runtime, which needs React in scope.
 import React, { useEffect, useMemo, useState } from 'react';
+import { isPaidBenchmarkActiveRequestStatus } from '@kilocode/auto-routing-contracts';
 import type {
   CustomRouterSummary,
   PaidBenchmarkCaseStatus,
@@ -321,7 +322,7 @@ export function PoolBenchmarkDialog({ router, organizationId, onClose }: Props) 
               <>
                 {startNoticeFor !== null &&
                 startNoticeFor.requestId === activeProgress.id &&
-                (activeProgress.status === 'preparing' || activeProgress.status === 'active') ? (
+                isPaidBenchmarkActiveRequestStatus(activeProgress.status) ? (
                   // Neutral, not an error: the pool's own request is simply already in flight.
                   <Alert variant="notice">
                     <AlertTitle>{startNoticeFor.copy.title}</AlertTitle>

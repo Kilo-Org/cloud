@@ -38,7 +38,6 @@ const port = kfactoryViewerPorts().primary;
 const baseUrl = kfactoryViewerBaseUrl(port);
 
 const enabledFactoryEnv = {
-  FACTORY_ENABLED: 'true',
   FACTORY_DATABASE_URL: factoryDatabaseUrl,
   FACTORY_MIGRATION_DATABASE_URL: factoryDatabaseUrl,
   FACTORY_BLOB_STORE_ID: kfactoryViewerBlobStoreId,
@@ -49,16 +48,14 @@ const enabledFactoryEnv = {
 const modeFactoryEnv =
   mode === 'enabled'
     ? enabledFactoryEnv
-    : mode === 'disabled'
-      ? { ...enabledFactoryEnv, FACTORY_ENABLED: 'false' }
-      : {
-          ...enabledFactoryEnv,
-          FACTORY_DATABASE_URL: '',
-          FACTORY_MIGRATION_DATABASE_URL: '',
-          FACTORY_BLOB_STORE_ID: '',
-          VERCEL_BLOB_API_URL: '',
-          VERCEL_OIDC_TOKEN_FILE: '',
-        };
+    : {
+        ...enabledFactoryEnv,
+        FACTORY_DATABASE_URL: '',
+        FACTORY_MIGRATION_DATABASE_URL: '',
+        FACTORY_BLOB_STORE_ID: '',
+        VERCEL_BLOB_API_URL: '',
+        VERCEL_OIDC_TOKEN_FILE: '',
+      };
 
 export default defineConfig({
   testDir: './tests/kfactory-viewer',

@@ -176,6 +176,23 @@ describe('filter state helpers', () => {
     expect(filterValuesFor(removed, 'inferenceProvider', 'include')).toEqual(['openai']);
   });
 
+  it('removes only the matching excluded value and preserves include lists', () => {
+    let filters = addUsageFilter(clearUsageFilters(), 'model', 'include', 'acme/alpha');
+    filters = addUsageFilter(filters, 'model', 'include', 'acme/beta');
+    filters = addUsageFilter(filters, 'model', 'exclude', 'acme/alpha');
+    filters = addUsageFilter(filters, 'model', 'exclude', 'acme/gamma');
+
+    const withoutExcluded = removeUsageFilter(filters, 'model', 'exclude', 'acme/alpha');
+    expect(filterValuesFor(withoutExcluded, 'model', 'exclude')).toEqual(['acme/gamma']);
+    expect(filterValuesFor(withoutExcluded, 'model', 'include')).toEqual([
+      'acme/alpha',
+      'acme/beta',
+    ]);
+    expect(withoutExcluded).not.toBe(filters);
+
+    expect(removeUsageFilter(filters, 'model', 'exclude', 'acme/missing')).toBe(filters);
+  });
+
   it('lists active filters in dimension, include-before-exclude order', () => {
     let filters = clearUsageFilters();
     filters = addUsageFilter(filters, 'user', 'exclude', 'user-2');

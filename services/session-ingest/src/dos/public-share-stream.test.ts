@@ -1,4 +1,9 @@
-import { createPublicShareTextProjector } from '@kilocode/session-ingest-contracts';
+import {
+  createPublicShareTextProjector,
+  hasPotentialPrivateWorkspaceMarker,
+  isWorkspaceRootDirectory,
+  scanRawWorkspaceRootStarts,
+} from '@kilocode/session-ingest-contracts';
 import { describe, expect, it } from 'vitest';
 import { pipeProjectedJsonByteStream } from './public-share-stream';
 
@@ -45,6 +50,36 @@ async function runStreamProjection(
   }
   return new TextDecoder().decode(merged);
 }
+
+describe('public-share workspace root guards', () => {
+  it('scans plain, JSON-escaped, unicode-escaped, and percent-encoded workspace root starts', () => {
+    const spellings = [
+      '/workspace/',
+      '\\/workspace\\/',
+      '\\u002fworkspace\\u002f',
+      '%2fworkspace%2f',
+    ];
+    for (const separatorSpelling of spellings) {
+      const starts: number[] = [];
+      scanRawWorkspaceRootStarts(`prefix${separatorSpelling}org/user`, start => starts.push(start));
+      expect(starts).toEqual([6]);
+    }
+  });
+
+  it('recognizes potential private workspace markers conservatively', () => {
+    expect(hasPotentialPrivateWorkspaceMarker('plain text')).toBe(false);
+    expect(hasPotentialPrivateWorkspaceMarker('/WORKSPACE/')).toBe(true);
+    expect(hasPotentialPrivateWorkspaceMarker('worktree_abc')).toBe(true);
+    expect(hasPotentialPrivateWorkspaceMarker('sessions')).toBe(true);
+    expect(hasPotentialPrivateWorkspaceMarker('%2f')).toBe(true);
+  });
+
+  it('detects workspace root directory prefixes case-insensitively', () => {
+    expect(isWorkspaceRootDirectory('/workspace/org/user')).toBe(true);
+    expect(isWorkspaceRootDirectory('/Workspace/app')).toBe(true);
+    expect(isWorkspaceRootDirectory('/Users/alice/workspace/project')).toBe(false);
+  });
+});
 
 describe('pipeProjectedJsonByteStream', () => {
   const orgId = '33c8c114-791f-463c-9f7f-fe74b284cfcf';

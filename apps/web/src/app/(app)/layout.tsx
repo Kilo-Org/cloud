@@ -41,7 +41,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
                   <AppSidebar kfactoryAvailable={kfactoryEnabled()} />
                 </Suspense>
                 <SidebarInset>
-                  <AppTopbar />
+                  <AppTopbar kfactoryAvailable={kfactoryEnabled()} />
                   <MaintenanceBanner />
                   <main id="main-content" tabIndex={-1} className="bg-background w-full flex-1">
                     {children}

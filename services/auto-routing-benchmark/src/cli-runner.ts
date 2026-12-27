@@ -7,13 +7,21 @@ import {
   BENCHMARK_CASE_STOP_REASONS,
   BENCHMARK_INFERENCE_APIS,
   BENCHMARK_PROBE_BODY_MAX_BYTES,
+  BenchmarkCaseResultClaimSchema,
+  exceedsUtf8ByteLimit,
   isBenchmarkCaseStopReason,
   resolveVariantIdentity,
   type BenchmarkCaseStopReason,
   type BenchmarkInferenceApi,
 } from '@kilocode/auto-routing-contracts';
 import type { PaidExecutionKey } from './scheduler';
-import { THROTTLE_DIAGNOSTIC, ToolEvidenceSchema, parseKiloRunEvents } from './kilo-events';
+import {
+  PROVIDER_UNAVAILABLE_DIAGNOSTIC,
+  THROTTLE_DIAGNOSTIC,
+  ToolEvidenceSchema,
+  parseKiloRunEvents,
+} from './kilo-events';
+import { toSummaryInputTokenUsage } from './token-usage';
 import type { DeciderCase } from './datasets/decider-cases';
 import { taskPrompt } from './decider-prompt';
 import { formatError } from './error-log';
@@ -98,12 +106,6 @@ export function addPriorAttempt(result: CliRunResult, prior: AttemptUsage): void
 }
 
 export const DECIDER_CLI_TIMEOUT_MS = 180_000;
-
-/**
- * Paid-result delivery window shared by the worker's output wait deadline and the container
- * Durable Object's work-recycle guard and idle-sleep timeout.
- */
-export const CONTAINER_DELIVERY_WINDOW_MS = 420_000;
 
 /**
  * The exact text `kilo run` sends to the model for a decider case: the container writes it
@@ -240,9 +242,6 @@ export function catalogLoadFailureDetail(
   return EMPTY_CATALOG_DIAGNOSTIC.test(diagnostic) ? 'empty' : null;
 }
 
-const UNAVAILABLE_DIAGNOSTIC =
-  /\b(?:internal server error|bad gateway|service unavailable|gateway timeout|temporarily unavailable|HTTP 5\d\d)\b/i;
-
 export function hasThrottleDiagnostic(result: Pick<CliRunResult, 'stderrTail'>): boolean {
   return THROTTLE_DIAGNOSTIC.test(stripVTControlCharacters(result.stderrTail));
 }
@@ -260,7 +259,7 @@ export function isUnbilledTransientProviderResult(
 ): boolean {
   if ((result.costUsd ?? 0) !== 0 || result.timedOut) return false;
   const diagnostic = stripVTControlCharacters(result.stderrTail);
-  if (!THROTTLE_DIAGNOSTIC.test(diagnostic) && !UNAVAILABLE_DIAGNOSTIC.test(diagnostic)) {
+  if (!THROTTLE_DIAGNOSTIC.test(diagnostic) && !PROVIDER_UNAVAILABLE_DIAGNOSTIC.test(diagnostic)) {
     return false;
   }
   return (
@@ -353,17 +352,19 @@ export function recordedCaseError(
   return `${PROVIDER_ERROR_PREFIX}${line}`.slice(0, STORED_ERROR_MAX_LENGTH);
 }
 
-export type ContainerRunResponse = {
-  exitCode: number;
-  durationMs: number;
-  stdoutLines: string[];
-  stderrTail: string;
-  timedOut?: boolean;
+export const ContainerRunResponseSchema = z.object({
+  exitCode: z.number(),
+  durationMs: z.number(),
+  stdoutLines: z.array(z.string()),
+  stderrTail: z.string(),
+  timedOut: z.boolean().optional(),
   /** True once the case proxy forwarded an inference request for this run. */
-  inferenceAttempted?: boolean;
+  inferenceAttempted: z.boolean().optional(),
   /** Trusted Worker stop carried by the proxy; never derived from output or stderr. */
-  stop?: BenchmarkCaseStop;
-};
+  stop: BenchmarkCaseStopSchema.optional(),
+});
+
+export type ContainerRunResponse = z.infer<typeof ContainerRunResponseSchema>;
 
 type ContainerRunRequest = {
   model: string;
@@ -503,7 +504,11 @@ export async function runDeciderCaseViaCli(
     throw new Error(`container /run failed: HTTP ${response.status} ${detail}`);
   }
 
-  return parseContainerRunResponse(await response.json(), startedAt, model);
+  return parseContainerRunResponse(
+    ContainerRunResponseSchema.parse(await response.json()),
+    startedAt,
+    model
+  );
 }
 
 function parseRunRefusal(body: string): 'cancelled' | PaidAdmissionRefusalReason | null {
@@ -530,8 +535,8 @@ export function parseContainerRunResponse(
   const {
     text,
     costUsd,
-    inputTokens,
-    cachedInputTokens,
+    inputTokens: measuredInputTokens,
+    cachedInputTokens: measuredCachedInputTokens,
     outputTokens,
     reasoningTokens,
     eventCount,
@@ -540,6 +545,10 @@ export function parseContainerRunResponse(
     hasThrottleError: providerThrottled,
     notFoundModels,
   } = parseKiloRunEvents(body.stdoutLines ?? []);
+  const { inputTokens, cachedInputTokens } = toSummaryInputTokenUsage({
+    inputTokens: measuredInputTokens,
+    cachedInputTokens: measuredCachedInputTokens,
+  });
   let unavailableModelId: string | undefined;
   if (
     text.length === 0 &&
@@ -852,16 +861,7 @@ export function decodeContainerScopeHeader(value: string | null): string | null 
   }
 }
 
-export const PaidCaseGenerationSchema = z.object({
-  runId: z.string().min(1),
-  // The claim token that admitted this paid start; the canonical row stores it as
-  // `executor_token`, so a re-claim is a different generation, not the same one.
-  token: z.string().min(1),
-  model: z.string().min(1),
-  variant: z.string(),
-  rep: z.number().int(),
-  caseId: z.string().min(1),
-  attemptStartedAt: z.number().int().nonnegative(),
+export const PaidCaseGenerationSchema = BenchmarkCaseResultClaimSchema.extend({
   // Present when the scheduler knows the canonical fence row it claimed; the admission
   // check then also compares this exact generation.
   canonicalGeneration: z.number().int().nonnegative().optional(),
@@ -1100,7 +1100,7 @@ export async function fetchProbeThroughRunner(
   if (!isProbeGatewayEndpoint(endpoint)) {
     throw invalidProbeParam('endpoint is not a gateway endpoint');
   }
-  if (typeof params.body !== 'string' || params.body.length > PROBE_BODY_MAX_BYTES) {
+  if (typeof params.body !== 'string' || exceedsUtf8ByteLimit(params.body, PROBE_BODY_MAX_BYTES)) {
     throw invalidProbeParam('body is too large');
   }
   const inferenceProblem = caseInferenceProxyProblem(inference);

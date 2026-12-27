@@ -113,4 +113,8 @@ export {
   pushRegistrationVersionSql,
 } from './push-registration-version';
 export { unblockedAccountSql, type AccountBlockRelation } from './account-blocked';
+export {
+  activeOrganizationOwnerSql,
+  unblockedOrganizationOwnerRecipientSql,
+} from './organization-owner-recipient';
 export { and, eq, inArray, like, lt, ne, or, sql } from 'drizzle-orm';

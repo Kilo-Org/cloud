@@ -1,6 +1,7 @@
 import 'server-only';
 import { TRPCError } from '@trpc/server';
 import type { ServiceTokenRequest } from '@kilocode/service-token-client';
+import { SecuritySyncCommandAcceptedResponseSchema } from '@kilocode/worker-utils/security-auto-analysis-policy';
 import {
   SECURITY_SYNC_WORKER_SENDER,
   postSecurityWorkerRoute,
@@ -12,15 +13,6 @@ export type AcceptedSecurityWorkerCommand = {
   commandId: string;
   runId: string;
   messageId: string;
-};
-
-type SecurityWorkerResponse = {
-  success?: boolean;
-  accepted?: boolean;
-  commandId?: string;
-  runId?: string;
-  messageId?: string;
-  error?: string;
 };
 
 /**
@@ -54,14 +46,12 @@ export async function postSecurityWorkerCommand(params: {
     scope: params.scope,
     body: params.body,
   });
-  const workerBody = body as SecurityWorkerResponse | undefined;
-
   if (!response.ok) {
     const failed = `Security ${params.service} service request failed (status ${response.status}).`;
     throw securityWorkerRejectionError({
       route: params.path,
       status: response.status,
-      body: workerBody,
+      body,
       service: params.service,
       disabledRoutingError: params.disabledRoutingError,
       requireSuccessFalse: true,
@@ -70,14 +60,8 @@ export async function postSecurityWorkerCommand(params: {
     });
   }
 
-  if (
-    !workerBody ||
-    workerBody.success !== true ||
-    workerBody.accepted !== true ||
-    typeof workerBody.commandId !== 'string' ||
-    typeof workerBody.runId !== 'string' ||
-    typeof workerBody.messageId !== 'string'
-  ) {
+  const parsedResponse = SecuritySyncCommandAcceptedResponseSchema.safeParse(body);
+  if (!parsedResponse.success) {
     // Accepted, but the correlation ids were lost: the provider reference
     // cannot be recorded, so the outcome is ambiguous.
     throw new TRPCError({
@@ -88,8 +72,8 @@ export async function postSecurityWorkerCommand(params: {
 
   return {
     accepted: true,
-    commandId: workerBody.commandId,
-    runId: workerBody.runId,
-    messageId: workerBody.messageId,
+    commandId: parsedResponse.data.commandId,
+    runId: parsedResponse.data.runId,
+    messageId: parsedResponse.data.messageId,
   };
 }

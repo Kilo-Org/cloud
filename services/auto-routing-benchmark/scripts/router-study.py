@@ -28,7 +28,7 @@ from text_tariffs import resolve_variant
 
 
 MANIFEST = "router-study-manifest.json"
-PRICING_MAX_AGE_SECONDS = 7200
+PRICING_MAX_AGE_SECONDS = text_tariffs.QUOTE_MAX_AGE_SECONDS
 LEASE_MARGIN_SECONDS = 600
 SAFE = re.compile(r"[a-z0-9][a-z0-9_-]{0,79}")
 REPO = Path(__file__).resolve().parents[3]
@@ -53,6 +53,34 @@ CAP = CAMPAIGN.CAP
 # Nested capped-exploration ceilings inside the cumulative new authorization.
 PILOT_CAP_USD = CAMPAIGN.PILOT_CAP_USD
 RUN_CAP_USD = CAMPAIGN.RUN_CAP_USD
+CAP_PHASE_MONEY_RESERVATION = "phase_money_reservation"
+CAP_AGGREGATE_MONEY_RESERVATION = "aggregate_money_reservation"
+CAP_COST_FORECAST_RESERVATION = "cost_forecast_reservation"
+CAP_PILOT_CAP_RESERVATION = "pilot_cap_reservation"
+CAP_RECORDED_STOP = "recorded_stop"
+CAP_UNKNOWN_CHARGE_STOP = "unknown_charge_stop"
+CAP_DISPATCH_STOP = "dispatch_stop"
+CAP_NEVER_RETRY = "never_retry"
+CAP_GLOBAL_CANDIDATE_CAP = "global_candidate_cap"
+GLOBAL_RESERVATION_CAPS = frozenset({
+    CAP_PHASE_MONEY_RESERVATION,
+    CAP_AGGREGATE_MONEY_RESERVATION,
+    CAP_COST_FORECAST_RESERVATION,
+    CAP_PILOT_CAP_RESERVATION,
+})
+GLOBAL_STOP_CAPS = frozenset({
+    CAP_RECORDED_STOP,
+    CAP_UNKNOWN_CHARGE_STOP,
+    CAP_DISPATCH_STOP,
+    CAP_NEVER_RETRY,
+    CAP_GLOBAL_CANDIDATE_CAP,
+})
+LEGACY_GLOBAL_BUDGET_CAPS = frozenset({
+    "admitted_envelope_reservation",
+    "whole_plan_financing_reservation",
+    "financed_envelope_reservation",
+})
+GLOBAL_BUDGET_CAPS = GLOBAL_STOP_CAPS | GLOBAL_RESERVATION_CAPS | LEGACY_GLOBAL_BUDGET_CAPS
 MODES = CAMPAIGN.MODES
 GATEWAY_MODELS = {mode: f"kilo-auto/{mode}" for mode in MODES}
 
@@ -1017,7 +1045,7 @@ class Budget:
         return None
 
     def limited(self, out, run, message, diagnostics):
-        diagnostics = {**diagnostics, "caps": sorted(set(diagnostics.get("caps", [])) | {"recorded_stop"})}
+        diagnostics = {**diagnostics, "caps": sorted(set(diagnostics.get("caps", [])) | {CAP_RECORDED_STOP})}
         self.modules["study"].save(Path(out) / "resource-limits" / run / f"{uuid.uuid4().hex}.json", diagnostics)
         return self.modules["study"].BudgetLimited(message, diagnostics)
 
@@ -1033,33 +1061,33 @@ class Budget:
                 if self.financing_sha is not None:
                     CAMPAIGN.require_current_financing(db, self.financing_sha)
                 if CAMPAIGN.admission_block(db):
-                    raise self.limited(out, run, "Global campaign candidate admissions are stopped", {"caps": ["global_candidate_cap"]})
+                    raise self.limited(out, run, "Global campaign candidate admissions are stopped", {"caps": [CAP_GLOBAL_CANDIDATE_CAP]})
                 if active_stops(db, phase):
-                    raise self.limited(out, run, "Dispatch stopped by a recorded global or phase stop", {"caps": ["recorded_stop"]})
+                    raise self.limited(out, run, "Dispatch stopped by a recorded global or phase stop", {"caps": [CAP_RECORDED_STOP]})
                 if db.execute("SELECT phase,state FROM router_runs WHERE run=?", (run,)).fetchone() != (phase, "active"):
                     raise RuntimeError("A paid request requires its active, never-retried frozen run")
                 rows = study.request_rows(db)
                 if any(row["state"] not in {"settled", "reserved"} and not accounted_row_valid(db, row) and not CAMPAIGN.historical_commitment(db, row) for row in rows):
                     db.execute("INSERT INTO router_stop VALUES (?,?,?,?)", (uuid.uuid4().hex, None, "unknown_or_breached_charge", time.time()))
                     db.execute("COMMIT")
-                    raise self.limited(out, run, "An unknown or breached charge stops all dispatch", {"caps": ["unknown_charge_stop"]})
+                    raise self.limited(out, run, "An unknown or breached charge stops all dispatch", {"caps": [CAP_UNKNOWN_CHARGE_STOP]})
                 if any(row["run"] == run and row["state"] == "accounted_unknown" for row in rows):
-                    raise self.limited(out, run, "An aborted run with an accounted unknown is never retried", {"caps": ["never_retry"]})
+                    raise self.limited(out, run, "An aborted run with an accounted unknown is never retried", {"caps": [CAP_NEVER_RETRY]})
                 held = sum((CAMPAIGN.held(row) for row in rows), Decimal(0))
                 run_held = sum((CAMPAIGN.held(row) for row in rows if row["run"] == run), Decimal(0))
                 tokens = sum((row["tokens"] if row["state"] == "settled" else row["token_bound"]) or 0 for row in rows if row["run"] == run)
                 caps = []
                 if held + bound > self.allowance(phase, db):
-                    caps.append("phase_money_reservation")
+                    caps.append(CAP_PHASE_MONEY_RESERVATION)
                 if held + bound > CAP:
-                    caps.append("aggregate_money_reservation")
+                    caps.append(CAP_AGGREGATE_MONEY_RESERVATION)
                 if self.grant is not None:
                     if run not in self.financing_envelopes:
-                        caps.append("cost_forecast_reservation")
+                        caps.append(CAP_COST_FORECAST_RESERVATION)
                     if CAMPAIGN.plan_liability(db, pending=(run, bound))["total_liability_usd"] > self.allowance(phase, db):
-                        caps.append("phase_money_reservation")
+                        caps.append(CAP_PHASE_MONEY_RESERVATION)
                     if phase == "pilot" and self.pilot_committed(db, rows, pending=(run, bound)) > self.pilot_cap:
-                        caps.append("pilot_cap_reservation")
+                        caps.append(CAP_PILOT_CAP_RESERVATION)
                 run_cap = min(money(cfg["run_cost_limit_usd"]), RUN_CAP_USD) if self.grant is not None else money(cfg["run_cost_limit_usd"])
                 if run_held + bound > run_cap:
                     caps.append("run_money_reservation")
@@ -1067,7 +1095,7 @@ class Budget:
                     caps.append("run_token_reservation")
                 if caps:
                     diagnostics = {"caps": caps, "settled_plus_held_usd": str(held), "run_settled_plus_held_usd": str(run_held), "next_money_bound_usd": str(bound), "kind": kind}
-                    if {"phase_money_reservation", "aggregate_money_reservation", "cost_forecast_reservation", "pilot_cap_reservation"} & set(caps):
+                    if GLOBAL_RESERVATION_CAPS & set(caps):
                         raise self.limited(out, run, "BudgetLimited: reservation exceeds a frozen global cap", diagnostics)
                     raise study.BudgetLimited("BudgetLimited: reservation exceeds a frozen run cap", diagnostics)
                 request_id = uuid.uuid4().hex
@@ -1093,11 +1121,11 @@ class Budget:
                 CAMPAIGN.require_current_financing(db, self.financing_sha)
             if row is None or row[:2] != (run, "reserved") or active != ("active",) or stopped or unknown or CAMPAIGN.admission_block(db) or db.execute("SELECT 1 FROM router_dispatches WHERE request_id=?", (request_id,)).fetchone() is not None:
                 db.execute("COMMIT")
-                raise self.limited(ledger_out, run, "Final dispatch admission denied", {"caps": ["dispatch_stop"]})
+                raise self.limited(ledger_out, run, "Final dispatch admission denied", {"caps": [CAP_DISPATCH_STOP]})
             receipt = self.modules["study"].load(row[2])
             if receipt.get("dispatch_entered") is not False or not isinstance(receipt.get("request_sha256"), str):
                 db.execute("COMMIT")
-                raise self.limited(ledger_out, run, "Receipt is not an unused reserved dispatch", {"caps": ["dispatch_stop"]})
+                raise self.limited(ledger_out, run, "Receipt is not an unused reserved dispatch", {"caps": [CAP_DISPATCH_STOP]})
             db.execute("INSERT INTO router_dispatches VALUES (?,?,?,?)", (request_id, run, receipt["request_sha256"], time.time()))
             db.execute("COMMIT")
         yield
@@ -1247,7 +1275,7 @@ class RoutedModel:
         if self.deadline - time.monotonic() <= 0:
             raise TimeoutError("WallTimeLimited before gateway router dispatch")
         if self.budget.stopped(self.cfg["router_phase"]):
-            raise self.budget.limited(self.out, self.run, "Global stop before gateway router dispatch", {"caps": ["recorded_stop"]})
+            raise self.budget.limited(self.out, self.run, "Global stop before gateway router dispatch", {"caps": [CAP_RECORDED_STOP]})
         if self.model is None:
             candidate = gateway_router_candidate(self.pricing, self.pool, self.row["router"], self.cfg)
             if candidate is None:
@@ -1282,7 +1310,7 @@ class FixedModel:
         if self.deadline - time.monotonic() <= 0:
             raise TimeoutError("WallTimeLimited before fixed solver dispatch")
         if self.budget.stopped(self.cfg["router_phase"]):
-            raise self.budget.limited(self.out, self.run, "Global stop before fixed solver dispatch", {"caps": ["recorded_stop"]})
+            raise self.budget.limited(self.out, self.run, "Global stop before fixed solver dispatch", {"caps": [CAP_RECORDED_STOP]})
         if self.model is None:
             candidate = self.pricing.get(self.pair)
             if candidate is None:
@@ -1547,10 +1575,9 @@ def outcome(out, row, bills, kinds, accounted_ids=(), task=None):
     result = load(result_path)
     evaluation = load(evaluation_path) if evaluation_path.is_file() else {}
     status = result.get("status")
-    global_caps = {"recorded_stop", "unknown_charge_stop", "dispatch_stop", "never_retry", "global_candidate_cap", "phase_money_reservation", "aggregate_money_reservation", "admitted_envelope_reservation", "whole_plan_financing_reservation", "financed_envelope_reservation", "cost_forecast_reservation", "pilot_cap_reservation"}
     caps = list((result.get("resources") or {}).get("caps_fired", []))
     caps += [cap for path in (Path(out) / "resource-limits" / row["run"]).glob("*.json") for cap in load(path).get("caps", [])]
-    if status == "budget_limited" and global_caps.intersection(caps):
+    if status == "budget_limited" and GLOBAL_BUDGET_CAPS & set(caps):
         return None, "global_stop_truncated"
     report = evaluation.get("result")
     case = report[1].get(row["instance_id"], {}) if isinstance(report, list) and len(report) > 1 and isinstance(report[1], dict) else {}

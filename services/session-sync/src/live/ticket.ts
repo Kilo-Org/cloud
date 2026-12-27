@@ -5,6 +5,7 @@ import {
   hostedRunnerInstanceIDSchema,
   SESSION_SYNC_LIVE_AUDIENCE,
   SESSION_SYNC_LIVE_PURPOSE,
+  sessionSyncLiveRoleSchema,
   SESSION_SYNC_NOTIFICATION_RESOURCE,
   sessionSyncPresenceResource,
   sessionSyncRelayResource,
@@ -58,7 +59,7 @@ export const ticketSchema = z
     sessionID: sessionIDSchema.optional(),
     runnerInstanceID: hostedRunnerInstanceIDSchema.optional(),
     userID: userIDSchema,
-    role: z.enum(['runner', NOTIFICATION_SOCKET_CONTRACT.role, 'controller']),
+    role: sessionSyncLiveRoleSchema,
     /**
      * The UTS device/grant the ticket was redeemed from. Only internal upgrade handoffs and
      * socket attachments carry it. A reauthorization must present the same device/grant.

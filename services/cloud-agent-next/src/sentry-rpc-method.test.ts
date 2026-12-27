@@ -174,6 +174,28 @@ function makeNestedRejectionProbeClass() {
   };
 }
 
+class MultiLevelNestedThenableProbe {
+  failure = new TypeError('multi-level-thenable-failure');
+  thenCalls = 0;
+
+  inner(): PromiseLike<never> {
+    return {
+      then: (onFulfilled, onRejected) => {
+        this.thenCalls += 1;
+        return Promise.reject(this.failure).then(onFulfilled, onRejected);
+      },
+    };
+  }
+
+  middle(): PromiseLike<never> {
+    return this.inner();
+  }
+
+  outer(): PromiseLike<never> {
+    return this.middle();
+  }
+}
+
 class NestedCustomThenableProbe {
   failure = new TypeError('nested-rpc-failure');
   thenCalls = 0;
@@ -208,6 +230,116 @@ class NestedCustomThenableProbe {
   }
 }
 
+function makeSharedNestedPromiseProbeClass() {
+  return class SharedNestedPromiseProbe {
+    readonly failure = new TypeError('shared-nested-failure');
+    readonly rejection = Promise.withResolvers<never>();
+    readonly caught = Promise.withResolvers<void>();
+    readonly finish = Promise.withResolvers<void>();
+
+    first(): Promise<never> {
+      return this.rejection.promise;
+    }
+
+    second(): Promise<never> {
+      return this.rejection.promise;
+    }
+
+    async catchFirst(): Promise<string> {
+      const handled = this.first();
+      void this.second();
+      try {
+        await handled;
+      } catch {
+        this.caught.resolve();
+      }
+      await this.finish.promise;
+      return 'caught';
+    }
+
+    async catchSecond(): Promise<string> {
+      void this.first();
+      const handled = this.second();
+      try {
+        await handled;
+      } catch {
+        this.caught.resolve();
+      }
+      await this.finish.promise;
+      return 'caught';
+    }
+
+    async ignoreBoth(): Promise<string> {
+      void this.first();
+      void this.second();
+      return 'value';
+    }
+  };
+}
+
+class DistinctPromiseSameErrorProbe {
+  readonly failure = new TypeError('distinct-promise-failure');
+  readonly firstGate = Promise.withResolvers<never>();
+  readonly secondGate = Promise.withResolvers<never>();
+  readonly caught = Promise.withResolvers<void>();
+  readonly finish = Promise.withResolvers<void>();
+
+  first(): Promise<never> {
+    return this.firstGate.promise;
+  }
+
+  second(): Promise<never> {
+    return this.secondGate.promise;
+  }
+
+  async catchFirstIgnoreSecond(): Promise<string> {
+    const handled = this.first();
+    void this.second();
+    try {
+      await handled;
+    } catch {
+      this.caught.resolve();
+    }
+    await this.finish.promise;
+    return 'caught';
+  }
+
+  async catchBoth(): Promise<string> {
+    const first = this.first();
+    const second = this.second();
+    await Promise.allSettled([first, second]);
+    return 'caught';
+  }
+}
+
+class OverlappingSharedPromiseProbe {
+  readonly failure = new TypeError('overlapping-shared-failure');
+  readonly rejection = Promise.withResolvers<never>();
+  readonly caught = Promise.withResolvers<void>();
+  readonly finish = Promise.withResolvers<void>();
+
+  shared(): Promise<never> {
+    return this.rejection.promise;
+  }
+
+  async handleShared(): Promise<string> {
+    const pending = this.shared();
+    try {
+      await pending;
+    } catch {
+      this.caught.resolve();
+    }
+    await this.finish.promise;
+    return 'caught';
+  }
+
+  async leaveSharedDetached(): Promise<string> {
+    void this.shared();
+    await this.finish.promise;
+    return 'value';
+  }
+}
+
 class SharedDetachedErrorProbe {
   readonly failure = new TypeError('shared-detached-failure');
 
@@ -229,6 +361,43 @@ class SharedDetachedErrorProbe {
     void this.first();
     void this.second();
     throw this.failure;
+  }
+}
+
+class SyncThrowingThenableProbe {
+  readonly failure = new TypeError('sync-thenable-failure');
+  thenCalls = 0;
+
+  throwsInThen(): PromiseLike<never> {
+    return {
+      then: () => {
+        this.thenCalls += 1;
+        throw this.failure;
+      },
+    };
+  }
+}
+
+class SyncUndefinedFailureThenableProbe {
+  thenable(): { then(): never } {
+    return {
+      then: () => {
+        throw undefined;
+      },
+    };
+  }
+}
+
+class SynchronousCallbackThenableProbe {
+  readonly consumerFailure = new RangeError('consumer-callback-failure');
+
+  thenable(): { then(onFulfilled?: (value: string) => unknown): Promise<string> } {
+    return {
+      then(onFulfilled) {
+        onFulfilled?.('value');
+        return Promise.resolve('value');
+      },
+    };
   }
 }
 
@@ -352,6 +521,51 @@ describe('Durable Object error-only method wrapper', () => {
     expect(probe.returnsNestedPromise()).toBe(held);
   });
 
+  it('keeps promise identity and outer attribution through multiple nested helpers', async () => {
+    const fulfilled = Promise.resolve('deep-value');
+    const failure = new TypeError('deep-failure');
+    const rejected = Promise.reject(failure);
+    class MultiHelperIdentityProbe {
+      fulfilledLeaf(): Promise<string> {
+        return fulfilled;
+      }
+
+      fulfilledMiddle(): Promise<string> {
+        return this.fulfilledLeaf();
+      }
+
+      fulfilledOuter(): Promise<string> {
+        return this.fulfilledMiddle();
+      }
+
+      rejectedLeaf(): Promise<never> {
+        return rejected;
+      }
+
+      rejectedMiddle(): Promise<never> {
+        return this.rejectedLeaf();
+      }
+
+      rejectedOuter(): Promise<never> {
+        return this.rejectedMiddle();
+      }
+    }
+    const onError = vi.fn();
+    wrapDurableObjectPrototype(MultiHelperIdentityProbe.prototype, onError);
+    const probe = new MultiHelperIdentityProbe();
+    registerDurableObjectSentryContext(probe, context);
+
+    const fulfilledResult = probe.fulfilledOuter();
+    const rejectedResult = probe.rejectedOuter();
+    expect(fulfilledResult).toBe(fulfilled);
+    expect(rejectedResult).toBe(rejected);
+    await expect(fulfilledResult).resolves.toBe('deep-value');
+    await expect(rejectedResult).rejects.toBe(failure);
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledWith(failure, context, 'rejectedOuter');
+    expect(rpcMethodForError(failure)).toBe('rejectedOuter');
+  });
+
   it('observes a custom thenable lazily without invoking then eagerly', async () => {
     const onError = vi.fn();
     wrapDurableObjectPrototype(LazyThenableProbe.prototype, onError);
@@ -372,6 +586,90 @@ describe('Durable Object error-only method wrapper', () => {
     expect(onError).toHaveBeenCalledTimes(1);
     expect(onError).toHaveBeenCalledWith(error, context, 'thenable');
     expect(rpcMethodForError(error)).toBe('thenable');
+  });
+
+  it('captures synchronous custom then throws on direct and awaited use', async () => {
+    const onError = vi.fn();
+    wrapDurableObjectPrototype(SyncThrowingThenableProbe.prototype, onError);
+    const probe = new SyncThrowingThenableProbe();
+    registerDurableObjectSentryContext(probe, context);
+
+    const directResult = probe.throwsInThen();
+    expect(probe.thenCalls).toBe(0);
+    expect(onError).not.toHaveBeenCalled();
+    const directError = thrownBy(() => {
+      void directResult.then(() => undefined);
+    });
+    expect(directError).toBe(probe.failure);
+    expect(probe.thenCalls).toBe(1);
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledWith(probe.failure, context, 'throwsInThen');
+    expect(rpcMethodForError(probe.failure)).toBe('throwsInThen');
+
+    onError.mockClear();
+    let awaitedError: unknown;
+    try {
+      await probe.throwsInThen();
+    } catch (error) {
+      awaitedError = error;
+    }
+    expect(awaitedError).toBe(probe.failure);
+    expect(probe.thenCalls).toBe(2);
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledWith(probe.failure, context, 'throwsInThen');
+    expect(rpcMethodForError(probe.failure)).toBe('throwsInThen');
+  });
+
+  it('does not attribute a synchronous consumer callback exception to the RPC method', () => {
+    const onError = vi.fn();
+    wrapDurableObjectPrototype(SynchronousCallbackThenableProbe.prototype, onError);
+    const probe = new SynchronousCallbackThenableProbe();
+    registerDurableObjectSentryContext(probe, context);
+
+    const result = probe.thenable();
+    const error = thrownBy(() =>
+      result.then(() => {
+        throw probe.consumerFailure;
+      })
+    );
+    expect(error).toBe(probe.consumerFailure);
+    expect(rpcMethodForError(probe.consumerFailure)).toBeUndefined();
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('captures a synchronous thenable failure when then throws undefined', () => {
+    const onError = vi.fn();
+    wrapDurableObjectPrototype(SyncUndefinedFailureThenableProbe.prototype, onError);
+    const probe = new SyncUndefinedFailureThenableProbe();
+    registerDurableObjectSentryContext(probe, context);
+
+    const result = probe.thenable();
+    let threw = false;
+    try {
+      result.then();
+    } catch (error) {
+      threw = true;
+      expect(error).toBeUndefined();
+    }
+    expect(threw).toBe(true);
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledWith(undefined, context, 'thenable');
+  });
+
+  it('does not attribute a consumer callback throwing NaN to the RPC method', () => {
+    const onError = vi.fn();
+    wrapDurableObjectPrototype(SynchronousCallbackThenableProbe.prototype, onError);
+    const probe = new SynchronousCallbackThenableProbe();
+    registerDurableObjectSentryContext(probe, context);
+
+    const result = probe.thenable();
+    const error = thrownBy(() =>
+      result.then(() => {
+        throw Number.NaN;
+      })
+    );
+    expect(Number.isNaN(error)).toBe(true);
+    expect(onError).not.toHaveBeenCalled();
   });
 
   it('does not double-consume a nested lazy thenable', async () => {
@@ -406,6 +704,26 @@ describe('Durable Object error-only method wrapper', () => {
     expect(probe.thenCalls).toBe(3);
     expect(onError).toHaveBeenCalledTimes(1);
     expect(onError).toHaveBeenCalledWith(probe.failure, context, 'returnsRpcResult');
+  });
+
+  it('attributes a custom thenable returned through multiple nested helpers to the outer method', async () => {
+    const onError = vi.fn();
+    wrapDurableObjectPrototype(MultiLevelNestedThenableProbe.prototype, onError);
+    const probe = new MultiLevelNestedThenableProbe();
+    registerDurableObjectSentryContext(probe, context);
+
+    const result = probe.outer();
+    expect(probe.thenCalls).toBe(0);
+
+    const error = await result.then(
+      () => undefined,
+      (reason: unknown) => reason
+    );
+    expect(error).toBe(probe.failure);
+    expect(probe.thenCalls).toBe(1);
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledWith(probe.failure, context, 'outer');
+    expect(rpcMethodForError(probe.failure)).toBe('outer');
   });
 
   it('captures detached nested rejections without labeling the outer call', async () => {
@@ -518,6 +836,91 @@ describe('Durable Object error-only method wrapper', () => {
     const error = await first;
     expect(await second).toBe(error);
     expect(rpcMethodForError(error)).toBe('first');
+  });
+
+  it.each(['catchFirst', 'catchSecond'] as const)(
+    'does not report a handled shared nested promise when catching %s',
+    async methodName => {
+      const onError = vi.fn();
+      const SharedNestedPromiseProbe = makeSharedNestedPromiseProbeClass();
+      wrapDurableObjectPrototype(SharedNestedPromiseProbe.prototype, onError);
+      const probe = new SharedNestedPromiseProbe();
+      registerDurableObjectSentryContext(probe, context);
+
+      const outer = probe[methodName]();
+      probe.rejection.reject(probe.failure);
+      await probe.caught.promise;
+      expect(onError).not.toHaveBeenCalled();
+
+      probe.finish.resolve();
+      await expect(outer).resolves.toBe('caught');
+      await Promise.resolve();
+      expect(onError).not.toHaveBeenCalled();
+    }
+  );
+
+  it('reports an unhandled shared nested rejection once', async () => {
+    const onError = vi.fn();
+    const SharedNestedPromiseProbe = makeSharedNestedPromiseProbeClass();
+    wrapDurableObjectPrototype(SharedNestedPromiseProbe.prototype, onError);
+    const probe = new SharedNestedPromiseProbe();
+    registerDurableObjectSentryContext(probe, context);
+
+    await expect(probe.ignoreBoth()).resolves.toBe('value');
+    probe.rejection.reject(probe.failure);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledWith(probe.failure, context, undefined);
+  });
+
+  it('keeps distinct promises rejecting with the same error independently observable', async () => {
+    const onError = vi.fn();
+    wrapDurableObjectPrototype(DistinctPromiseSameErrorProbe.prototype, onError);
+    const probe = new DistinctPromiseSameErrorProbe();
+    registerDurableObjectSentryContext(probe, context);
+
+    const outer = probe.catchFirstIgnoreSecond();
+    probe.firstGate.reject(probe.failure);
+    probe.secondGate.reject(probe.failure);
+    await probe.caught.promise;
+    expect(onError).not.toHaveBeenCalled();
+
+    probe.finish.resolve();
+    await expect(outer).resolves.toBe('caught');
+    await Promise.resolve();
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledWith(probe.failure, context, undefined);
+
+    onError.mockClear();
+    const bothProbe = new DistinctPromiseSameErrorProbe();
+    registerDurableObjectSentryContext(bothProbe, context);
+    const bothCall = bothProbe.catchBoth();
+    bothProbe.firstGate.reject(bothProbe.failure);
+    bothProbe.secondGate.reject(bothProbe.failure);
+    await expect(bothCall).resolves.toBe('caught');
+    await Promise.resolve();
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('keeps shared promise observations scoped to overlapping invocations', async () => {
+    const onError = vi.fn();
+    wrapDurableObjectPrototype(OverlappingSharedPromiseProbe.prototype, onError);
+    const probe = new OverlappingSharedPromiseProbe();
+    registerDurableObjectSentryContext(probe, context);
+
+    const handling = probe.handleShared();
+    const detached = probe.leaveSharedDetached();
+    probe.rejection.reject(probe.failure);
+    await probe.caught.promise;
+    expect(onError).not.toHaveBeenCalled();
+
+    probe.finish.resolve();
+    await expect(handling).resolves.toBe('caught');
+    await expect(detached).resolves.toBe('value');
+    await Promise.resolve();
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledWith(probe.failure, context, undefined);
   });
 
   it('isolates overlapping calls to the same instance', async () => {

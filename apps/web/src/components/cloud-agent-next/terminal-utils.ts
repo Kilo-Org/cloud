@@ -5,54 +5,13 @@ import {
   readTerminalErrorMessage,
   type TerminalCloseOutcome,
   type TerminalErrorClassification,
-} from '@cloud-agent-shared/terminal-errors';
+} from '@kilocode/app-shared/control-plane';
 
-export function resolveCloudAgentTerminalWsUrl(wsUrl: string, baseUrl: string): string {
-  if (!wsUrl) {
-    throw new Error('Terminal WebSocket URL is missing');
-  }
-
-  const url = /^(wss?|https?):\/\//i.test(wsUrl) ? new URL(wsUrl) : new URL(wsUrl, baseUrl);
-
-  if (url.protocol === 'http:') url.protocol = 'ws:';
-  else if (url.protocol === 'https:') url.protocol = 'wss:';
-
-  return url.toString();
-}
-
-function isPtyCursorControlPayload(value: unknown): boolean {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const keys = Object.keys(value);
-  if (keys.length !== 1 || keys[0] !== 'cursor') return false;
-  const cursor = (value as { cursor: unknown }).cursor;
-  return typeof cursor === 'number' || typeof cursor === 'string';
-}
-
-export function isPtyControlFrame(data: string | ArrayBuffer): boolean {
-  if (data instanceof ArrayBuffer) {
-    const bytes = new Uint8Array(data);
-    return bytes.length > 0 && bytes[0] === 0x00;
-  }
-
-  if (data.length > 0 && data.charCodeAt(0) === 0) return true;
-  if (!data.startsWith('{')) return false;
-
-  try {
-    return isPtyCursorControlPayload(JSON.parse(data));
-  } catch {
-    return false;
-  }
-}
-
-export function getTerminalReconnectDelayMs(
-  attempt: number,
-  options: { baseDelayMs?: number; maxDelayMs?: number } = {}
-): number {
-  const baseDelayMs = options.baseDelayMs ?? 1_000;
-  const maxDelayMs = options.maxDelayMs ?? 5_000;
-  const normalizedAttempt = Math.max(0, Math.floor(attempt));
-  return Math.min(baseDelayMs * Math.pow(2, normalizedAttempt), maxDelayMs);
-}
+export {
+  isTerminalControlFrame as isPtyControlFrame,
+  resolveTerminalWsUrl as resolveCloudAgentTerminalWsUrl,
+  terminalReconnectDelayMs as getTerminalReconnectDelayMs,
+} from '@kilocode/app-shared/control-plane';
 
 export type TerminalConnectionDecision =
   | { kind: 'retry'; statusText: string }

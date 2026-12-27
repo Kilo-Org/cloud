@@ -443,14 +443,13 @@ describe('kilo_pass_org lookup and repair indexes', () => {
       ),
       'utf-8'
     );
-    expect(repairSource).toContain(
-      'eq(kilo_pass_org_issuance_snapshots.bonus_mode, KiloPassOrgBonusMode.AfterBase)'
-    );
-    expect(repairSource).toContain('isNull(kilo_pass_org_issuance_snapshots.bonus_unlocked_at)');
-    expect(repairSource).toContain('isNull(kilo_pass_org_issuance_snapshots.repair_completed_at)');
-    expect(repairSource).toContain('lt(kilo_pass_org_issuance_snapshots.window_end, nowIso)');
-    expect(repairSource).toContain('orderBy(asc(kilo_pass_org_issuance_snapshots.window_end))');
-    expect(repairSource).toContain('limit(REPAIR_BATCH_SIZE)');
+    expect(repairSource).toContain('bonus_mode = ${KiloPassOrgBonusMode.AfterBase}');
+    expect(repairSource).toContain('bonus_unlocked_at IS NULL');
+    expect(repairSource).toContain('repair_completed_at IS NULL');
+    expect(repairSource).toContain('window_end < ${nowIso}::timestamptz');
+    expect(repairSource).toContain('ORDER BY window_end ASC');
+    expect(repairSource).toContain('LIMIT ${REPAIR_BATCH_SIZE}');
+    expect(repairSource).toContain('FOR UPDATE SKIP LOCKED');
   });
 
   it('bounds index probes instead of full-table scans and sorts for all three query paths', () => {

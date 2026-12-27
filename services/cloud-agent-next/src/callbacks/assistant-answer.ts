@@ -1,7 +1,11 @@
+import {
+  isToolExecutionStatus,
+  type ToolExecutionStatus,
+} from '@kilocode/session-ingest-contracts';
 import type { Kilo2Message } from '../shared/kilo2-conversation.js';
 import type { AssistantMessagePart } from '../session/types.js';
 
-export type AnswerToolStatus = 'pending' | 'running' | 'completed' | 'error';
+export type AnswerToolStatus = ToolExecutionStatus;
 
 /**
  * What a callback reports from one assistant message. Each native version has
@@ -19,12 +23,6 @@ export type TurnAssistantAnswers = {
   recentAnswers: AssistantAnswer[];
 };
 
-const TOOL_STATUSES: ReadonlySet<string> = new Set(['pending', 'running', 'completed', 'error']);
-
-function isToolStatus(value: unknown): value is AnswerToolStatus {
-  return typeof value === 'string' && TOOL_STATUSES.has(value);
-}
-
 /** Reads a Kilo v1 message from its stored parts, which sort in creation order. */
 export function readV1Answer(parts: readonly AssistantMessagePart[]): AssistantAnswer {
   const answer: AssistantAnswer = { text: '', tools: [] };
@@ -34,7 +32,7 @@ export function readV1Answer(parts: readonly AssistantMessagePart[]): AssistantA
       const state = part.state;
       const status =
         typeof state === 'object' && state !== null && 'status' in state ? state.status : undefined;
-      if (isToolStatus(status)) answer.tools.push({ name: part.tool, status });
+      if (isToolExecutionStatus(status)) answer.tools.push({ name: part.tool, status });
     }
   }
   return answer;

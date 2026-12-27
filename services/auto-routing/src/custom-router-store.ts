@@ -1,4 +1,5 @@
 import {
+  ALIAS_MODEL_PREFIX,
   CustomRouterDefinitionSchema,
   type CustomRouterDefinition,
   type CustomRouterEntry,
@@ -100,7 +101,7 @@ async function queryRouter(
 function isGatewayAliasEntry(entry: CustomRouterEntry): boolean {
   return (
     entry.kind === 'gateway' &&
-    entry.model.startsWith('~') &&
+    entry.model.startsWith(ALIAS_MODEL_PREFIX) &&
     entry.measuredAs === undefined &&
     !isDirectByokModelId(entry.model)
   );

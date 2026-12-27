@@ -33,6 +33,13 @@ import { OPENROUTER_SYSTEM_ONE_URL } from '@kilocode/auto-routing-contracts/clas
 import { LOCAL_STS_ISSUER, STS_AUTO_ROUTING_DECIDE } from '@kilocode/sts-contracts';
 import { serviceClaims, signToken, testSigner } from '@kilocode/sts-contracts/testing';
 import {
+  LLM_USAGE_WRITE_PATH,
+  UsageRecordRequestSchema,
+  UsageRecordResponseSchema,
+  type UsageRecordRequest,
+  type UsageRecordResponse,
+} from '@kilocode/usage-contracts';
+import {
   Headers,
   Miniflare,
   Response,
@@ -171,7 +178,7 @@ export function buildWorkerRuntimeBindings(
 }
 
 const CLASSIFIER_PATH = new URL(OPENROUTER_SYSTEM_ONE_URL).pathname;
-const USAGE_URL = 'http://benchmark-usage.invalid/api/internal/usage/record';
+export const USAGE_URL = new URL(LLM_USAGE_WRITE_PATH, 'http://benchmark-usage.invalid').href;
 const RESOURCE_METADATA_PATH = '/.well-known/oauth-protected-resource';
 const FIXTURE_JWKS_URL = `${LOCAL_STS_ISSUER}/.well-known/jwks.json`;
 const FIXTURE_STS_ENVIRONMENT = 'development';
@@ -191,7 +198,23 @@ const RouteRequestSchema = z.strictObject({
 });
 const CloseRequestSchema = z.strictObject({ runId: RunIdSchema });
 
-const UsageRecordSchema = z.object({ core: z.object({ id: z.string(), cost: z.number() }) });
+export function handleBenchmarkUsageRequest(payload: unknown): {
+  record: UsageRecordRequest;
+  response: UsageRecordResponse;
+} | null {
+  const parsed = UsageRecordRequestSchema.safeParse(payload);
+  if (!parsed.success) return null;
+  const record = parsed.data;
+  const response = UsageRecordResponseSchema.parse({
+    status: 'recorded',
+    result: {
+      usageId: record.core.id,
+      createdAt: record.core.created_at,
+      newMicrodollarsUsed: null,
+    },
+  });
+  return { record, response };
+}
 
 type VersionSummary = {
   classifierModel: string;
@@ -682,17 +705,13 @@ async function createRuntime(options: {
         });
       }
       if (request.method === 'POST' && request.url === USAGE_URL) {
-        const usage = UsageRecordSchema.safeParse(await request.json());
-        if (usage.success) {
-          usageRecords.push({ id: usage.data.core.id, costMicrodollars: usage.data.core.cost });
-          return Response.json({
-            status: 'recorded',
-            result: {
-              usageId: usage.data.core.id,
-              createdAt: new Date().toISOString(),
-              newMicrodollarsUsed: null,
-            },
+        const handled = handleBenchmarkUsageRequest(await request.json());
+        if (handled !== null) {
+          usageRecords.push({
+            id: handled.record.core.id,
+            costMicrodollars: handled.record.core.cost,
           });
+          return Response.json(handled.response);
         }
       }
       denials.push(`${request.method} ${request.url}`);

@@ -1,6 +1,7 @@
 import { SESSION_CARD_FINISHED_DISMISS_MS } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import {
   buildSessionLiveActivityContentState,
+  isFinishedSessionCardStatus,
   type SessionLiveActivityContentState,
   type SessionLiveActivityRow,
 } from '@kilocode/notifications/schemas';
@@ -260,7 +261,7 @@ export function followSession(
     statusSinceFallback: at,
   });
   if (
-    content.statusKind === 'idle' ||
+    isFinishedSessionCardStatus(content.statusKind) ||
     !getLiveActivityEnabled() ||
     !getNotificationPermissionGranted() ||
     !liveActivitiesAllowedBySystem()
@@ -295,7 +296,11 @@ export function unfollowSession(sessionId: string): void {
 export function dismissFinishedSessionCard(sessionId: string): void {
   for (const activity of readSessionCards(true) ?? []) {
     const props = activity.getProps();
-    if (props?.sessionId === sessionId && (!isLive(activity) || props.statusKind === 'idle')) {
+    const statusKind = props?.statusKind;
+    if (
+      props?.sessionId === sessionId &&
+      (!isLive(activity) || (statusKind !== undefined && isFinishedSessionCardStatus(statusKind)))
+    ) {
       if (cards.get(sessionId)?.getId() === activity.getId()) {
         forgetFollow(sessionId);
       }
@@ -357,7 +362,7 @@ export function syncFollowedSessionCards(
       // request would otherwise accumulate for the session's whole history.
       forgetSessionCardPress(sessionId, cardPressKey(current));
       // A failed run ends like a finished one, with its stop reason.
-      if (content.statusKind === 'idle' || content.statusKind === 'failed') {
+      if (isFinishedSessionCardStatus(content.statusKind)) {
         forgetFollow(sessionId);
         endCard(activity, after(new Date(Date.now() + SESSION_FINISHED_DISMISS_MS)), content);
       } else if (!drawsSame(current, content)) {
@@ -380,7 +385,7 @@ export function followedSessionCounts(): FollowedSessionCounts {
     const props = isLive(activity) ? activity.getProps() : null;
     if (props?.statusKind !== undefined) {
       // A failed turn is finished work, so it counts with the idle sessions.
-      counts[props.statusKind === 'failed' ? 'idle' : props.statusKind] += 1;
+      counts[isFinishedSessionCardStatus(props.statusKind) ? 'idle' : props.statusKind] += 1;
       if (props.awaitingPermission === true) {
         counts.needsApproval += 1;
       }

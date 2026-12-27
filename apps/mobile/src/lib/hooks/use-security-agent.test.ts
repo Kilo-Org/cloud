@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { useSecurityAgentCapability, useSecurityAnalysisCapacity } from './use-security-agent';
+import {
+  useSecurityAgentCapability,
+  useSecurityAgentRepositoryCount,
+  useSecurityAnalysisCapacity,
+} from './use-security-agent';
 import { SECURITY_ANALYSIS_CAPACITY_POLL_MS } from '@/lib/security-analysis-capacity';
 
 // use-security-agent.ts re-exports the mutation hooks from
@@ -33,17 +37,13 @@ const queryState = vi.hoisted(() => ({
   dataUpdatedAt: 0,
   errorUpdatedAt: 0,
   refetch: vi.fn(),
-  options: [] as {
-    refetchInterval?: unknown;
-    networkMode?: unknown;
-    enabled?: unknown;
-  }[],
+  options: [] as Record<string, unknown>[],
 }));
 
 vi.mock('@tanstack/react-query', () => ({
-  useQuery: (options: { refetchInterval?: unknown }) => {
+  useQuery: (options: Record<string, unknown>) => {
     queryState.options.push(options);
-    return queryState;
+    return options.procedure ? options : queryState;
   },
 }));
 
@@ -51,9 +51,17 @@ vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
     organizations: {
       list: { queryOptions: () => ({}) },
-      securityAgent: { listFindings: { queryOptions: () => ({}) } },
+      securityAgent: {
+        listFindings: { queryOptions: () => ({}) },
+        getRepositoryCount: {
+          queryOptions: (input: { organizationId: string }) => ({ procedure: 'orgCount', input }),
+        },
+      },
     },
-    securityAgent: { listFindings: { queryOptions: () => ({}) } },
+    securityAgent: {
+      listFindings: { queryOptions: () => ({}) },
+      getRepositoryCount: { queryOptions: () => ({ procedure: 'personalCount' }) },
+    },
   }),
 }));
 
@@ -85,6 +93,29 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.clearAllMocks();
+});
+
+describe('useSecurityAgentRepositoryCount', () => {
+  it('enables and returns only the personal count query in personal scope', () => {
+    // eslint-disable-next-line react-hooks/rules-of-hooks -- mocked hooks have no React state
+    const result = useSecurityAgentRepositoryCount('personal');
+    const personal = { procedure: 'personalCount', enabled: true };
+    const org = { procedure: 'orgCount', enabled: false, input: { organizationId: 'personal' } };
+    expect(queryState.options).toEqual([personal, org]);
+    expect(result).toEqual(personal);
+  });
+
+  it.each(['00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000002'])(
+    'enables and returns the organization count query for %s',
+    organizationId => {
+      // eslint-disable-next-line react-hooks/rules-of-hooks -- mocked hooks have no React state
+      const result = useSecurityAgentRepositoryCount(organizationId);
+      const personal = { procedure: 'personalCount', enabled: false };
+      const org = { procedure: 'orgCount', enabled: true, input: { organizationId } };
+      expect(queryState.options).toEqual([personal, org]);
+      expect(result).toEqual(org);
+    }
+  );
 });
 
 describe('useSecurityAgentCapability status derivation', () => {
@@ -235,30 +266,12 @@ describe('useSecurityAnalysisCapacity', () => {
   }
 
   function pollFor(runningCount: number, concurrencyLimit: number, failed = false) {
-    const options = queryState.options.at(-1) as {
-      refetchInterval: (query: {
-        state: {
-          data?: { runningCount?: number; concurrencyLimit?: number };
-          error?: unknown;
-        };
-      }) => unknown;
-    };
-    return options.refetchInterval({
-      state: { data: { runningCount, concurrencyLimit }, error: failed ? new Error('read') : null },
-    });
+    return pollForData({ runningCount, concurrencyLimit }, failed);
   }
 
-  function pollForData(
-    data: { runningCount?: number; concurrencyLimit?: number; canStartAnalysis?: boolean },
-    failed = false
-  ) {
+  function pollForData(data: CapacityCounts, failed = false) {
     const options = queryState.options.at(-1) as {
-      refetchInterval: (query: {
-        state: {
-          data?: { runningCount?: number; concurrencyLimit?: number; canStartAnalysis?: boolean };
-          error?: unknown;
-        };
-      }) => unknown;
+      refetchInterval: (query: { state: { data?: CapacityCounts; error?: unknown } }) => unknown;
     };
     return options.refetchInterval({
       state: { data, error: failed ? new Error('read') : null },

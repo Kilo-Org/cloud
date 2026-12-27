@@ -40,6 +40,11 @@ import {
 import { withTimeout } from '@kilocode/worker-utils/timeout';
 import { captureException } from '@sentry/nextjs';
 import { isUniqueViolationConstraint } from '@/lib/db-errors';
+import {
+  getOwnershipConditions,
+  isOwnedBy,
+  isOwnedByAnotherOwner,
+} from '@/lib/integrations/core/owner';
 
 export class SlackWorkspaceAlreadyConnectedError extends Error {
   constructor(teamName: string) {
@@ -102,18 +107,6 @@ type SlackUninstallOptions = {
   deleteChatSdkInstallation?: (teamId: string, context?: SlackCleanupContext) => Promise<void>;
   deleteChatSdkIdentityCache?: (teamId: string, context?: SlackCleanupContext) => Promise<void>;
 };
-
-function getOwnershipConditions(owner: Owner) {
-  return owner.type === 'user'
-    ? [
-        eq(platform_integrations.owned_by_user_id, owner.id),
-        isNull(platform_integrations.owned_by_organization_id),
-      ]
-    : [
-        eq(platform_integrations.owned_by_organization_id, owner.id),
-        isNull(platform_integrations.owned_by_user_id),
-      ];
-}
 
 /**
  * Get Slack OAuth URL for initiating the OAuth flow
@@ -355,23 +348,6 @@ function recordsSlackWorkspaceCondition(teamId: string) {
     eq(platform_integrations.platform_installation_id, teamId),
     legacySlackWorkspaceCondition(teamId)
   );
-}
-
-function isOwnedBy(integration: PlatformIntegration, owner: Owner): boolean {
-  return owner.type === 'user'
-    ? integration.owned_by_user_id === owner.id && integration.owned_by_organization_id === null
-    : integration.owned_by_organization_id === owner.id && integration.owned_by_user_id === null;
-}
-
-/**
- * The complement of `isOwnedBy` as a filter. `NOT` over the nullable owner columns
- * would drop rows, so each owner is compared with `IS NOT DISTINCT FROM` and the
- * other owner column with `IS NULL`.
- */
-function isOwnedByAnotherOwner(owner: Owner) {
-  return owner.type === 'user'
-    ? sql`NOT (${platform_integrations.owned_by_user_id} IS NOT DISTINCT FROM ${owner.id} AND ${platform_integrations.owned_by_organization_id} IS NULL)`
-    : sql`NOT (${platform_integrations.owned_by_organization_id} IS NOT DISTINCT FROM ${owner.id} AND ${platform_integrations.owned_by_user_id} IS NULL)`;
 }
 
 /**

@@ -1,6 +1,8 @@
 import {
+  AutoRouterSchema,
   AutoRoutingClassifierModelResponseSchema,
   AutoRoutingModeResponseSchema,
+  AutoRoutingModeSchema,
   ClientEvalCaseRequestSchema,
   ClientEvalCaseResponseSchema,
   ClientEvalPlanRequestSchema,
@@ -13,6 +15,7 @@ import {
   CustomRouterDecideResponseSchema,
   CustomRouterListResponseSchema,
   CustomRouterResponseSchema,
+  OwnerTypeSchema,
   PlatformMeasurementsResponseSchema,
   RegisterClientEntryRequestSchema,
   UpdateCustomRouterRequestSchema,
@@ -73,14 +76,10 @@ import {
   type CustomRouterRequestContext,
 } from '@/lib/auto-routing-custom-routers';
 
-const OwnerTypeInput = z.enum(['user', 'org']);
-const AutoRouterInput = z.enum(['efficient', 'frontier']);
-const AutoRoutingModeInput = z.enum(['cost_per_accuracy', 'best_accuracy', 'cheapest']);
-
 const OrganizationIdInput = z.object({ organizationId: canonicalOrganizationIdSchema.optional() });
 
 const RouterParamInput = OrganizationIdInput.extend({
-  scope: OwnerTypeInput,
+  scope: OwnerTypeSchema,
   slug: z.string(),
 });
 
@@ -89,15 +88,15 @@ const GetCustomRouterInput = RouterParamInput;
 const DeleteCustomRouterInput = RouterParamInput;
 const CreateCustomRouterInput = RouterParamInput.extend({
   name: z.string(),
-  baseRouter: AutoRouterInput,
-  mode: AutoRoutingModeInput,
+  baseRouter: AutoRouterSchema,
+  mode: AutoRoutingModeSchema,
   entries: z.unknown(),
   defaultEntryKey: z.string(),
 });
 const UpdateCustomRouterInput = RouterParamInput.extend({
   name: z.string().optional(),
-  baseRouter: AutoRouterInput.optional(),
-  mode: AutoRoutingModeInput.optional(),
+  baseRouter: AutoRouterSchema.optional(),
+  mode: AutoRoutingModeSchema.optional(),
   entries: z.unknown().optional(),
   defaultEntryKey: z.string().optional(),
 });
@@ -107,7 +106,7 @@ const RemoveClientEntryInput = RouterParamInput.extend({
   model: z.string(),
 });
 const GetPlatformMeasurementsInput = OrganizationIdInput.extend({
-  router: AutoRouterInput,
+  router: AutoRouterSchema,
 });
 const GetModeInput = OrganizationIdInput;
 const ClassifierBlockSchema = z.discriminatedUnion('reason', [
@@ -115,7 +114,7 @@ const ClassifierBlockSchema = z.discriminatedUnion('reason', [
   z.object({ reason: z.literal('openrouter_disabled') }),
   z.object({ reason: z.literal('model_access'), model: z.string() }),
 ]);
-const SetModeInput = OrganizationIdInput.extend({ mode: AutoRoutingModeInput.nullable() });
+const SetModeInput = OrganizationIdInput.extend({ mode: AutoRoutingModeSchema.nullable() });
 const CustomRouterDecideInput = OrganizationIdInput.extend(CustomRouterDecideRequestSchema.shape);
 const CustomRouterEvalPlanInput = OrganizationIdInput.extend(ClientEvalPlanRequestSchema.shape);
 const CustomRouterEvalCaseInput = OrganizationIdInput.extend(ClientEvalCaseRequestSchema.shape);

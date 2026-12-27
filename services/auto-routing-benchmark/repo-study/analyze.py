@@ -7,7 +7,7 @@ import sqlite3
 from decimal import Decimal
 from pathlib import Path
 
-from study import NON_RESOLVING_STATUSES, STATUS_BUDGET_LIMITED, active_candidates, config, digest, is_excluded_outcome_status, load, save, scope_digest
+from study import NON_RESOLVING_STATUSES, STATUS_BUDGET_LIMITED, active_candidates, config, digest, evaluation_case, grade_valid, is_excluded_outcome_status, load, save, scope_digest
 
 
 def phase_data(out, phase):
@@ -41,7 +41,7 @@ def _phase_data(out, phase, cfg, active):
                     continue
                 evaluation_record = load(evaluation_path)
                 evaluation = evaluation_record.get("result")
-                grade = evaluation[1].get(task["instance_id"], {}) if isinstance(evaluation, list) and len(evaluation) > 1 and isinstance(evaluation[1], dict) else {}
+                grade = evaluation_case(evaluation, task["instance_id"])
                 resolved = False if result.get("status") in NON_RESOLVING_STATUSES and evaluation_record.get("grade_valid") is False else grade.get("resolved")
                 if type(resolved) is not bool:
                     missing.append(run)
@@ -56,7 +56,7 @@ def _phase_data(out, phase, cfg, active):
                 if not known.is_finite() or known < 0 or not upper.is_finite() or upper < 0:
                     raise ValueError("Invalid monetary receipt")
                 attempts.append({"resolved": resolved, "known": float(known), "cost": None if unknown else float(known), "upper": float(upper), "elapsed": result.get("elapsed_seconds"), "status": result.get("status", result.get("result", {}).get("exit_status", "unknown"))})
-                attempts[-1]["hiddenGradeValid"] = type(grade.get("resolved")) is bool
+                attempts[-1]["hiddenGradeValid"] = grade_valid(grade)
             if len(attempts) == (2 if phase == "discovery" else 1):
                 rows[(task["instance_id"], candidate["label"])] = attempts
     return panel, tasks, rows, missing

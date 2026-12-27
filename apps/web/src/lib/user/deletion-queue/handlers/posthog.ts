@@ -1,10 +1,6 @@
-import { and, eq, inArray, or, sql } from 'drizzle-orm';
-import { kilocode_users, user_deletion_steps } from '@kilocode/db/schema';
-import {
-  UserDeletionStepKey,
-  UserDeletionStepStatus,
-  type UserDeletionTaskProgress,
-} from '@kilocode/db/schema-types';
+import { inArray, or, sql } from 'drizzle-orm';
+import { kilocode_users } from '@kilocode/db/schema';
+import { UserDeletionStepKey, type UserDeletionTaskProgress } from '@kilocode/db/schema-types';
 import { isGoneOrDeletingBlockedReason } from '@kilocode/db/user-soft-delete';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
@@ -33,6 +29,7 @@ import {
   isRecord,
   readJsonUnknown,
   requireTargetEmail,
+  saveProgress,
   type DeletionHandler,
 } from '@/lib/user/deletion-queue/handlers/common';
 import type {
@@ -180,26 +177,6 @@ async function decryptCheckpoint(progress: UserDeletionTaskProgress): Promise<st
     if (error instanceof DeletionCryptoError) return null;
     throw error;
   }
-}
-
-async function saveProgress(
-  context: DeletionHandlerContext,
-  progress: UserDeletionTaskProgress
-): Promise<DeletionHandlerOutcome | null> {
-  const [updated] = await db
-    .update(user_deletion_steps)
-    .set({ progress_json: progress })
-    .where(
-      and(
-        eq(user_deletion_steps.request_id, context.requestId),
-        eq(user_deletion_steps.step_key, context.stepKey),
-        eq(user_deletion_steps.claim_token, context.claimToken),
-        eq(user_deletion_steps.status, UserDeletionStepStatus.Running)
-      )
-    )
-    .returning({ id: user_deletion_steps.id });
-  if (updated) return null;
-  return { kind: 'retry', errorCode: 'claim_lost', httpStatusClass: 'error' };
 }
 
 async function recordPosthogActivity(

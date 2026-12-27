@@ -106,9 +106,14 @@ async function resolveOwner(
   return { type: 'org', id: canonicalOrganizationId };
 }
 
-function routerNotFoundError(error: unknown): never {
-  if (error instanceof CustomRouterApiError && error.code === 'router_not_found') {
-    throw new TRPCError({ code: 'NOT_FOUND', message: 'Custom router not found' });
+function customRouterBenchmarkError(error: unknown): never {
+  if (error instanceof CustomRouterApiError) {
+    if (error.code === 'router_not_found') {
+      throw new TRPCError({ code: 'NOT_FOUND', message: 'Custom router not found' });
+    }
+    if (error.code === 'invalid_request') {
+      throw new TRPCError({ code: 'BAD_REQUEST', message: error.message });
+    }
   }
   throw error;
 }
@@ -117,7 +122,7 @@ async function loadSubjectOrThrow(
   owner: CustomRouterOwner,
   slug: string
 ): Promise<CustomRouterBenchmarkSubject> {
-  return loadCustomRouterBenchmarkSubject({ owner, slug }).catch(routerNotFoundError);
+  return loadCustomRouterBenchmarkSubject({ owner, slug }).catch(customRouterBenchmarkError);
 }
 
 function workerRef(subject: CustomRouterBenchmarkSubject) {
@@ -276,7 +281,7 @@ export const customRouterBenchmarksRouter = createTRPCRouter({
         });
         if (!result.ok) throw paidBenchmarkError(result);
         return result.body;
-      }).catch(routerNotFoundError);
+      }).catch(customRouterBenchmarkError);
     }),
 
   /** Per-case progress and spend for this pool's current or named request. */

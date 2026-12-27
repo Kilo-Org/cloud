@@ -154,6 +154,7 @@ describe('GET /api/models/up', () => {
     await GET(makeRequest());
 
     const query = String(fetchSpy.mock.calls[0][1].body);
+    expect(query).toContain('FROM o11y_api_metrics');
     expect(query).toContain("blob2 IN ('poolside/laguna-s-2.1', 'minimax/minimax-m3')");
   });
 

@@ -12,6 +12,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Skeleton } from '@/components/ui/skeleton';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { LANDING_URL } from '@kilocode/web-shared/lib/constants';
+import { USER_DATA_EXPORT_ARCHIVE_FILENAME } from '@kilocode/uts-contracts';
 import { formatBytes } from '@/lib/kiloclaw/instance-display';
 import { useRawTRPCClient, useTRPC } from '@/lib/trpc/utils';
 import {
@@ -51,7 +52,7 @@ function formatExportTimestamp(isoTimestamp: string): string {
 function triggerBrowserDownload(url: string) {
   const anchor = document.createElement('a');
   anchor.href = url;
-  anchor.download = 'kilo-data-export.jsonl.gz';
+  anchor.download = USER_DATA_EXPORT_ARCHIVE_FILENAME;
   anchor.rel = 'noopener noreferrer';
   document.body.appendChild(anchor);
   anchor.click();

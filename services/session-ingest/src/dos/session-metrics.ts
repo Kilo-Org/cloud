@@ -1,6 +1,7 @@
 import type { SessionDataItem } from '../types/session-sync';
 import {
-  KNOWN_SESSION_PLATFORMS,
+  UNKNOWN_SESSION_PLATFORM,
+  normalizeSessionMetricsPlatform,
   type SessionMetricsParams,
   type TerminationReasons,
 } from '@kilocode/worker-utils';
@@ -86,7 +87,7 @@ function freshAccumulator(): Accumulator {
     totalCost: 0,
     compactionCount: 0,
     autoCompactionCount: 0,
-    platform: 'unknown',
+    platform: UNKNOWN_SESSION_PLATFORM,
   };
 }
 
@@ -106,14 +107,6 @@ export const MAX_ASSISTANT_COST_USD = 1000;
 export function clampAssistantCostUsd(cost: number): number {
   if (!Number.isFinite(cost) || cost <= 0) return 0;
   return Math.min(cost, MAX_ASSISTANT_COST_USD);
-}
-
-const KNOWN_SESSION_PLATFORM_SET: ReadonlySet<string> = new Set(KNOWN_SESSION_PLATFORMS);
-
-function normalizeMetricsPlatform(platform: string): string {
-  if (KNOWN_SESSION_PLATFORM_SET.has(platform)) return platform;
-  const normalized = platform.trim().toLowerCase();
-  return KNOWN_SESSION_PLATFORM_SET.has(normalized) ? normalized : 'unknown';
 }
 
 type MetricsSkipCategory =
@@ -136,7 +129,7 @@ function recordSkip(counts: MetricsSkipCounts, category: MetricsSkipCategory): v
 function processKiloMeta(acc: Accumulator, raw: unknown): MetricsSkipCategory | null {
   const parsed = storedKiloMetaSchema.safeParse(raw);
   if (!parsed.success) return 'invalid_kilo_meta';
-  if (parsed.data.platform) acc.platform = normalizeMetricsPlatform(parsed.data.platform);
+  if (parsed.data.platform) acc.platform = normalizeSessionMetricsPlatform(parsed.data.platform);
   return null;
 }
 

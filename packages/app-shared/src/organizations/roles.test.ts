@@ -2,10 +2,12 @@ import { describe, expect, it } from 'vitest';
 
 import {
   assignableOrganizationRoles,
+  ATTRIBUTION_ORGANIZATION_ROLES,
   canManageOrganization,
   canManageOrganizationBilling,
   canManageOrganizationOwners,
   invitableOrganizationRoles,
+  isAttributionOrganizationRole,
   ORGANIZATION_BILLING_ROLES,
   ORGANIZATION_MANAGE_ROLES,
   ORGANIZATION_PARENT_ACCESS_ROLES,
@@ -19,6 +21,22 @@ import {
 describe('ORGANIZATION_ROLES', () => {
   it('is exactly owner, admin, member, billing_manager', () => {
     expect(ORGANIZATION_ROLES).toEqual(['owner', 'admin', 'member', 'billing_manager']);
+  });
+});
+
+describe('ATTRIBUTION_ORGANIZATION_ROLES', () => {
+  it('is exactly owner and member', () => {
+    expect(ATTRIBUTION_ORGANIZATION_ROLES).toEqual(['owner', 'member']);
+  });
+});
+
+describe('isAttributionOrganizationRole', () => {
+  it('admits owner and member only', () => {
+    expect(isAttributionOrganizationRole('owner')).toBe(true);
+    expect(isAttributionOrganizationRole('member')).toBe(true);
+    expect(isAttributionOrganizationRole('admin')).toBe(false);
+    expect(isAttributionOrganizationRole('billing_manager')).toBe(false);
+    expect(isAttributionOrganizationRole(undefined)).toBe(false);
   });
 });
 

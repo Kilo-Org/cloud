@@ -5023,7 +5023,10 @@
       "myUsageNotice": "{{organization}} இல் என் பயன்பாட்டைப் பார்க்கிறீர்கள்.",
       "thisOrganization": "இந்த நிறுவனம்",
       "viewOrgWide": "நிறுவனம் முழுவதற்குமான பயன்பாட்டைக் காண்க"
-    }
+    },
+    "topProjects": "முன்னணி திட்டங்கள்",
+    "topUsers": "முன்னணி பயனர்கள்",
+    "unattributed": "ஒதுக்கப்படாதது"
   },
   "integrations": {
     "title": "ஒருங்கிணைப்புகள்",

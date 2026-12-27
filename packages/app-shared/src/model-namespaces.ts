@@ -19,6 +19,9 @@ export const KILOCLAW_KILO_PROVIDER_PREFIX = 'kilocode/';
 /** The namespace reserved for models the platform routes itself. */
 export const KILO_AUTO_MODEL_NAMESPACE_PREFIX = 'kilo-auto/';
 
+/** Latest-model aliases are `~`-prefixed model ids whose target moves. */
+export const LATEST_ALIAS_PREFIX = '~';
+
 /**
  * Canonical Auto-model tier ids and display names. The gateway catalog, the
  * organization auto id, and client-side translation metadata derive from this

@@ -25,7 +25,7 @@ function toIsoString(value: string | Date): string {
   return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
 }
 
-function toNullableIsoString(value: string | Date | null): string | null {
+export function toNullableIsoString(value: string | Date | null): string | null {
   return value === null ? null : toIsoString(value);
 }
 

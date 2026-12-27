@@ -5211,7 +5211,10 @@
       "myUsageNotice": "Вы просматриваете «Моё использование» в {{organization}}.",
       "thisOrganization": "эта организация",
       "viewOrgWide": "Просмотреть использование всей организации"
-    }
+    },
+    "topProjects": "Топ проектов",
+    "topUsers": "Топ пользователей",
+    "unattributed": "Не отнесено"
   },
   "integrations": {
     "title": "Интеграции",

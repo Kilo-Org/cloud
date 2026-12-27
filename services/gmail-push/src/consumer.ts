@@ -4,6 +4,11 @@ import {
   STS_KILOCLAW_PLATFORM_GMAIL_HISTORY_WRITE,
   STS_KILOCLAW_PLATFORM_STATUS_READ,
 } from '@kilocode/sts-contracts';
+import {
+  PLATFORM_RUNNING_STATUS,
+  PlatformGatewayTokenResponseSchema,
+  PlatformStatusResponseSchema,
+} from '@kilocode/worker-utils';
 import { PlatformCredentialError, kiloclawPlatformCredential } from './platform-auth';
 import { parseQueueTraceContext, traceHeaders, type TraceContext } from './trace';
 import type { AppEnv, GmailPushQueueMessage } from './types';
@@ -213,21 +218,25 @@ async function processMessage(
       return;
     }
 
-    let status: {
-      flyAppName: string | null;
-      flyMachineId: string | null;
-      sandboxId: string | null;
-      status: string | null;
-      gmailNotificationsEnabled: boolean;
-    };
+    let statusJson: unknown;
     try {
-      status = await statusRes.json();
+      statusJson = await statusRes.json();
     } catch (error) {
       discardTokenResponse();
       throw error;
     }
 
-    if (!status.flyAppName || !status.flyMachineId || status.status !== 'running') {
+    const parsedStatus = PlatformStatusResponseSchema.safeParse(statusJson);
+    if (!parsedStatus.success) {
+      discardTokenResponse();
+      console.warn(`[gmail-push] Invalid status response for user ${userId}, retrying`);
+      await retryWithBackoff(env, msg, attempt);
+      message.ack();
+      return;
+    }
+    const status = parsedStatus.data;
+
+    if (!status.flyAppName || !status.flyMachineId || status.status !== PLATFORM_RUNNING_STATUS) {
       discardTokenResponse();
       console.warn(`[gmail-push] Machine not running for user ${userId}, retrying`);
       await retryWithBackoff(env, msg, attempt);
@@ -256,7 +265,24 @@ async function processMessage(
       return;
     }
 
-    const { gatewayToken }: { gatewayToken: string } = await tokenRes.json();
+    let tokenJson: unknown;
+    try {
+      tokenJson = await tokenRes.json();
+    } catch {
+      console.error(`[gmail-push] Failed to parse gateway token response for user ${userId}`);
+      await retryWithBackoff(env, msg, attempt);
+      message.ack();
+      return;
+    }
+
+    const parsedToken = PlatformGatewayTokenResponseSchema.safeParse(tokenJson);
+    if (!parsedToken.success) {
+      console.warn(`[gmail-push] Invalid gateway token response for user ${userId}, retrying`);
+      await retryWithBackoff(env, msg, attempt);
+      message.ack();
+      return;
+    }
+    const gatewayToken = parsedToken.data.gatewayToken;
 
     // Forward push body to controller
     const machineUrl = `https://${status.flyAppName}.fly.dev`;

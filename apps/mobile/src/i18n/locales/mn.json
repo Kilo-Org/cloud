@@ -5023,7 +5023,10 @@
       "myUsageNotice": "Та {{organization}} дахь Миний ашиглалтыг харж байна.",
       "thisOrganization": "энэ байгууллага",
       "viewOrgWide": "Байгууллагын хэмжээнд ашиглалтыг харах"
-    }
+    },
+    "topProjects": "Их ашигласан төслүүд",
+    "topUsers": "Их ашигласан хэрэглэгчид",
+    "unattributed": "Хуваарилагдаагүй"
   },
   "integrations": {
     "title": "Интеграцууд",

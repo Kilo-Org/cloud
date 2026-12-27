@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  DIRECT_BYOK_PROVIDER_IDS,
+  isByokPrivateProviderId,
+  isDirectByokModelId,
   normalizeInferenceProviderId,
   normalizeInferenceProviderIds,
 } from './model-access-providers';
@@ -54,5 +57,18 @@ describe('normalizeInferenceProviderIds', () => {
     expect(normalizeInferenceProviderIds(['openai', 'openai/gpt-4o', ' OpenAI '])).toEqual([
       'openai',
     ]);
+  });
+});
+
+describe('model access provider ids', () => {
+  it('matches direct BYOK and private provider model ids through one predicate', () => {
+    for (const providerId of DIRECT_BYOK_PROVIDER_IDS) {
+      expect(isDirectByokModelId(`${providerId}/model`)).toBe(true);
+    }
+    expect(isDirectByokModelId('private-a1b2c3d4e5/acme/coder')).toBe(true);
+    expect(isDirectByokModelId('anthropic/claude-sonnet-4')).toBe(false);
+    expect(isDirectByokModelId(undefined)).toBe(false);
+    expect(isByokPrivateProviderId('private-a1b2c3d4e5')).toBe(true);
+    expect(isByokPrivateProviderId('anthropic')).toBe(false);
   });
 });

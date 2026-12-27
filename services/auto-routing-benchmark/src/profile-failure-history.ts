@@ -3,13 +3,19 @@ import {
   type AutoRouter,
   type BenchmarkPair,
 } from '@kilocode/auto-routing-contracts';
-import { and, eq, sql, type SQL } from 'drizzle-orm';
+import { and, eq, getTableColumns, sql, type SQL } from 'drizzle-orm';
 import type { BatchItem } from 'drizzle-orm/batch';
 import { drizzle, type DrizzleD1Database } from 'drizzle-orm/d1';
-import { benchmarkProfiles, type caseResults, profileAttemptHistory } from './db-schema';
-import { isUsableGradedResult, usableGradedResultSql } from './case-reuse-predicates';
+import { benchmarkProfiles, caseResults, profileAttemptHistory } from './db-schema';
+import {
+  deciderRunScopeSql,
+  isUsableGradedResult,
+  usableGradedResultSql,
+} from './case-reuse-predicates';
 import { liveBenchmarkChunksExistSql } from './profile-entry-claims';
 import {
+  GATEWAY_MISCONFIGURED_FAILURE_CLASS,
+  gatewayMisconfiguredProfileFailureAssignments,
   profileFailureAssignments,
   profileFailureResetAssignments,
   type ProfileFailure,
@@ -39,39 +45,30 @@ import { variantToStorage } from './reasoning-effort';
 export const PROFILE_ATTEMPT_OUTCOMES = ['progress', 'failed', 'reset'] as const;
 export type ProfileAttemptOutcome = (typeof PROFILE_ATTEMPT_OUTCOMES)[number];
 
+export type CaseResultRow = typeof caseResults.$inferSelect;
+
+/** Every `case_results` column in schema declaration order. */
+export const CASE_RESULT_COLUMNS = Object.keys(
+  getTableColumns(caseResults)
+) as readonly (keyof CaseResultRow)[];
+
+const CASE_RESULT_IDENTITY_COLUMNS = new Set<string>([
+  'run_id',
+  'model',
+  'variant',
+  'case_id',
+  'rep',
+]);
+
 /**
  * Every `case_results` column a prior result copy preserves: both reuse paths copy the
  * source row column for column and only replace `run_id`. Identity columns
  * (run_id/model/variant/case_id/rep) are compared separately, so two rows are the same
- * stored measurement exactly when these values are equal. A test pins this list to the
- * schema so a future result column cannot silently escape copy detection.
+ * stored measurement exactly when these values are equal.
  */
-export const COPIED_CASE_RESULT_COLUMNS = [
-  'route_key',
-  'score',
-  'latency_ms',
-  'cost_usd',
-  'input_tokens',
-  'cached_input_tokens',
-  'output_tokens',
-  'reasoning_tokens',
-  'error',
-  'fallback_reason',
-  'route_hit',
-  'retried',
-  'exit_code',
-  'output_prefix',
-  'event_count',
-  'last_event_types',
-  'tool_calls',
-  'tool_names',
-  'step_count',
-  'final_finish_reason',
-  'timed_out',
-  'prompt_revision',
-] as const;
-
-export type CaseResultRow = typeof caseResults.$inferSelect;
+export const COPIED_CASE_RESULT_COLUMNS = CASE_RESULT_COLUMNS.filter(
+  column => !CASE_RESULT_IDENTITY_COLUMNS.has(column)
+);
 
 /** A case result that is a real measurement: a wrong answer (score 0) is still valid. */
 export function isValidNewCaseResult(
@@ -116,10 +113,7 @@ export const COPIED_VALID_CASE_SLOTS_SQL = `WITH run_pairs(model, variant) AS MA
   CROSS JOIN run_pairs AS pair
   CROSS JOIN case_results AS prev
   CROSS JOIN case_results AS curr
-  WHERE prev_run.router = ?
-    AND prev_run.engine_identity = ?
-    AND prev_run.kind = 'decider'
-    AND prev_run.status IN ('completed', 'failed')
+  WHERE ${deciderRunScopeSql({ runAlias: 'prev_run', routerSql: '?', engineIdentitySql: '?' })}
     AND (prev_run.started_at, prev_run.id) < (
       SELECT started_at, id FROM benchmark_runs WHERE id = ?
     )
@@ -564,24 +558,16 @@ export async function settleProfileRunAttempts(
         updates.push(
           orm
             .update(benchmarkProfiles)
-            .set({
-              status: 'failed',
-              failure_class: 'server_misconfigured',
-              failure_reason: attempt.failure.reason.slice(
-                0,
-                BENCHMARK_PROFILE_FAILURE_REASON_MAX_LENGTH
-              ),
-              completed_at: nowIso,
-              updated_at: nowIso,
-              retry_after: sql`strftime('%Y-%m-%dT%H:%M:%fZ', ${nowIso}, '+1 hour')`,
-            })
+            .set(gatewayMisconfiguredProfileFailureAssignments(attempt.failure, nowIso))
             .where(ownedProfile())
         );
       }
       settled.push({
         entry: attempt.entry,
         outcome: 'skip',
-        reason: attempt.gatewayMisconfigured ? 'server_misconfigured' : classification.reason,
+        reason: attempt.gatewayMisconfigured
+          ? GATEWAY_MISCONFIGURED_FAILURE_CLASS
+          : classification.reason,
         freshValid,
         copiedValid,
         permanent: false,
@@ -614,8 +600,9 @@ export async function settleProfileRunAttempts(
           .update(benchmarkProfiles)
           .set({
             ...profileFailureResetAssignments,
-            ...profileFailureAssignments(attempt.failure, nowIso, 0),
-            ...(attempt.gatewayMisconfigured ? { failure_class: 'server_misconfigured' } : {}),
+            ...(attempt.gatewayMisconfigured
+              ? gatewayMisconfiguredProfileFailureAssignments(attempt.failure, nowIso, 0)
+              : profileFailureAssignments(attempt.failure, nowIso, 0)),
           })
           .where(ownedProfile())
       );

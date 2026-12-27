@@ -61,6 +61,7 @@ import {
   modelSummaries,
   PARKED_REQUESTED_AT,
   pendingDeciderOutputs,
+  PAID_BENCHMARK_ACTIVE_REQUEST_STATUSES_SQL,
   profileRemeasures,
   routingTableCandidates,
   routingTables,
@@ -84,6 +85,7 @@ import {
   PAID_CASE_UNUSABLE_REASON,
   canonicalRequestCaseDisplayTransitionSql,
   canonicalTerminalRequestCaseValuesSql,
+  liveRequestCaseRunJoinSql,
   mutableRequestCaseDisplayGuardSql,
   platformCoverageStatements,
   recoverablePendingOutputPayloadSql,
@@ -110,6 +112,7 @@ import {
   type ProfileFailure,
 } from './profile-failure';
 import {
+  CASE_RESULT_COLUMNS,
   copiedValidCaseSlotsStatement,
   parseCopiedValidCaseSlots,
   type CopiedCaseSlotRow,
@@ -772,36 +775,6 @@ export async function getRunWithModels(
   return { run, models };
 }
 
-const CASE_RESULT_COLUMNS = [
-  'run_id',
-  'model',
-  'variant',
-  'case_id',
-  'route_key',
-  'score',
-  'latency_ms',
-  'cost_usd',
-  'input_tokens',
-  'cached_input_tokens',
-  'output_tokens',
-  'reasoning_tokens',
-  'error',
-  'fallback_reason',
-  'route_hit',
-  'retried',
-  'exit_code',
-  'output_prefix',
-  'event_count',
-  'last_event_types',
-  'tool_calls',
-  'tool_names',
-  'step_count',
-  'final_finish_reason',
-  'rep',
-  'timed_out',
-  'prompt_revision',
-] as const satisfies readonly (keyof CaseResultRow)[];
-
 /**
  * Copy SELECT list for every CASE_RESULT_COLUMNS field, replacing the destination
  * run_id expression while preserving the canonical column order.
@@ -1246,7 +1219,9 @@ export async function listPaidRequestCasePlan(
  * Rows come from this owner's request for this router and engine identity only, across all
  * repetitions (a reopen is not repetition-scoped), and only while the request is `preparing` or
  * `active`. A pair whose request cases are all terminal (`reused`, `done`, `failed`, `paused`)
- * is not waiting: it falls back to the registry row alone.
+ * is not waiting: it falls back to the registry row alone. A queued/running display row is
+ * still owed only while its canonical `benchmark_case_runs` row is missing or live, so a stale
+ * mirror never keeps an already-settled pair waiting.
  */
 export async function listPaidRequestedPairs(
   db: D1Database,
@@ -1259,15 +1234,18 @@ export async function listPaidRequestedPairs(
   }
 ): Promise<Set<string>> {
   if (input.models.length === 0) return new Set();
+  const runJoin = liveRequestCaseRunJoinSql('rq', 'case_run');
   const rows = await db
     .prepare(
       `SELECT DISTINCT rq.model, rq.variant
       FROM paid_benchmark_requests AS req
       JOIN paid_benchmark_request_cases AS rq ON rq.request_id = req.id
+      LEFT JOIN benchmark_case_runs AS case_run ON ${runJoin}
       WHERE req.owner_type = ? AND req.owner_id = ? AND req.router = ?
-        AND req.engine_identity = ? AND req.status IN ('preparing', 'active')
+        AND req.engine_identity = ? AND req.status IN ${PAID_BENCHMARK_ACTIVE_REQUEST_STATUSES_SQL}
         AND rq.model IN (SELECT value FROM json_each(?))
-        AND rq.status IN ('queued', 'running')`
+        AND rq.status IN ('queued', 'running')
+        AND (case_run.status IS NULL OR case_run.status IN ('queued', 'running'))`
     )
     .bind(
       input.ownerType === 'org' ? 'organization' : 'user',
@@ -2008,7 +1986,6 @@ export function queuePaidCancellationIntentStatements(
   targets: readonly PaidCaseCancelTarget[],
   now: number = Date.now()
 ): D1PreparedStatement[] {
-  const at = new Date(now).toISOString();
   return targets.map(target =>
     db
       .prepare(
@@ -2035,8 +2012,8 @@ export function queuePaidCancellationIntentStatements(
         target.generation.runId,
         target.generation.token,
         now,
-        at,
-        at,
+        now,
+        now,
         target.key.engineIdentity,
         target.key.model,
         target.key.variant,
@@ -2129,7 +2106,7 @@ export async function listPendingPaidCancellations(
         AND execution.token = cancellation.executor_token
       WHERE cancellation.status = 'pending' AND cancellation.available_at <= ?
         ${predicates.length > 0 ? `AND ${predicates.join(' AND ')}` : ''}
-      ORDER BY cancellation.created_at LIMIT ?`
+      ORDER BY cancellation.available_at, cancellation.created_at LIMIT ?`
     )
     .bind(now, ...scopeBindings, Math.min(Math.max(limit, 1), 32))
     .all<PaidCancellationIntent>();
@@ -2139,18 +2116,19 @@ export async function listPendingPaidCancellations(
 export async function markPaidCancellationDelivered(
   db: D1Database,
   intent: PaidCancellationIntent,
-  error: string | null = null
+  error: string | null = null,
+  now: number = Date.now()
 ): Promise<void> {
   await db
     .prepare(
       `UPDATE paid_benchmark_cancellations
       SET status = 'delivered', delivered_at = ?, updated_at = ?, last_error = ?
       WHERE engine_identity = ? AND model = ? AND variant = ? AND rep = ? AND case_id = ?
-        AND generation = ?`
+        AND generation = ? AND status = 'pending'`
     )
     .bind(
-      Date.now(),
-      new Date().toISOString(),
+      now,
+      now,
       error,
       intent.engine_identity,
       intent.model,
@@ -2179,7 +2157,7 @@ export async function deferPaidCancellation(
     )
     .bind(
       now + delayMs,
-      new Date(now).toISOString(),
+      now,
       error.slice(0, 500),
       intent.engine_identity,
       intent.model,
@@ -3297,7 +3275,9 @@ export async function markProfilesRunningForRun(
   if (entries.length === 0) return [];
   const orm = drizzle(db);
   const router = current.router ?? 'efficient';
-  const activePlatformRequested = activePlatformRequestedProfileCondition();
+  const activePlatformRequested = sql.raw(
+    `(${activePlatformRequestedProfileSql('benchmark_profiles')})`
+  );
   // Returns the entries this run actually claimed, in input order. An entry
   // already claimed by another run updates 0 rows and is dropped, so the pair
   // is measured once instead of being benchmarked (and billed) twice.
@@ -3396,28 +3376,12 @@ export async function markProfilesRunningForRun(
   return entries.filter((_, index) => claimed[index]);
 }
 
-function activePlatformRequestedProfileCondition() {
-  return sql`(
-    ${benchmarkProfiles.platform_requested} = 1
-    AND ${benchmarkProfiles.requested_at} > ${PARKED_REQUESTED_AT}
-    AND (
-      (${sql.raw(readyProfileSql('benchmark_profiles'))})
-      OR COALESCE(
-        ${benchmarkProfiles.requested_at} >= (
-          SELECT cutover_at FROM benchmark_cutover WHERE id = 1
-        ),
-        1
-      ) = 1
-    )
-  )`;
-}
-
 function readyProfileForRemeasure(allowParkedPlatform = false) {
   const activePlatformGuard = allowParkedPlatform
     ? sql``
     : sql`AND (
         ${benchmarkProfiles.platform_requested} = 0
-        OR ${activePlatformRequestedProfileCondition()}
+        OR ${sql.raw(`(${activePlatformRequestedProfileSql('benchmark_profiles')})`)}
       )`;
   return sql`EXISTS (
     SELECT 1 FROM ${benchmarkProfiles}
@@ -4018,7 +3982,7 @@ export async function listQueuedRemeasures(
           : undefined,
         sql.raw(readyProfileSql('benchmark_profiles')),
         queue === 'platform'
-          ? activePlatformRequestedProfileCondition()
+          ? sql.raw(`(${activePlatformRequestedProfileSql('benchmark_profiles')})`)
           : eq(benchmarkProfiles.user_requested, true)
       )
     )

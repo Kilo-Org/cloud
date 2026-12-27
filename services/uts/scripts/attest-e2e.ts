@@ -34,9 +34,9 @@
  * logs under a new temporary directory, prints a PASS or FAIL line per check, and stops its Workers
  * when it ends, also on SIGINT (exit 130) or SIGTERM (exit 143).
  */
-import { type ChildProcess, spawn } from 'node:child_process';
+import type { ChildProcess } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { createWriteStream, mkdirSync, mkdtempSync } from 'node:fs';
+import { mkdirSync, mkdtempSync } from 'node:fs';
 import { type IncomingMessage, type Server, createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -64,6 +64,13 @@ import {
   standInAppAttestDevice,
 } from './attest-standins';
 import { openE2eStore } from './e2e-store';
+import {
+  type SpawnGuard,
+  createSpawnGuard,
+  startWorker,
+  stopWorker,
+  waitForHttp as waitForHttpPoll,
+} from './e2e-worker';
 
 const PORT = z.coerce
   .number()
@@ -105,7 +112,7 @@ function log(step: string, detail: unknown): void {
   console.log(`${step.padEnd(52)} ${typeof detail === 'string' ? detail : JSON.stringify(detail)}`);
 }
 
-type Worker = { label: string; child: ChildProcess; lines: string[] };
+type Worker = { label: string; child: ChildProcess; lines: string[]; guard: SpawnGuard };
 const workers: Worker[] = [];
 let google: Server | undefined;
 let admin: pg.Client | undefined;
@@ -119,11 +126,12 @@ function startMint(
 ): Worker {
   if (cleaning !== undefined) throw new Error('the run is stopping');
   const lines: string[] = [];
-  const file = createWriteStream(join(LOGS, `${label}.log`), { flags: 'a' });
   const varArgs = Object.entries(vars).flatMap(([name, value]) => ['--var', `${name}:${value}`]);
-  const child = spawn(
-    './node_modules/.bin/wrangler',
-    [
+  const guard = createSpawnGuard();
+  const child = startWorker({
+    label,
+    cwd: UTS_DIR,
+    args: [
       'dev',
       '-c',
       'wrangler.dev.jsonc',
@@ -135,63 +143,28 @@ function startMint(
       join(WORK, `${label}-state`),
       ...varArgs,
     ],
-    {
-      cwd: UTS_DIR,
-      detached: true,
-      stdio: ['ignore', 'pipe', 'pipe'],
-      env: {
-        ...process.env,
-        WRANGLER_REGISTRY_PATH: join(WORK, 'registry'),
-        XDG_CONFIG_HOME: join(WORK, 'xdg'),
-        WRANGLER_SEND_METRICS: 'false',
-        CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE: urls.app,
-        CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_PAT: urls.pat,
-        CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_REPLICA: urls.reader,
-      },
-    }
-  );
-  const collect = (chunk: Buffer) => {
-    lines.push(chunk.toString());
-    file.write(chunk);
-  };
-  child.stdout?.on('data', collect);
-  child.stderr?.on('data', collect);
-  child.once('exit', () => file.end());
-  const worker = { label, child, lines };
+    env: {
+      CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE: urls.app,
+      CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_PAT: urls.pat,
+      CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_REPLICA: urls.reader,
+    },
+    workDir: WORK,
+    logFile: join(LOGS, `${label}.log`),
+    lines,
+    guard,
+  });
+  child.once('exit', () => guard.fail(new Error(`${label} exited`)));
+  const worker = { label, child, lines, guard };
   workers.push(worker);
   return worker;
 }
 
 async function waitForHttp(url: string, worker: Worker): Promise<void> {
-  for (let attempt = 0; attempt < 90; attempt += 1) {
-    if (worker.child.exitCode !== null) throw new Error(`${worker.label} exited`);
-    const answered = await fetch(url).then(
-      () => true,
-      () => false
-    );
-    if (answered) return;
-    await sleep(1000);
-  }
-  throw new Error(`${worker.label} did not answer at ${url}`);
+  await waitForHttpPoll(url, `${worker.label} did not answer at ${url}`, worker.guard);
 }
 
 async function stop(worker: Worker): Promise<void> {
-  const { child } = worker;
-  if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return;
-  const exited = new Promise<void>(done => child.once('exit', () => done()));
-  try {
-    process.kill(-child.pid, 'SIGTERM');
-  } catch {
-    // The Worker exited between the check and the signal.
-  }
-  await Promise.race([exited, sleep(5000)]);
-  if (child.exitCode === null && child.signalCode === null) {
-    try {
-      process.kill(-child.pid, 'SIGKILL');
-    } catch {
-      // The Worker exited between the check and the signal.
-    }
-  }
+  await stopWorker(worker.child, 5000);
 }
 
 function cleanup(): Promise<void> {

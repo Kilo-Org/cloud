@@ -46,6 +46,7 @@ import {
   type AnalysisResultRead,
 } from './session-result.js';
 import { maybeAutoDismissCompletedAnalysis } from './auto-dismiss.js';
+import { classifyAnalysisFailureMessage } from './failure-classification.js';
 import { trackSecurityAnalysisCompleted } from './posthog.js';
 import {
   maybeAdmitAutoRemediationForCompletedAnalysis,
@@ -119,24 +120,6 @@ export function classifyAnalysisCallback(
   return 'process';
 }
 
-function classifyAnalysisFailureText(message?: string): AutoAnalysisFailureCode | undefined {
-  const normalized = message?.toLowerCase();
-  if (!normalized) return undefined;
-  if (normalized.includes('timeout') || normalized.includes('timed out')) {
-    return 'NETWORK_TIMEOUT';
-  }
-  if (
-    normalized.includes('502') ||
-    normalized.includes('503') ||
-    normalized.includes('504') ||
-    normalized.includes('upstream') ||
-    normalized.includes('5xx')
-  ) {
-    return 'UPSTREAM_5XX';
-  }
-  return undefined;
-}
-
 function classifyStructuredAnalysisFailure(
   failure?: CallbackFailure
 ): AutoAnalysisFailureCode | undefined {
@@ -147,7 +130,7 @@ function classifyStructuredAnalysisFailure(
   ) {
     return 'NETWORK_TIMEOUT';
   }
-  return classifyAnalysisFailureText(failure?.message);
+  return classifyAnalysisFailureMessage(failure?.message);
 }
 
 export function mapAnalysisCallbackFailure(params: {
@@ -165,7 +148,7 @@ export function mapAnalysisCallbackFailure(params: {
 
   const failureCode =
     classifyStructuredAnalysisFailure(params.failure) ??
-    classifyAnalysisFailureText(params.errorMessage) ??
+    classifyAnalysisFailureMessage(params.errorMessage) ??
     'START_CALL_AMBIGUOUS';
   return { errorMessage: errorMessage ?? 'Analysis failed', failureCode };
 }

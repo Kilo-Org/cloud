@@ -1,4 +1,5 @@
 import type { Organization } from '@kilocode/db/schema';
+import { KILO_AUTO_MODEL_NAMESPACE_PREFIX } from '@kilocode/app-shared/organizations/model-access';
 import type { OrganizationAutoModelSettings } from '@kilocode/web-shared/lib/organizations/organization-types';
 import type { GatewayChatApiKind } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import { getEnhancedOpenRouterModels } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter';
@@ -713,7 +714,7 @@ export async function validateOrganizationAutoTarget(
     modelAllowList: getEnforcedModelAllowList(organization),
   };
 
-  if (normalizedModelId.startsWith('kilo-auto/')) {
+  if (normalizedModelId.startsWith(KILO_AUTO_MODEL_NAMESPACE_PREFIX)) {
     if (!isOrganizationAutoTargetModel(normalizedModelId)) {
       return {
         kind: 'error',

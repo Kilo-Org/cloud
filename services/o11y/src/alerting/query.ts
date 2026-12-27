@@ -13,6 +13,7 @@ import {
   API_METRICS_BLOB_COLUMNS,
   API_METRICS_DOUBLE_COLUMNS,
 } from '@kilocode/app-shared/observability';
+import { O11Y_API_METRICS_DATASET } from '@kilocode/sts-contracts';
 import { readO11yAnalyticsToken, type O11ySecretsEnv } from '../secrets';
 
 export { AlertingModelIdSchema as ModelIdSchema } from '@kilocode/app-shared/observability';
@@ -189,7 +190,7 @@ export async function queryErrorRates(
 			${BLOB.clientName} AS client_name,
 			SUM(_sample_interval * IF(${BLOB.isError} = '1', 1, 0)) AS weighted_errors,
 			SUM(_sample_interval) AS weighted_total
-		FROM o11y_api_metrics
+		FROM ${O11Y_API_METRICS_DATASET}
 		WHERE timestamp > NOW() - INTERVAL '${windowMinutes}' MINUTE
 			AND ${BLOB.userByok} = '0'
 			${modelFilter}
@@ -231,7 +232,7 @@ export async function queryErrorRateBaseline(
 			SUM(IF(timestamp > NOW() - INTERVAL '3' DAY AND ${BLOB.isError} = '1', _sample_interval, 0)) AS weighted_errors_3d,
 			SUM(IF(timestamp > NOW() - INTERVAL '7' DAY, _sample_interval, 0)) AS weighted_total_7d,
 			SUM(IF(timestamp > NOW() - INTERVAL '7' DAY AND ${BLOB.isError} = '1', _sample_interval, 0)) AS weighted_errors_7d
-		FROM o11y_api_metrics
+		FROM ${O11Y_API_METRICS_DATASET}
 		WHERE ${BLOB.resolvedModel} = '${modelValue}' AND timestamp > NOW() - INTERVAL '7' DAY
 		FORMAT JSON
 	`;
@@ -313,7 +314,7 @@ export async function queryTtfbExceedRatesByThresholds(
 			${BLOB.clientName} AS client_name,
 			SUM(_sample_interval * IF(${slowPredicate}, 1, 0)) AS weighted_slow,
 			SUM(_sample_interval) AS weighted_total
-		FROM o11y_api_metrics
+		FROM ${O11Y_API_METRICS_DATASET}
 		WHERE timestamp > NOW() - INTERVAL '${windowMinutes}' MINUTE
 			AND ${BLOB.isError} = '0'
 			AND ${BLOB.userByok} = '0'
@@ -349,7 +350,7 @@ export async function queryTtfbBaseline(
 			quantileExactWeighted(0.95)(${DOUBLE.ttfbMs}, _sample_interval) AS p95_ttfb,
 			quantileExactWeighted(0.99)(${DOUBLE.ttfbMs}, _sample_interval) AS p99_ttfb,
 			SUM(_sample_interval) AS weighted_total
-		FROM o11y_api_metrics
+		FROM ${O11Y_API_METRICS_DATASET}
 		WHERE ${BLOB.resolvedModel} = '${modelValue}' AND ${BLOB.isError} = '0'
 			AND timestamp > NOW() - INTERVAL '3' DAY
 		FORMAT JSON

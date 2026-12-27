@@ -281,6 +281,9 @@ describe('followSession', () => {
     // A finished session is never followed.
     mocks.systemAllowed = true;
     expect(followSession({ ...RUNNING, status: 'idle' }, CTX, NOW)).toBe('refused');
+    expect(followSession({ ...RUNNING, status: 'idle', failure: 'provider' }, CTX, NOW)).toBe(
+      'refused'
+    );
 
     expect(mocks.start).not.toHaveBeenCalled();
   });
@@ -882,6 +885,17 @@ describe('dismissFinishedSessionCard', () => {
 
     expect(live.end).not.toHaveBeenCalled();
     expect(finished.end).toHaveBeenCalledWith('immediate', undefined, expect.any(Date), undefined);
+  });
+
+  it('dismisses an active failed card at once when its session opens', () => {
+    const failed = fakeActivity('native-5', { sessionId: 'session-5', statusKind: 'failed' });
+    mocks.instances = [failed];
+    discoverSessionCards();
+
+    dismissFinishedSessionCard('session-5');
+
+    expect(failed.end).toHaveBeenCalledWith('immediate', undefined, expect.any(Date), undefined);
+    expect(isSessionFollowed('session-5')).toBe(false);
   });
 
   it('drops the press state of the dismissed card', async () => {

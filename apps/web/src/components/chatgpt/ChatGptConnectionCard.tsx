@@ -30,6 +30,12 @@ import {
 import type { OpenAiChatGptStatus } from '@/lib/openai-chatgpt/status';
 import { signInMethodChangeErrorMessage } from '@/lib/auth/sign-in-method-change-codes';
 import {
+  SHARED_AUTH_ERRORS,
+  STANDARD_OAUTH_ERRORS,
+  canonicalAuthErrorCode,
+  type AuthErrorBody,
+} from '@/components/auth/auth-error-classification';
+import {
   SignInMethodCodeDialog,
   type SignInMethodChallenge,
 } from '@/components/profile/SignInMethodCodeDialog';
@@ -94,6 +100,62 @@ export type ChatGptConnectionCardViewProps = {
   copy: ChatGptConnectionCardCopy;
 };
 
+/** Common OAuth authorization-endpoint errors returned by the ChatGPT provider. */
+const OAUTH_PROVIDER_ERROR_MESSAGES: Readonly<Record<string, string>> = {
+  login_required: 'Sign in to ChatGPT to complete the connection, then try again.',
+  consent_required: 'Allow access to your ChatGPT account to connect it, then try again.',
+  interaction_required: 'ChatGPT needs one more step before connecting. Try again.',
+  account_selection_required: 'Choose the ChatGPT account to connect, then try again.',
+  invalid_request: 'OpenAI could not complete the connection request. Try again.',
+  unauthorized_client: 'OpenAI did not allow this app to connect. Try again or contact support.',
+  unsupported_response_type:
+    'OpenAI does not support this connection request. Contact support if the problem continues.',
+  invalid_scope: 'The requested ChatGPT permissions are not available. Try again.',
+  server_error: 'OpenAI had a temporary problem completing the connection. Try again in a moment.',
+  temporarily_unavailable: 'OpenAI is temporarily unavailable. Try again in a moment.',
+  invalid_grant: 'The ChatGPT connection request expired. Try again.',
+};
+
+function authErrorBodyMessage(body: AuthErrorBody): string | undefined {
+  switch (body.kind) {
+    case 'text':
+      return body.text;
+    case 'with-support-link':
+      return `${body.before}contact support${body.after}`;
+    case 'signup-step-up':
+      return 'To create your account, continue with a different sign-in method.';
+    case 'admission-required':
+      return body.webText;
+    case 'sign-in-method-change':
+      return signInMethodChangeErrorMessage(body.code);
+  }
+}
+
+function canonicalAuthErrorMessage(code: string): string | undefined {
+  const canonicalCode = canonicalAuthErrorCode(code);
+  if (canonicalCode === 'BLOCKED') {
+    return 'This account is blocked. Contact support if you believe this is a mistake.';
+  }
+  // Signup/account-recovery errors can come back from the linking step, but
+  // their shared sign-in copy is wrong for a connection failure: fall back to
+  // the card's connection-specific message instead.
+  if (canonicalCode === 'SIGNUP-UNAVAILABLE' || canonicalCode === 'USER-NOT-FOUND') {
+    return undefined;
+  }
+  if (Object.hasOwn(SHARED_AUTH_ERRORS, canonicalCode)) {
+    return authErrorBodyMessage(
+      SHARED_AUTH_ERRORS[canonicalCode as keyof typeof SHARED_AUTH_ERRORS].body
+    );
+  }
+  if (Object.hasOwn(STANDARD_OAUTH_ERRORS, canonicalCode)) {
+    const descriptor = STANDARD_OAUTH_ERRORS[canonicalCode];
+    if (descriptor) {
+      return authErrorBodyMessage(descriptor.body);
+    }
+  }
+  return undefined;
+}
+
 /** The declined/failed authorization copy, keyed by the returned error code. */
 function openAiChatGptAuthErrorMessage(code: string, fallbackMessage: string): string {
   const signInMethodChangeMessage = signInMethodChangeErrorMessage(code);
@@ -105,6 +167,16 @@ function openAiChatGptAuthErrorMessage(code: string, fallbackMessage: string): s
   }
   if (code === 'TURNSTILE_REQUIRED') {
     return 'ChatGPT was not connected in time. Try again.';
+  }
+  const canonicalMessage = canonicalAuthErrorMessage(code);
+  if (canonicalMessage) {
+    return canonicalMessage;
+  }
+  if (Object.hasOwn(OAUTH_PROVIDER_ERROR_MESSAGES, code)) {
+    const providerMessage = OAUTH_PROVIDER_ERROR_MESSAGES[code];
+    if (providerMessage) {
+      return providerMessage;
+    }
   }
   return fallbackMessage;
 }
@@ -189,6 +261,61 @@ function AuthErrorAlert({ code, copy }: { code: string; copy: ChatGptConnectionC
   );
 }
 
+function connectedContent({
+  status,
+  authErrorCode,
+  isOrganization,
+  onEnabledChange,
+  isUpdatingEnabled,
+  onDisconnect,
+  isDisconnecting,
+  copy,
+}: Pick<
+  ChatGptConnectionCardViewProps,
+  | 'authErrorCode'
+  | 'isOrganization'
+  | 'onEnabledChange'
+  | 'isUpdatingEnabled'
+  | 'onDisconnect'
+  | 'isDisconnecting'
+  | 'copy'
+> & { status: OpenAiChatGptStatus }) {
+  const enabled = status.enabled !== false;
+  const showScopeNote = !copy.showScopeNoteWhenOrganization || Boolean(isOrganization);
+  return {
+    message: (
+      <div className="space-y-2">
+        {authErrorCode ? <AuthErrorAlert code={authErrorCode} copy={copy} /> : null}
+        <div className="type-body text-muted-foreground space-y-1">
+          <p>
+            Connected as {connectionIdentity(status, copy.fallbackIdentityLabel)}
+            {copy.showConnectedDate && status.connectedAt ? (
+              <span> since {formatByokDate(status.connectedAt)}</span>
+            ) : null}
+          </p>
+          {showScopeNote ? <p>{copy.scopeNote}</p> : null}
+          {enabled ? null : <p>{copy.turnedOffNote}</p>}
+        </div>
+      </div>
+    ),
+    links: <ChatGptUsageLinkView compact />,
+    actions: (
+      <div className="flex flex-wrap items-center gap-4">
+        <ChatGptEnabledSwitch
+          enabled={enabled}
+          isUpdating={isUpdatingEnabled}
+          onEnabledChange={onEnabledChange}
+        />
+        <DisconnectAction
+          copy={copy}
+          onDisconnect={onDisconnect}
+          isDisconnecting={isDisconnecting}
+        />
+      </div>
+    ),
+  };
+}
+
 function connectionContent({
   status,
   authErrorCode,
@@ -203,7 +330,11 @@ function connectionContent({
   onEnabledChange,
   isUpdatingEnabled,
   copy,
-}: ChatGptConnectionCardViewProps) {
+}: ChatGptConnectionCardViewProps): {
+  message: React.ReactNode;
+  links?: React.ReactNode;
+  actions: React.ReactNode;
+} {
   if (hasLoadError) {
     return {
       message: <p className="type-body text-muted-foreground">{copy.loadErrorMessage}</p>,
@@ -230,9 +361,22 @@ function connectionContent({
     };
   }
 
-  if (authErrorCode && status?.state !== 'connected') {
-    // A live connection has nothing to recover, and a failure alert beside
-    // 'Connected as ...' would contradict it: the card reports the connection.
+  if (authErrorCode) {
+    if (status?.state === 'connected') {
+      // A failed reconnect or account switch can return an error while the
+      // previous connection is still live; keep the connection actions and
+      // surface the failure guidance beside the connected identity.
+      return connectedContent({
+        status,
+        authErrorCode,
+        isOrganization,
+        onEnabledChange,
+        isUpdatingEnabled,
+        onDisconnect,
+        isDisconnecting,
+        copy,
+      });
+    }
     const hasStoredConnection = status?.state === 'error' || status?.state === 'reconnect_required';
     return {
       message: <AuthErrorAlert code={authErrorCode} copy={copy} />,
@@ -263,37 +407,15 @@ function connectionContent({
   }
 
   if (status.state === 'connected') {
-    const enabled = status.enabled !== false;
-    const showScopeNote = !copy.showScopeNoteWhenOrganization || Boolean(isOrganization);
-    return {
-      message: (
-        <div className="type-body text-muted-foreground space-y-1">
-          <p>
-            Connected as {connectionIdentity(status, copy.fallbackIdentityLabel)}
-            {copy.showConnectedDate && status.connectedAt ? (
-              <span> since {formatByokDate(status.connectedAt)}</span>
-            ) : null}
-          </p>
-          {showScopeNote ? <p>{copy.scopeNote}</p> : null}
-          {enabled ? null : <p>{copy.turnedOffNote}</p>}
-        </div>
-      ),
-      links: <ChatGptUsageLinkView compact />,
-      actions: (
-        <div className="flex flex-wrap items-center gap-4">
-          <ChatGptEnabledSwitch
-            enabled={enabled}
-            isUpdating={isUpdatingEnabled}
-            onEnabledChange={onEnabledChange}
-          />
-          <DisconnectAction
-            copy={copy}
-            onDisconnect={onDisconnect}
-            isDisconnecting={isDisconnecting}
-          />
-        </div>
-      ),
-    };
+    return connectedContent({
+      status,
+      isOrganization,
+      onEnabledChange,
+      isUpdatingEnabled,
+      onDisconnect,
+      isDisconnecting,
+      copy,
+    });
   }
 
   if (status.state === 'error' || status.state === 'reconnect_required') {

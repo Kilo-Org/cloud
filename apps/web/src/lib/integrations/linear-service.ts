@@ -4,7 +4,7 @@ import { LinearClient } from '@linear/sdk';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import type { PlatformIntegration } from '@kilocode/db/schema';
 import { platform_integrations } from '@kilocode/db/schema';
-import { eq, and, isNull } from 'drizzle-orm';
+import { eq, and } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import type { Owner } from '@/lib/integrations/core/types';
 import { INTEGRATION_STATUS, PLATFORM } from '@/lib/integrations/core/constants';
@@ -15,6 +15,7 @@ import { getDefaultAllowedModel } from '@/lib/slack-bot/model-allow-list';
 import { DEFAULT_BOT_MODEL } from '@/lib/bot/constants';
 import { isOrganizationModelUpdateAllowed } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
 import { getUniqueViolationConstraint } from '@/lib/db-errors';
+import { getOwnershipConditions, isOwnedBy } from '@/lib/integrations/core/owner';
 
 // OAuth scopes requested when installing Kilo into a Linear workspace.
 // `app:mentionable` combined with `actor=app` gives us an app-actor install
@@ -86,18 +87,6 @@ export class LinearWorkspaceAlreadyConnectedError extends Error {
     );
     this.name = 'LinearWorkspaceAlreadyConnectedError';
   }
-}
-
-function getOwnershipConditions(owner: Owner) {
-  return owner.type === 'user'
-    ? [
-        eq(platform_integrations.owned_by_user_id, owner.id),
-        isNull(platform_integrations.owned_by_organization_id),
-      ]
-    : [
-        eq(platform_integrations.owned_by_organization_id, owner.id),
-        isNull(platform_integrations.owned_by_user_id),
-      ];
 }
 
 /**
@@ -327,12 +316,6 @@ export async function getInstallationByOrganizationId(
     .limit(1);
 
   return integration || null;
-}
-
-function isOwnedBy(integration: PlatformIntegration, owner: Owner): boolean {
-  return owner.type === 'user'
-    ? integration.owned_by_user_id === owner.id && integration.owned_by_organization_id === null
-    : integration.owned_by_organization_id === owner.id && integration.owned_by_user_id === null;
 }
 
 /**

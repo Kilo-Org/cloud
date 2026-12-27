@@ -27,6 +27,11 @@ import { STS_SESSION_INGEST_USER_DATA_EXPORT_READ } from '@kilocode/sts-contract
 import { readStsToken } from '@kilocode/worker-utils/sts-sender';
 import { readBoundedBody } from '@kilocode/worker-utils/bounded-stream-reader';
 import {
+  isUserDataExportSessionTranscriptNotFoundError as isNotFoundError,
+  USER_DATA_EXPORT_SESSION_TRANSCRIPT_PATH as TRANSCRIPT_PATH,
+  type UserDataExportSessionTranscriptRequest,
+} from '@kilocode/worker-utils';
+import {
   createSourceAdapters,
   findPresentWarehouseTables,
   warehouseRequirements,
@@ -47,6 +52,12 @@ import {
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import type { InternalReceiverEnv } from '@kilocode/worker-utils/internal-service-receiver';
 import type { UtsFeedBinding } from '@kilocode/worker-uts-auth';
+import {
+  exportIdFromUserDataExportObjectKey,
+  USER_DATA_EXPORT_ARCHIVE_CONTENT_DISPOSITION,
+  USER_DATA_EXPORT_ARCHIVE_CONTENT_TYPE,
+  userDataExportObjectKey,
+} from '@kilocode/worker-uts-auth';
 
 /**
  * The wall-clock deadlines, and the reason tuning past this point does not help.
@@ -228,7 +239,7 @@ const MAX_SESSION_TRANSCRIPT_BYTES = 16 * 1024 * 1024;
  */
 async function fetchSessionTranscript(
   env: SessionTranscriptExportEnv,
-  input: { sessionId: string; kiloUserId: string; organizationId?: string }
+  input: UserDataExportSessionTranscriptRequest
 ): Promise<string | null> {
   if (!env.SESSION_INGEST) throw new Error('session transcript service binding unavailable');
   const read = await readStsToken(env.STS, STS_SESSION_INGEST_USER_DATA_EXPORT_READ, undefined, {
@@ -238,7 +249,7 @@ async function fetchSessionTranscript(
 
   const signal = AbortSignal.timeout(SESSION_TRANSCRIPT_TIMEOUT_MS);
   const response = await env.SESSION_INGEST.fetch(
-    new Request('https://session-ingest/internal/user-data-export/session-transcript', {
+    new Request(`https://session-ingest${TRANSCRIPT_PATH}`, {
       method: 'POST',
       headers: {
         authorization: `Bearer ${read.token}`,
@@ -277,7 +288,7 @@ async function fetchSessionTranscript(
     if (
       typeof payload === 'object' &&
       payload !== null &&
-      (payload as { error?: unknown }).error === 'session_transcript_not_found'
+      isNotFoundError((payload as { error?: unknown }).error)
     ) {
       return null;
     }
@@ -300,16 +311,6 @@ export function createExportSourceAdapters(
   });
 }
 
-function objectKey(exportId: string): string {
-  return `exports/${exportId}/kilo-data-export.jsonl.gz`;
-}
-
-function exportIdFromObjectKey(value: string): string | undefined {
-  return /^exports\/([0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\/kilo-data-export\.jsonl\.gz$/i.exec(
-    value
-  )?.[1];
-}
-
 function isMissingMultipartUpload(error: unknown): boolean {
   if (typeof error !== 'object' || error === null) return false;
   const value = error as { code?: unknown; name?: unknown };
@@ -325,8 +326,8 @@ async function abortMultipartUpload(upload: Pick<R2MultipartUpload, 'abort'>): P
 }
 
 export const exportArtifact = {
-  contentDisposition: 'attachment; filename="kilo-data-export.jsonl.gz"',
-  contentType: 'application/gzip',
+  contentDisposition: USER_DATA_EXPORT_ARCHIVE_CONTENT_DISPOSITION,
+  contentType: USER_DATA_EXPORT_ARCHIVE_CONTENT_TYPE,
 } as const;
 
 export function isAllowedWebCallbackUrl(value: string): boolean {
@@ -828,7 +829,10 @@ export async function processGenerateMessage(
       phase = 'orphan_cleanup';
       const recovered = await withSpan('export_orphan_cleanup', {}, async span => {
         const cleared = await recoverInterruptedMultipartUpload({
-          upload: env.EXPORT_BUCKET.resumeMultipartUpload(objectKey(job.id), multipartUploadId),
+          upload: env.EXPORT_BUCKET.resumeMultipartUpload(
+            userDataExportObjectKey(job.id),
+            multipartUploadId
+          ),
           clear: () =>
             state.clearClaimedMultipartUpload({
               exportId: job.id,
@@ -897,7 +901,7 @@ export async function processGenerateMessage(
     }
     activeSource = adapter.name;
 
-    const key = objectKey(job.id);
+    const key = userDataExportObjectKey(job.id);
     phase = 'multipart';
     upload = await env.EXPORT_BUCKET.createMultipartUpload(key, {
       httpMetadata: {
@@ -1208,7 +1212,7 @@ export async function processScheduledExportWork(
   for (const item of await state.failedMultipartUploads()) {
     let stage = 'multipart_abort';
     try {
-      const key = objectKey(item.id);
+      const key = userDataExportObjectKey(item.id);
       await abortMultipartUpload(
         env.EXPORT_BUCKET.resumeMultipartUpload(key, item.multipart_upload_id)
       );
@@ -1344,7 +1348,7 @@ export async function deletePendingObjects(
         } catch (error) {
           failedAbortKeys.add(item.object_key);
           logExportEvent('warn', 'account_export_object_cleanup_failed', {
-            exportId: exportIdFromObjectKey(item.object_key),
+            exportId: exportIdFromUserDataExportObjectKey(item.object_key),
             stage: 'multipart_abort',
             ...safeError(error),
           });
@@ -1366,7 +1370,7 @@ export async function deletePendingObjects(
     await state.recordObjectDeletionFailures(keys);
     for (const item of ready) {
       logExportEvent('warn', 'account_export_object_cleanup_failed', {
-        exportId: exportIdFromObjectKey(item.object_key),
+        exportId: exportIdFromUserDataExportObjectKey(item.object_key),
         stage: 'r2_delete',
         ...safeError(error),
       });
@@ -1380,7 +1384,7 @@ export async function deletePendingObjects(
     await state.recordObjectDeletionFailures(keys);
     for (const item of ready) {
       logExportEvent('warn', 'account_export_object_cleanup_failed', {
-        exportId: exportIdFromObjectKey(item.object_key),
+        exportId: exportIdFromUserDataExportObjectKey(item.object_key),
         stage: 'state_update',
         ...safeError(error),
       });
@@ -1389,7 +1393,7 @@ export async function deletePendingObjects(
   }
   for (const item of ready) {
     logExportEvent('info', 'account_export_object_deleted', {
-      exportId: exportIdFromObjectKey(item.object_key),
+      exportId: exportIdFromUserDataExportObjectKey(item.object_key),
     });
   }
 }

@@ -1,4 +1,5 @@
 import * as z from 'zod';
+import { isValidTokenCount, normalizeInputTokenUsage } from './token-usage';
 
 /**
  * What the measured turn did with tools. Only events of the run itself count: a continuation
@@ -34,7 +35,10 @@ export type ParsedKiloRun = {
   notFoundModels: string[];
 };
 
-export const THROTTLE_DIAGNOSTIC = /(?:\b429\b|rate.?limit|throttl)/i;
+export const THROTTLE_DIAGNOSTIC = /(?:\b429\b|rate.?limit|throttl|too many requests)/i;
+
+export const PROVIDER_UNAVAILABLE_DIAGNOSTIC =
+  /(?<![A-Za-z0-9])(?:HTTP|status|code)\s*:?\s*5\d\d(?![A-Za-z0-9])|(?<![A-Za-z0-9])(?:internal server error|bad gateway|service unavailable|gateway timeout|temporarily unavailable|overloaded)(?![A-Za-z0-9])/i;
 
 type LooseEvent = {
   type?: unknown;
@@ -49,7 +53,7 @@ type LooseEvent = {
     reason?: unknown;
     tokens?: {
       input?: unknown;
-      cache?: { read?: unknown };
+      cache?: { read?: unknown; write?: unknown };
       output?: unknown;
       reasoning?: unknown;
     };
@@ -81,7 +85,27 @@ function isCost(value: unknown): value is number {
 }
 
 function readTokenCount(value: unknown): number | null {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
+  return isValidTokenCount(value) ? value : null;
+}
+
+type TokenAccumulator = { total: number; seen: boolean; overflowed: boolean };
+
+function addTokenCount(accumulator: TokenAccumulator, value: number | null): void {
+  if (value === null) return;
+  accumulator.seen = true;
+  if (accumulator.overflowed) return;
+  const total = accumulator.total + value;
+  if (isValidTokenCount(total)) accumulator.total = total;
+  else accumulator.overflowed = true;
+}
+
+function markTokenCountOverflow(accumulator: TokenAccumulator): void {
+  accumulator.seen = true;
+  accumulator.overflowed = true;
+}
+
+function accumulatedTokenCount(accumulator: TokenAccumulator): number | null {
+  return accumulator.seen && !accumulator.overflowed ? accumulator.total : null;
 }
 
 function readNotFoundModel(evt: LooseEvent): string | null {
@@ -107,10 +131,10 @@ function readNotFoundModel(evt: LooseEvent): string | null {
 export function parseKiloRunEvents(lines: string[]): ParsedKiloRun {
   const textParts: string[] = [];
   let costUsd: number | null = null;
-  let inputTokens: number | null = null;
-  let cachedInputTokens: number | null = null;
-  let outputTokens: number | null = null;
-  let reasoningTokens: number | null = null;
+  const inputTokens: TokenAccumulator = { total: 0, seen: false, overflowed: false };
+  const cachedInputTokens: TokenAccumulator = { total: 0, seen: false, overflowed: false };
+  const outputTokens: TokenAccumulator = { total: 0, seen: false, overflowed: false };
+  const reasoningTokens: TokenAccumulator = { total: 0, seen: false, overflowed: false };
   const eventTypes: string[] = [];
   const tools: ToolEvidence = { calls: 0, names: [], steps: 0, finalFinishReason: null };
   let hasThrottleError = false;
@@ -151,14 +175,18 @@ export function parseKiloRunEvents(lines: string[]): ParsedKiloRun {
       const cost = readCost(evt);
       if (cost !== null) costUsd = (costUsd ?? 0) + cost;
       const tokens = evt.part?.tokens;
-      const input = readTokenCount(tokens?.input);
-      const cachedInput = readTokenCount(tokens?.cache?.read);
+      const normalizedInput = normalizeInputTokenUsage({
+        input: readTokenCount(tokens?.input),
+        cacheRead: readTokenCount(tokens?.cache?.read),
+        cacheWrite: readTokenCount(tokens?.cache?.write),
+      });
       const output = readTokenCount(tokens?.output);
       const reasoning = readTokenCount(tokens?.reasoning);
-      if (input !== null) inputTokens = (inputTokens ?? 0) + input;
-      if (cachedInput !== null) cachedInputTokens = (cachedInputTokens ?? 0) + cachedInput;
-      if (output !== null) outputTokens = (outputTokens ?? 0) + output;
-      if (reasoning !== null) reasoningTokens = (reasoningTokens ?? 0) + reasoning;
+      if (normalizedInput.inputOverflowed) markTokenCountOverflow(inputTokens);
+      else addTokenCount(inputTokens, normalizedInput.inputTokens);
+      addTokenCount(cachedInputTokens, normalizedInput.cachedInputTokens);
+      addTokenCount(outputTokens, output);
+      addTokenCount(reasoningTokens, reasoning);
       const reason = evt.part?.reason;
       tools.finalFinishReason = typeof reason === 'string' ? reason : null;
     }
@@ -167,10 +195,10 @@ export function parseKiloRunEvents(lines: string[]): ParsedKiloRun {
   return {
     text: textParts.join('\n'),
     costUsd,
-    inputTokens,
-    cachedInputTokens,
-    outputTokens,
-    reasoningTokens,
+    inputTokens: accumulatedTokenCount(inputTokens),
+    cachedInputTokens: accumulatedTokenCount(cachedInputTokens),
+    outputTokens: accumulatedTokenCount(outputTokens),
+    reasoningTokens: accumulatedTokenCount(reasoningTokens),
     eventCount: eventTypes.length,
     lastEventTypes: eventTypes.slice(-3),
     tools,

@@ -5023,7 +5023,10 @@
       "myUsageNotice": "Näed vaadet „Minu kasutus” organisatsioonis {{organization}}.",
       "thisOrganization": "see organisatsioon",
       "viewOrgWide": "Vaata kogu organisatsiooni kasutust"
-    }
+    },
+    "topProjects": "Enimkasutatud projektid",
+    "topUsers": "Enimkasutatud kasutajad",
+    "unattributed": "Omistamata"
   },
   "integrations": {
     "title": "Integratsioonid",

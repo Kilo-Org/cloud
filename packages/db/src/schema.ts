@@ -9,8 +9,11 @@ import {
   type PasskeyManagementOperation,
 } from '@kilocode/app-shared/auth';
 import {
+  DEFAULT_NOTIFICATION_PREVIEW_MODE,
   USER_DATA_EXPORT_ACTIVE_STATUS_SQL,
+  USER_DATA_EXPORT_LEASED_STATUS_SQL,
   USER_DATA_EXPORT_STATUS_SQL,
+  type NotificationPreviews,
   type UserDataExportStatus,
 } from '@kilocode/app-shared/control-plane';
 import {
@@ -30,11 +33,13 @@ export {
   TERMINAL_SETUP_RUN_STATUSES,
   ABANDONABLE_SETUP_RUN_STATUSES,
   AGENT_WRITABLE_SETUP_RUN_STATUSES,
+  AGENT_ACTIVE_SETUP_RUN_STATUSES,
   RESUMABLE_SETUP_RUN_STATUSES,
   STALE_DRAFT_SETUP_RUN_STATUSES,
   isOpenSetupRunStatus,
   isTerminalSetupRunStatus,
   isAgentWritableSetupRunStatus,
+  isAgentActiveSetupRunStatus,
   isResumableSetupRunStatus,
   isStaleDraftSetupRunStatus,
   type EnvironmentSetupRunData,
@@ -165,6 +170,7 @@ import {
   CodingPlanSubscriptionStatus,
   CodingPlanTermKind,
   AUTO_ANALYSIS_FAILURE_CODES,
+  SECURITY_ANALYSIS_QUEUE_STATUSES,
   CODE_REVIEW_ANALYTICS_SCHEMA_VERSION,
   CODE_REVIEW_ANALYTICS_TAXONOMY_VERSION,
   CodeReviewAnalyticsCaptureStatus,
@@ -1126,7 +1132,7 @@ export const user_data_exports = pgTable(
       .where(sql`${table.organization_id} IS NOT NULL`),
     index('IDX_user_data_exports_lease_expiry')
       .on(table.lease_expires_at, table.id)
-      .where(sql`${table.status} IN ('processing', 'finalizing')`),
+      .where(sql`${table.status} IN (${sql.raw(USER_DATA_EXPORT_LEASED_STATUS_SQL)})`),
     index('IDX_user_data_exports_ready_expiry')
       .on(table.expires_at, table.id)
       .where(sql`${table.status} = 'ready'`),
@@ -2680,6 +2686,12 @@ export const kilo_pass_store_events = pgTable(
       table.provider_subscription_id
     ),
     index('IDX_kilo_pass_store_events_app_account_token').on(table.app_account_token),
+    index('IDX_kilo_pass_store_events_provider_transaction')
+      .on(table.payment_provider, table.provider_transaction_id)
+      .concurrently()
+      .where(
+        sql`${table.provider_transaction_id} IS NOT NULL AND ${table.processed_at} IS NOT NULL`
+      ),
     enumCheck(
       'kilo_pass_store_events_payment_provider_check',
       table.payment_provider,
@@ -8668,6 +8680,9 @@ export const cli_sessions_v2 = pgTable(
     // is stored, never the raw text. Null means "no summary".
     live_summary: jsonb().$type<SessionLiveSummary>(),
     briefing_excerpt: jsonb().$type<{ messageId: string; completedAt: string; text: string }>(),
+    // Set whenever the session's organization scope changes (claim, clear, or organization
+    // teardown) and never cleared. A non-null value on a personal row also records that the
+    // session previously belonged to an organization, so ingest must not assign it to another.
     briefing_excerpt_scope_changed_at: timestamp({ withTimezone: true, mode: 'string' }),
     // Writer-owned live-roster fence. The row's authoritative writer re-mints it
     // (trigger `cli_sessions_v2_live_roster_fence`) whenever the owner, tenant or
@@ -10470,7 +10485,10 @@ export const security_analysis_queue = pgTable(
     ),
     check(
       'security_analysis_queue_status_check',
-      sql`${table.queue_status} IN ('queued', 'pending', 'running', 'failed', 'completed')`
+      sql`${table.queue_status} IN (${sql.join(
+        SECURITY_ANALYSIS_QUEUE_STATUSES.map(status => sql.raw(`'${status}'`)),
+        sql.raw(', ')
+      )})`
     ),
     check(
       'security_analysis_queue_claim_token_required_check',
@@ -13613,6 +13631,12 @@ export const user_activity_tokens = pgTable(
       .on(table.uts_sid)
       .concurrently()
       .where(sql`${table.uts_sid} IS NOT NULL`),
+    // Case-insensitive token lookups used by activity-token registration and
+    // widget push-token updates. Non-partial so `lower(token) = $1` and
+    // `lower(token) IN (...)` predicates can use it directly.
+    index('IDX_user_activity_tokens_lower_token')
+      .on(sql`lower("token")`)
+      .concurrently(),
   ]
 );
 
@@ -13639,7 +13663,10 @@ export const user_notification_preferences = pgTable('user_notification_preferen
   spend_alerts_enabled: boolean().default(true).notNull(),
   security_findings_enabled: boolean().default(true).notNull(),
   // 'generic' hides lock-screen content; 'full' shows the message text.
-  notification_previews: text().$type<'generic' | 'full'>().default('generic').notNull(),
+  notification_previews: text()
+    .$type<NotificationPreviews>()
+    .default(DEFAULT_NOTIFICATION_PREVIEW_MODE)
+    .notNull(),
   created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
   updated_at: timestamp({ withTimezone: true, mode: 'string' })
     .defaultNow()

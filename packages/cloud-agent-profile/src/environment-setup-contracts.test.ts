@@ -8,10 +8,12 @@ import {
   TERMINAL_SETUP_RUN_STATUSES,
   ABANDONABLE_SETUP_RUN_STATUSES,
   AGENT_WRITABLE_SETUP_RUN_STATUSES,
+  AGENT_ACTIVE_SETUP_RUN_STATUSES,
   RESUMABLE_SETUP_RUN_STATUSES,
   STALE_DRAFT_SETUP_RUN_STATUSES,
   effectiveEgressAllowlist,
   evaluateCompletionGate,
+  isAgentActiveSetupRunStatus,
   isAgentWritableSetupRunStatus,
   isHighPrivilegeSecretKey,
   isOpenSetupRunStatus,
@@ -80,6 +82,23 @@ describe('environment setup run statuses', () => {
     expect(isAgentWritableSetupRunStatus('starting')).toBe(false);
   });
 
+  it('classifies agent-active statuses from the canonical metadata', () => {
+    const expectedAgentActive = ['starting', 'running', 'needs_input', 'verifying'];
+    expect([...AGENT_ACTIVE_SETUP_RUN_STATUSES]).toEqual(expectedAgentActive);
+    for (const status of ENVIRONMENT_SETUP_RUN_STATUSES) {
+      expect(isAgentActiveSetupRunStatus(status)).toBe(
+        ENVIRONMENT_SETUP_RUN_STATUS_METADATA[status].agentActive
+      );
+      expect(isAgentActiveSetupRunStatus(status)).toBe(expectedAgentActive.includes(status));
+    }
+    expect(isAgentActiveSetupRunStatus('starting')).toBe(true);
+    expect(isAgentActiveSetupRunStatus('publish_conflict')).toBe(false);
+    expect(isAgentActiveSetupRunStatus('failed')).toBe(false);
+    expect(isAgentActiveSetupRunStatus('published')).toBe(false);
+    expect(isAgentActiveSetupRunStatus('reverted')).toBe(false);
+    expect(isAgentActiveSetupRunStatus('cancelled')).toBe(false);
+  });
+
   it('partitions every status into explicit open and terminal classifications', () => {
     const expectedOpen = [
       'starting',
@@ -98,6 +117,7 @@ describe('environment setup run statuses', () => {
       'publish_conflict',
     ];
     const expectedAgentWritable = ['running', 'needs_input', 'verifying'];
+    const expectedAgentActive = ['starting', 'running', 'needs_input', 'verifying'];
     const expectedResumable = ['running', 'failed'];
     const expectedStaleDraft = ['cancelled', 'failed', 'reverted'];
 
@@ -105,6 +125,7 @@ describe('environment setup run statuses', () => {
     expect([...TERMINAL_SETUP_RUN_STATUSES]).toEqual(expectedTerminal);
     expect([...ABANDONABLE_SETUP_RUN_STATUSES]).toEqual(expectedAbandonable);
     expect([...AGENT_WRITABLE_SETUP_RUN_STATUSES]).toEqual(expectedAgentWritable);
+    expect([...AGENT_ACTIVE_SETUP_RUN_STATUSES]).toEqual(expectedAgentActive);
     expect([...RESUMABLE_SETUP_RUN_STATUSES]).toEqual(expectedResumable);
     expect([...STALE_DRAFT_SETUP_RUN_STATUSES]).toEqual(expectedStaleDraft);
     expect([...OPEN_SETUP_RUN_STATUSES, ...TERMINAL_SETUP_RUN_STATUSES].sort()).toEqual(
@@ -118,6 +139,7 @@ describe('environment setup run statuses', () => {
       expect(isTerminalSetupRunStatus(status)).toBe(expectedTerminal.includes(status));
       expect(isOpenSetupRunStatus(status)).toBe(!isTerminalSetupRunStatus(status));
       expect(isAgentWritableSetupRunStatus(status)).toBe(expectedAgentWritable.includes(status));
+      expect(isAgentActiveSetupRunStatus(status)).toBe(expectedAgentActive.includes(status));
       expect(isResumableSetupRunStatus(status)).toBe(expectedResumable.includes(status));
       expect(isStaleDraftSetupRunStatus(status)).toBe(expectedStaleDraft.includes(status));
     }
@@ -128,6 +150,7 @@ describe('environment setup run statuses', () => {
     expect(isOpenSetupRunStatus(unknown)).toBe(false);
     expect(isTerminalSetupRunStatus(unknown)).toBe(false);
     expect(isAgentWritableSetupRunStatus(unknown)).toBe(false);
+    expect(isAgentActiveSetupRunStatus(unknown)).toBe(false);
     expect(isResumableSetupRunStatus(unknown)).toBe(false);
     expect(isStaleDraftSetupRunStatus(unknown)).toBe(false);
   });
@@ -145,6 +168,10 @@ describe('environment setup run statuses', () => {
     expect(dbSchemaTypes.OPEN_SETUP_RUN_STATUSES).toBe(OPEN_SETUP_RUN_STATUSES);
     expect(dbSchema.isOpenSetupRunStatus).toBe(isOpenSetupRunStatus);
     expect(dbSchemaTypes.isOpenSetupRunStatus).toBe(isOpenSetupRunStatus);
+    expect(dbSchema.AGENT_ACTIVE_SETUP_RUN_STATUSES).toBe(AGENT_ACTIVE_SETUP_RUN_STATUSES);
+    expect(dbSchemaTypes.AGENT_ACTIVE_SETUP_RUN_STATUSES).toBe(AGENT_ACTIVE_SETUP_RUN_STATUSES);
+    expect(dbSchema.isAgentActiveSetupRunStatus).toBe(isAgentActiveSetupRunStatus);
+    expect(dbSchemaTypes.isAgentActiveSetupRunStatus).toBe(isAgentActiveSetupRunStatus);
   });
 });
 

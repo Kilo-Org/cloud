@@ -68,6 +68,14 @@
       "specifier": "../../tools/oxlint/mobile-trpc-error-envelope/index.ts"
     },
     {
+      "name": "mobile-mutation-error-toast",
+      "specifier": "../../tools/oxlint/mobile-mutation-error-toast/index.ts"
+    },
+    {
+      "name": "mobile-optimistic-rollback",
+      "specifier": "../../tools/oxlint/mobile-optimistic-rollback/index.ts"
+    },
+    {
       "name": "no-json-stringify-equality",
       "specifier": "../../tools/oxlint/no-json-stringify-equality/index.ts"
     }
@@ -415,6 +423,8 @@
     "mobile-selectable-text/no-raw-selectable-text": "error",
     "mobile-reduced-motion/require-reduced-motion-gate": "error",
     "mobile-trpc-error-envelope/require-envelope-helper": "error",
+    "mobile-mutation-error-toast/require-refusal-copy": "error",
+    "mobile-optimistic-rollback/require-generation-guard": "error",
     "no-json-stringify-equality/no-json-stringify-equality": "error",
     // Prose lives in comments; code whitespace is still reported.
     "no-irregular-whitespace": ["error", { "skipComments": true }],
@@ -832,6 +842,15 @@
       }
     },
     {
+      // The context card keeps its optimistic preferences mutation and
+      // generation-guarded rollback beside the estimate and enable flows it
+      // reconciles with.
+      "files": ["src/components/agent-briefing/briefing-context-settings.tsx"],
+      "rules": {
+        "max-lines": ["error", { "max": 320, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
       // The canonical tRPC error helper is the one module allowed to inspect
       // the raw `data` envelope fields directly.
       "files": ["src/lib/trpc-error.ts"],
@@ -858,6 +877,40 @@
       ],
       "rules": {
         "mobile-trpc-error-envelope/require-envelope-helper": "off"
+      }
+    },
+    {
+      // Existing mutation handlers still toast the raw server or transport
+      // `error.message`; they are grandfathered here so new handlers route
+      // through knownServerErrorMessage()/organizationErrorMessage() or
+      // localized copy.
+      "files": [
+        "src/components/account-settings-screen.tsx",
+        "src/components/account/blocked-people-screen.tsx",
+        "src/components/account/data-export-screen.tsx",
+        "src/components/account/profile-edit-screen.tsx",
+        "src/components/account/provider-keys-screen.tsx",
+        "src/components/agents/session-sandbox-section.tsx",
+        "src/components/credits/credit-history-screen.tsx",
+        "src/components/kilo-pass/kilo-pass-management.tsx",
+        "src/components/moderation/report-receipt-screen.tsx",
+        "src/components/notifications-screen.tsx",
+        "src/components/pr-review/pr-review-connect-gate.tsx",
+        "src/components/todos/session-todo-link.tsx",
+        "src/components/use-delete-account.ts",
+        "src/lib/cloud-triggers/use-cloud-triggers.ts",
+        "src/lib/hooks/use-code-reviews.ts",
+        "src/lib/hooks/use-repo-bindings.ts",
+        "src/lib/passkeys/use-passkey-management.ts",
+        "src/lib/pr-review/discussion/use-review-discussion-mutations.ts",
+        "src/lib/pr-review/merge/use-pr-merge-mutations.ts",
+        "src/lib/pr-review/use-check-github-connection.ts",
+        "src/lib/pr-review/use-check-provider-connection.ts",
+        "src/lib/ssh/use-forwards.ts",
+        "src/lib/ssh/use-ssh.ts"
+      ],
+      "rules": {
+        "mobile-mutation-error-toast/require-refusal-copy": "off"
       }
     },
     {

@@ -8,7 +8,7 @@ import {
   type CronFactory,
 } from '@kilocode/worker-utils/webhook-trigger-target';
 
-const createCron: CronFactory = (expression, options) => new Cron(expression, options);
+export const createCron: CronFactory = (expression, options) => new Cron(expression, options);
 
 export { MIN_CRON_INTERVAL_MS, isValidTimezone };
 

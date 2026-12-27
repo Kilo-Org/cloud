@@ -1,4 +1,5 @@
-import { and, asc, eq, gt, gte, lt, lte, sql } from 'drizzle-orm';
+import { and, asc, eq, gt, lte, sql } from 'drizzle-orm';
+import { MESSAGE_ITEM_ID_PREFIX, MESSAGE_ITEM_ID_RANGE } from '@kilocode/session-ingest-contracts';
 import type { DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 import { logger } from '../../logger.js';
 import { costBackfillState, events, sessionCostTotals } from './sqlite-schema.js';
@@ -40,7 +41,7 @@ export function messageCostContribution(
   row: CostRowFields
 ): (CostKey & { dollars: number }) | null {
   if (row.stream_event_type !== 'kilocode') return null;
-  if (row.entity_id === null || !row.entity_id.startsWith('message/')) return null;
+  if (row.entity_id === null || !row.entity_id.startsWith(MESSAGE_ITEM_ID_PREFIX)) return null;
   let parsed: unknown;
   try {
     parsed = JSON.parse(row.payload);
@@ -126,8 +127,8 @@ export function createSessionCostTotals(
       .where(
         and(
           eq(events.session_id, key.sessionId),
-          gte(events.entity_id, 'message/'),
-          lt(events.entity_id, 'message0'),
+          sql`${events.entity_id} >= ${sql.raw(`'${MESSAGE_ITEM_ID_RANGE.start}'`)}`,
+          sql`${events.entity_id} < ${sql.raw(`'${MESSAGE_ITEM_ID_RANGE.end}'`)}`,
           state.complete ? undefined : lte(events.id, state.cursor)
         )
       )
@@ -201,7 +202,7 @@ export function createSessionCostTotals(
             gt(events.id, state.cursor),
             lte(events.id, cutoff),
             sql`+${events.stream_event_type} = 'kilocode'`,
-            sql`+${events.entity_id} >= 'message/' and +${events.entity_id} < 'message0'`
+            sql`+${events.entity_id} >= ${sql.raw(`'${MESSAGE_ITEM_ID_RANGE.start}'`)} and +${events.entity_id} < ${sql.raw(`'${MESSAGE_ITEM_ID_RANGE.end}'`)}`
           )
         )
         .orderBy(asc(events.id))

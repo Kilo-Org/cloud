@@ -355,7 +355,7 @@ describe('todo mutation auth-session fence', () => {
 
     await mutation.onError?.({ message: 'failed' }, input, context);
     expect(client.getQueryData<TodoItem[]>(ITEMS_KEY)?.[0]?.title).toBe('todo-7');
-    expect(errors).toEqual(['failed']);
+    expect(errors).toEqual(['common.somethingWentWrong']);
 
     await mutation.onSettled?.(undefined, new Error('failed'), input, context);
     expect(isInvalidated(ITEMS_KEY)).toBe(true);

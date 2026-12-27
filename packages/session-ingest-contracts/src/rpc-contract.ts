@@ -12,12 +12,14 @@ import { sessionIdSchema, storedSessionIdSchema } from './kilo-session-id';
 import { MESSAGE_ID_PREFIX, storedMessageIdSchema } from './message-id';
 import { NATIVE_PART_ID_SUFFIX_PATTERN, NATIVE_PART_ID_TAIL_PATTERN } from './kilo2-conversation';
 import { MAX_GIT_BRANCH_LENGTH } from './git-branch';
+import { fullCommitShaCaseInsensitiveSchema, fullCommitShaSchema } from './git-commit';
 import { MAX_GIT_URL_LENGTH } from './session-fields';
 import { needsPartTextRepair } from './part-text';
 import { sessionLiveSummarySchema } from './session-live-summary';
 import { cloudAgentSandboxIdSchema } from './sandbox-id';
 import { tokenUsageSchema } from './token-usage';
 import { agentPermissionActionSchema } from './agent-permissions';
+import { TOOL_EXECUTION_STATUSES } from './tool-execution-status';
 
 export { cloudAgentSessionIdSchema, cloudAgentWorktreeIdSchema, type CloudAgentWorktreeId };
 
@@ -29,7 +31,7 @@ export const SESSION_TITLE_MAX_LENGTH = 200;
 
 export const sessionTitleSchema = z.string().trim().min(1).max(SESSION_TITLE_MAX_LENGTH);
 
-const statusTransitionIdSchema = z.string().regex(/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/);
+export const statusTransitionIdSchema = z.string().regex(/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/);
 
 /**
  * The Session DO's projection of a Cloud Agent session into its `cli_sessions_v2` row. Kilo v2
@@ -150,10 +152,7 @@ export const registerCloudAgentWorkspaceSchema = z
     gitUrl: z.string().min(1).max(MAX_GIT_URL_LENGTH).optional(),
     gitBranch: z.string().min(1).max(MAX_GIT_BRANCH_LENGTH).optional(),
     baseBranch: z.string().min(1).max(MAX_GIT_BRANCH_LENGTH).optional(),
-    baseSha: z
-      .string()
-      .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i)
-      .optional(),
+    baseSha: fullCommitShaCaseInsensitiveSchema.optional(),
     parentWorktreeId: cloudAgentWorktreeIdSchema.optional(),
   })
   .strict();
@@ -407,10 +406,7 @@ export const createSessionForCloudAgentSchema = z.object({
    */
   baseBranch: z.string().min(1).max(MAX_GIT_BRANCH_LENGTH).optional(),
   /** The exact commit the working branch starts from, resolved by the web router. */
-  baseSha: z
-    .string()
-    .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/)
-    .optional(),
+  baseSha: fullCommitShaSchema.optional(),
   /** Must be an organization the acting user is a live member of. */
   organizationId: z.uuid().optional(),
   createdOnPlatform: z.string().min(1),
@@ -1244,17 +1240,20 @@ export const sdkFilePartSchema = sdkFilePartObjectSchema.refine(sdkPartIdMatches
 });
 export type KiloSdkFilePart = z.infer<typeof sdkFilePartSchema>;
 
+const [TOOL_STATUS_PENDING, TOOL_STATUS_RUNNING, TOOL_STATUS_COMPLETED, TOOL_STATUS_ERROR] =
+  TOOL_EXECUTION_STATUSES;
+
 export const sdkToolStateSchema = z.discriminatedUnion('status', [
-  z.object({ status: z.literal('pending'), input: sdkMetadataSchema, raw: z.string() }),
+  z.object({ status: z.literal(TOOL_STATUS_PENDING), input: sdkMetadataSchema, raw: z.string() }),
   z.object({
-    status: z.literal('running'),
+    status: z.literal(TOOL_STATUS_RUNNING),
     input: sdkMetadataSchema,
     title: z.string().optional(),
     metadata: sdkMetadataSchema.optional(),
     time: z.object({ start: z.number() }),
   }),
   z.object({
-    status: z.literal('completed'),
+    status: z.literal(TOOL_STATUS_COMPLETED),
     input: sdkMetadataSchema,
     output: z.string(),
     title: z.string(),
@@ -1263,7 +1262,7 @@ export const sdkToolStateSchema = z.discriminatedUnion('status', [
     attachments: z.array(sdkFilePartSchema).optional(),
   }),
   z.object({
-    status: z.literal('error'),
+    status: z.literal(TOOL_STATUS_ERROR),
     input: sdkMetadataSchema,
     error: z.string(),
     metadata: sdkMetadataSchema.optional(),

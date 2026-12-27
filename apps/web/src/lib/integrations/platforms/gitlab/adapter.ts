@@ -232,11 +232,7 @@ async function fetchGitLab(
   redirectCount = 0,
   sameOriginRedirectsOnly = false
 ): Promise<Response> {
-  const response = await fetchGitLabOnce(
-    url,
-    budget ? { ...init, signal: budget.signal } : init,
-    budget
-  );
+  const response = await fetchGitLabOnce(url, init, budget);
   if (!isGitLabRedirect(response.status)) {
     if (response.status === 401 || response.status === 403) {
       evictGitLabUserCacheForResponse(url, init);
@@ -308,23 +304,25 @@ async function fetchGitLabOnce(
   init?: RequestInit,
   budget?: GitLabListingBudget
 ): Promise<Response> {
-  const dnsSignal =
-    budget && init?.signal
-      ? AbortSignal.any([budget.signal, init.signal])
-      : (budget?.signal ?? init?.signal ?? undefined);
-  if (dnsSignal?.aborted) {
-    throw dnsSignal.reason;
+  const signal = budget
+    ? init?.signal
+      ? AbortSignal.any([init.signal, budget.signal])
+      : budget.signal
+    : init?.signal;
+  const requestInit = signal && signal !== init?.signal ? { ...init, signal } : init;
+  if (signal?.aborted) {
+    throw signal.reason;
   }
-  const resolvedUrl = dnsSignal
-    ? await withDeadline(resolveGitLabUrlSafely(url), dnsSignal)
+  const resolvedUrl = signal
+    ? await withDeadline(resolveGitLabUrlSafely(url), signal)
     : await resolveGitLabUrlSafely(url);
   if (!resolvedUrl.address) {
-    return fetchBounded(url, init, budget);
+    return fetchBounded(url, requestInit, budget);
   }
 
   return fetchGitLabBoundToAddress(
     { ...resolvedUrl, address: resolvedUrl.address },
-    init,
+    requestInit,
     MAX_GITLAB_RESPONSE_BYTES,
     budget
   );

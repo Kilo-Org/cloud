@@ -54,6 +54,7 @@ const mockBlockUser = jest.fn<(params: unknown) => Promise<boolean>>(async () =>
   callOrder.push('blockUser');
   return true;
 });
+const mockEvictBotInferenceTokens = jest.fn<(filter: unknown) => void>();
 const mockScheduleRealtimeClose = jest.fn<(params: unknown) => Promise<void>>(async () => {
   callOrder.push('realtimeClose');
 });
@@ -131,6 +132,11 @@ const mockTx = {
 
 jest.doMock('@/lib/user/block', () => ({
   blockUser: mockBlockUser,
+}));
+
+jest.doMock('@/lib/bot/inference-token-cache', () => ({
+  ...jest.requireActual<object>('@/lib/bot/inference-token-cache'),
+  evictBotInferenceTokens: mockEvictBotInferenceTokens,
 }));
 
 jest.doMock('@/lib/user/session-revocation', () => ({
@@ -733,6 +739,9 @@ describe('admin internal bot users: remove', () => {
     expect(mockTxUpdateTables).toEqual([cli_sessions_v2, shared_cloud_agent_sessions]);
     expect(mockTxShareUpdateSet).toHaveBeenCalledWith({ public_id: null });
     expect(mockTxShareUpdateWhere).toHaveBeenCalledTimes(2);
+    expect(mockEvictBotInferenceTokens).toHaveBeenCalledWith({
+      subject: 'bot-internal-kwf-security-janitors',
+    });
     expect(mockScheduleRealtimeClose).toHaveBeenCalledWith({
       kiloUserId: 'bot-internal-kwf-security-janitors',
     });

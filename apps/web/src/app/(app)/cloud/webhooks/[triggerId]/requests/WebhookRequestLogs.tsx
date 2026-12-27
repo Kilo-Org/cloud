@@ -9,7 +9,8 @@ import { SharedSessionTranscript } from '@/app/s/[sessionId]/shared-session-tran
 import { LegacyMessageBubble } from '@/components/cloud-agent-next/LegacyMessageBubble';
 import { MessageErrorBoundary } from '@/components/cloud-agent-next/MessageErrorBoundary';
 import { useTRPC } from '@/lib/trpc/utils';
-import { getQueryErrorCode } from '@/lib/trpc/query-error';
+import { getQueryErrorCode, isRetryableQueryError } from '@/lib/trpc/query-error';
+import { isActiveWebhookProcessStatus } from '@kilocode/worker-utils/webhook-trigger-target';
 import {
   mergeWebhookRequestLogs,
   type WebhookRequestLogsResult,
@@ -103,7 +104,7 @@ export function WebhookRequestLogs({
       if (isAccessError(query.state.error)) return false;
       const status = query.state.data?.processStatus;
       const key = `${triggerId}:${requestId}`;
-      if (status === 'captured' || status === 'inprogress') {
+      if (isActiveWebhookProcessStatus(status)) {
         reconciliation.current = { key, until: Date.now() + 30_000 };
         return 3000;
       }
@@ -111,7 +112,7 @@ export function WebhookRequestLogs({
         ? 3000
         : false;
     },
-    retry: (failureCount, queryError) => !isAccessError(queryError) && failureCount < 3,
+    retry: (failureCount, queryError) => isRetryableQueryError(queryError) && failureCount < 3,
   });
 
   useEffect(() => {
@@ -120,7 +121,7 @@ export function WebhookRequestLogs({
     }
   }, [data]);
 
-  const isActive = data?.processStatus === 'captured' || data?.processStatus === 'inprogress';
+  const isActive = isActiveWebhookProcessStatus(data?.processStatus);
   const errorLogs = data?.logs?.filter(entry => entry.eventType === 'error') ?? [];
   const hasTranscript = Boolean(data?.transcript?.messages.length);
   const incompleteMessageCount =

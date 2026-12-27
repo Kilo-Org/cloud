@@ -15,12 +15,13 @@ import {
   RETENTION_MS,
   SUMMARY_ACTIVITY_MS,
   SUMMARY_RETRY_MS,
-  type SessionSyncDO,
+  SessionSyncDO,
 } from '../../src/dos/SessionSyncDO';
 import { getTenantStub } from '../../src/dos/SessionSyncTenantDO';
 import * as eraseOps from '../../src/dos/session-sync/erase';
 import * as sessionOps from '../../src/dos/session-sync/session';
 import type { Meta } from '../../src/dos/session-sync/session';
+import { initialSummaryFields } from '../../src/dos/session-sync/summary';
 import type { Env } from '../../src/env';
 import type { Principal, SessionStatus, Tenant } from '../../src/protocol';
 import { batch, member, newSessionID, personal, sha256, testEnv } from '../helpers';
@@ -47,16 +48,7 @@ afterEach(() => {
 type Fixture = { sessionID: string; cloudAgentSessionId?: string; title: string };
 
 function summaryFields(title: string, updatedAt: number, deletedAt: number | null) {
-  return {
-    title,
-    status: null,
-    statusUpdatedAt: null,
-    updatedAt,
-    lastActivityAt: updatedAt,
-    cloudAgentSessionId: null,
-    createdOnPlatform: null,
-    deletedAt,
-  };
+  return { ...initialSummaryFields(updatedAt, { title }), deletedAt };
 }
 
 async function hosted(
@@ -1024,7 +1016,7 @@ describe('coalesced activity delivery', () => {
       expect(
         await instance.register({ principal, sessionID, request: { version: 1, sourceID } })
       ).toMatchObject({ ok: true, value: { created: true } });
-      const base = Date.now();
+      const base = Date.now() + 120_000;
       const clock = vi.spyOn(Date, 'now').mockReturnValue(base);
       try {
         const getAlarm = vi.spyOn(state.storage, 'getAlarm');
@@ -1040,12 +1032,13 @@ describe('coalesced activity delivery', () => {
 
         expect(await apply(0, 1, 'm1')).toMatchObject({ ok: true });
         expect(getAlarm).not.toHaveBeenCalled();
-        expect(setAlarm).not.toHaveBeenCalled();
+        expect(setAlarm).toHaveBeenCalledTimes(1);
+        expect(setAlarm).toHaveBeenCalledWith(base + SUMMARY_RETRY_MS);
 
         const deferred = base + SUMMARY_ACTIVITY_MS;
         expect(await apply(1, 2, 'm2')).toMatchObject({ ok: true });
         expect(getAlarm).not.toHaveBeenCalled();
-        expect(setAlarm).toHaveBeenCalledTimes(1);
+        expect(setAlarm).toHaveBeenCalledTimes(2);
         expect(setAlarm).toHaveBeenCalledWith(deferred);
 
         getAlarm.mockClear();
@@ -1105,10 +1098,15 @@ describe('coalesced activity delivery', () => {
       const publishSpy = vi
         .spyOn(publish, 'publishSummary')
         .mockImplementation((meta, status, options) => {
-          trackingSummaryWait = true;
-          const result = originalPublish(meta, status, options);
-          trackingSummaryWait = false;
+          const tracking = options?.force !== true;
           if (options?.force === true) forcedAtPublish.resolve();
+          if (tracking) trackingSummaryWait = true;
+          const result = originalPublish(meta, status, options);
+          if (tracking) {
+            void result.finally(() => {
+              trackingSummaryWait = false;
+            });
+          }
           return result;
         });
       let syncSchedules = 0;
@@ -1374,6 +1372,309 @@ describe('coalesced activity delivery', () => {
       ok: true,
       value: null,
     });
+  });
+
+  it('persists the retry deadline before returning and recovers after a reset', async () => {
+    const principal = personal(`summary-reset-${crypto.randomUUID()}`);
+    const sessionID = newSessionID();
+    const sourceID = crypto.randomUUID();
+    const stub = getSessionSyncDOStub(testEnv, { tenant: principal.tenant, sessionID });
+    const tenantStub = getTenantStub(testEnv, { type: 'user', id: principal.userID });
+    await stub.register({ principal, sessionID, request: { version: 1, sourceID } });
+
+    const base = Date.now() + 120_000;
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    try {
+      const outcome = await runInDurableObject(stub, async (instance, state) => {
+        const exposed = instance as unknown as { env: Env };
+        const namespace = exposed.env.SESSION_SYNC_TENANT_DO;
+        let hold = true;
+        exposed.env = {
+          ...exposed.env,
+          SESSION_SYNC_TENANT_DO: {
+            idFromName: namespace.idFromName.bind(namespace),
+            get: (id: DurableObjectId) => ({
+              reserve: (input: unknown) => namespace.get(id).reserve(input),
+              release: (input: unknown) => namespace.get(id).release(input),
+              trackCreatedSession: (input: unknown) => namespace.get(id).trackCreatedSession(input),
+              forgetCreatedSession: (input: unknown) =>
+                namespace.get(id).forgetCreatedSession(input),
+              upsertSessionSummary: async (input: unknown) => {
+                if (hold) {
+                  hold = false;
+                  entered.resolve();
+                  await release.promise;
+                }
+                return namespace.get(id).upsertSessionSummary(input);
+              },
+            }),
+          } as unknown as Env['SESSION_SYNC_TENANT_DO'],
+        };
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(base);
+        try {
+          const result = await instance.applyBatch({
+            principal,
+            sessionID,
+            body: JSON.stringify(
+              batch(sourceID, 0, 1, [{ op: 'put', kind: 'message', id: 'm', value: 'one' }])
+            ),
+          });
+          return {
+            result,
+            due: await state.storage.get<number>('summaryDueAt'),
+            alarm: await state.storage.getAlarm(),
+          };
+        } finally {
+          clock.mockRestore();
+        }
+      });
+      expect(outcome.result).toMatchObject({ ok: true });
+      await entered.promise;
+      // The due time and wakeup are stored before the 200 response, while the tenant RPC hangs.
+      expect(outcome.due).toBe(base + SUMMARY_RETRY_MS);
+      expect(outcome.alarm).toBe(base + SUMMARY_RETRY_MS);
+      const due = outcome.due;
+      if (due === undefined) throw new Error('Expected a persisted summary deadline');
+
+      // Simulate eviction: a fresh instance reads the stored deadline and its alarm delivers it.
+      await runInDurableObject(stub, async (_instance, state) => {
+        const initialize = vi.spyOn(state, 'blockConcurrencyWhile');
+        let restored: SessionSyncDO;
+        try {
+          restored = new SessionSyncDO(state, testEnv);
+          const initialization = initialize.mock.results.at(-1);
+          if (initialization?.type !== 'return')
+            throw new Error('Constructor initialization was not captured');
+          await initialization.value;
+        } finally {
+          initialize.mockRestore();
+        }
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(due + 1);
+        try {
+          await restored.alarm();
+        } finally {
+          clock.mockRestore();
+        }
+      });
+      expect(await tenantStub.lookupSession({ sessionID })).toMatchObject({
+        ok: true,
+        value: { lastActivityAt: base },
+      });
+      expect(
+        await runInDurableObject(stub, (_instance, state) => state.storage.get('summaryDueAt'))
+      ).toBeUndefined();
+    } finally {
+      release.resolve();
+    }
+  });
+
+  it('orders a forced title update after an in-flight activity summary at the same millisecond', async () => {
+    const principal = personal(`summary-order-${crypto.randomUUID()}`);
+    const fixture = await hosted(principal, 'Initial title');
+    const stub = getSessionSyncDOStub(testEnv, {
+      tenant: principal.tenant,
+      sessionID: fixture.sessionID,
+    });
+    const tenantStub = getTenantStub(testEnv, { type: 'user', id: principal.userID });
+    const sourceID = crypto.randomUUID();
+    const producer = { allocationID: ALLOCATION, producerEpoch: 1 };
+    await stub.register(
+      { principal, sessionID: fixture.sessionID, request: { version: 1, sourceID } },
+      producer
+    );
+    // Drain the binding refresh behind a forced update before observing tenant delivery order.
+    expect(
+      await stub.updateHostedMetadata({
+        sessionID: fixture.sessionID,
+        request: { version: 1, principal, title: 'Anchor title' },
+      })
+    ).toMatchObject({ ok: true });
+
+    const base = Date.now() + 120_000;
+    const summaryTitle = (input: unknown): string | null => {
+      if (typeof input !== 'object' || input === null || !('summary' in input)) return null;
+      const summary = input.summary;
+      if (typeof summary !== 'object' || summary === null || !('title' in summary)) return null;
+      return typeof summary.title === 'string' ? summary.title : null;
+    };
+    const outcome = await runInDurableObject(stub, async (instance, state) => {
+      const exposed = instance as unknown as { env: Env };
+      const namespace = exposed.env.SESSION_SYNC_TENANT_DO;
+      const titles: (string | null)[] = [];
+      exposed.env = {
+        ...exposed.env,
+        SESSION_SYNC_TENANT_DO: {
+          idFromName: namespace.idFromName.bind(namespace),
+          get: (id: DurableObjectId) => ({
+            reserve: (input: unknown) => namespace.get(id).reserve(input),
+            release: (input: unknown) => namespace.get(id).release(input),
+            trackCreatedSession: (input: unknown) => namespace.get(id).trackCreatedSession(input),
+            forgetCreatedSession: (input: unknown) => namespace.get(id).forgetCreatedSession(input),
+            upsertSessionSummary: async (input: unknown) => {
+              titles.push(summaryTitle(input));
+              return namespace.get(id).upsertSessionSummary(input);
+            },
+          }),
+        } as unknown as Env['SESSION_SYNC_TENANT_DO'],
+      };
+
+      const putEntered = Promise.withResolvers<void>();
+      const putRelease = Promise.withResolvers<void>();
+      let held = false;
+      const originalPut = state.storage.put.bind(state.storage) as (
+        ...args: unknown[]
+      ) => Promise<unknown>;
+      const putSpy = vi.spyOn(state.storage, 'put').mockImplementation(((...args: unknown[]) => {
+        if (args[0] === 'summaryDueAt' && !held) {
+          held = true;
+          putEntered.resolve();
+          return putRelease.promise.then(() => originalPut(...args));
+        }
+        return originalPut(...args);
+      }) as typeof state.storage.put);
+
+      const serial = instance as unknown as {
+        summarySerial<T>(task: () => Promise<T>): Promise<T>;
+      };
+      const originalSerial = serial.summarySerial.bind(instance);
+      const forcedEnqueued = Promise.withResolvers<void>();
+      let waitingForForced = false;
+      const serialSpy = vi
+        .spyOn(serial, 'summarySerial')
+        .mockImplementation(<T>(task: () => Promise<T>): Promise<T> => {
+          if (waitingForForced) forcedEnqueued.resolve();
+          return originalSerial(task);
+        });
+
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(base);
+      try {
+        const activity = instance.applyBatch(
+          {
+            principal,
+            sessionID: fixture.sessionID,
+            body: JSON.stringify(
+              batch(sourceID, 0, 1, [{ op: 'put', kind: 'message', id: 'm', value: 'one' }])
+            ),
+          },
+          producer
+        );
+        await putEntered.promise;
+        waitingForForced = true;
+        const forced = instance.updateHostedMetadata({
+          sessionID: fixture.sessionID,
+          request: { version: 1, principal, title: 'New title' },
+        });
+        await forcedEnqueued.promise;
+        putRelease.resolve();
+        const [activityResult, forcedResult] = await Promise.all([activity, forced]);
+        return {
+          activityResult,
+          forcedResult,
+          titles,
+          due: await state.storage.get('summaryDueAt'),
+        };
+      } finally {
+        putRelease.resolve();
+        serialSpy.mockRestore();
+        putSpy.mockRestore();
+        clock.mockRestore();
+      }
+    });
+    expect(outcome.activityResult).toMatchObject({ ok: true });
+    expect(outcome.forcedResult).toMatchObject({ ok: true });
+    expect(outcome.titles).toEqual(['Anchor title', 'New title']);
+    expect(outcome.due).toBeUndefined();
+    expect(await tenantStub.lookupSession({ sessionID: fixture.sessionID })).toMatchObject({
+      ok: true,
+      value: { title: 'New title' },
+    });
+  });
+
+  it('keeps a newer deferred intent when an earlier summary pauses while persisting its deadline', async () => {
+    const principal = personal(`summary-intent-${crypto.randomUUID()}`);
+    const sessionID = newSessionID();
+    const sourceID = crypto.randomUUID();
+    const stub = getSessionSyncDOStub(testEnv, { tenant: principal.tenant, sessionID });
+    const tenantStub = getTenantStub(testEnv, { type: 'user', id: principal.userID });
+    await stub.register({ principal, sessionID, request: { version: 1, sourceID } });
+
+    const base = Date.now() + 120_000;
+    const secondAt = base + 5_000;
+    const outcome = await runInDurableObject(stub, async (instance, state) => {
+      const waited: Promise<unknown>[] = [];
+      const originalWaitUntil = state.waitUntil.bind(state);
+      state.waitUntil = promise => {
+        waited.push(promise);
+        originalWaitUntil(promise);
+      };
+      const putEntered = Promise.withResolvers<void>();
+      const putRelease = Promise.withResolvers<void>();
+      let held = false;
+      const originalPut = state.storage.put.bind(state.storage) as (
+        ...args: unknown[]
+      ) => Promise<unknown>;
+      const putSpy = vi.spyOn(state.storage, 'put').mockImplementation(((...args: unknown[]) => {
+        if (args[0] === 'summaryDueAt' && !held) {
+          held = true;
+          putEntered.resolve();
+          return putRelease.promise.then(() => originalPut(...args));
+        }
+        return originalPut(...args);
+      }) as typeof state.storage.put);
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(base);
+      try {
+        const first = instance.applyBatch({
+          principal,
+          sessionID,
+          body: JSON.stringify(
+            batch(sourceID, 0, 1, [{ op: 'put', kind: 'message', id: 'm1', value: 'one' }])
+          ),
+        });
+        await putEntered.promise;
+        clock.mockReturnValue(secondAt);
+        const second = await instance.applyBatch({
+          principal,
+          sessionID,
+          body: JSON.stringify(
+            batch(sourceID, 1, 2, [{ op: 'put', kind: 'message', id: 'm2', value: 'two' }])
+          ),
+        });
+        putRelease.resolve();
+        const firstResult = await first;
+        await Promise.all(waited);
+        return {
+          firstResult,
+          secondResult: second,
+          due: await state.storage.get<number>('summaryDueAt'),
+        };
+      } finally {
+        putRelease.resolve();
+        putSpy.mockRestore();
+        clock.mockRestore();
+        state.waitUntil = originalWaitUntil;
+      }
+    });
+    expect(outcome.firstResult).toMatchObject({ ok: true });
+    expect(outcome.secondResult).toMatchObject({ ok: true });
+    // The older successful delivery must not clear the deadline recorded for the newer intent.
+    expect(outcome.due).toBeDefined();
+
+    await runInDurableObject(stub, async instance => {
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(secondAt + SUMMARY_RETRY_MS + 1);
+      try {
+        await instance.alarm();
+      } finally {
+        clock.mockRestore();
+      }
+    });
+    expect(await tenantStub.lookupSession({ sessionID })).toMatchObject({
+      ok: true,
+      value: { lastActivityAt: secondAt },
+    });
+    expect(
+      await runInDurableObject(stub, (_instance, state) => state.storage.get('summaryDueAt'))
+    ).toBeUndefined();
   });
 
   it('runs scheduleSweep once when deferSummary already armed the alarm', async () => {

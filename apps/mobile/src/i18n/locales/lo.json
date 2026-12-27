@@ -4940,7 +4940,10 @@
       "myUsageNotice": "ທ່ານກຳລັງເບິ່ງການນຳໃຊ້ຂອງທ່ານເອງໃນ {{organization}}.",
       "thisOrganization": "ອົງກອນນີ້",
       "viewOrgWide": "ເບິ່ງການນຳໃຊ້ທົ່ວອົງກອນ"
-    }
+    },
+    "topProjects": "ໂປຣເຈັກທີ່ໃຊ້ຫຼາຍສຸດ",
+    "topUsers": "ຜູ້ໃຊ້ທີ່ນຳໃຊ້ຫຼາຍສຸດ",
+    "unattributed": "ບໍ່ໄດ້ລະບຸ"
   },
   "integrations": {
     "title": "ການເຊື່ອມໂຍງ",

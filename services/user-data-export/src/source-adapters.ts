@@ -1,3 +1,4 @@
+import type { UserDataExportSessionTranscriptRequest } from '@kilocode/worker-utils';
 import * as z from 'zod';
 import { keyCursorValues, type ExportCursor, type KeyCursor } from './contracts';
 import { TerminalExportError } from './errors';
@@ -2047,11 +2048,7 @@ function jsonValue(value: unknown): string | null {
   return JSON.stringify(value);
 }
 
-export type SessionTranscriptRequest = {
-  sessionId: string;
-  kiloUserId: string;
-  organizationId?: string;
-};
+export type SessionTranscriptRequest = UserDataExportSessionTranscriptRequest;
 
 /**
  * One database, deliberately. The export used to read the primary as well, for profile

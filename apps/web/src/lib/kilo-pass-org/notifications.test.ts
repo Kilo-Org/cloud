@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, jest, test } from '@jest/globals';
+import type { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 
 type SendEmailResult = { sent: true } | { sent: false; reason?: string };
 const mockSendEmail =
@@ -33,6 +35,8 @@ let claimedIds: string[] = [];
 let outcomeUpdates: OutcomeUpdate[] = [];
 let deleteCallCount = 0;
 let failingUpdateStatuses = new Set<string>();
+let claimSql = '';
+const dialect = new PgDialect();
 
 function makeDelivery(index: number): DeliveryRow {
   return {
@@ -44,30 +48,17 @@ function makeDelivery(index: number): DeliveryRow {
   };
 }
 
-const txSelectChain = {
-  from: () => txSelectChain,
-  where: () => txSelectChain,
-  limit: () => txSelectChain,
-  for: async () => claimedIds.map(id => ({ id })),
-};
-
 const deliverySelectChain = {
   from: () => deliverySelectChain,
   innerJoin: () => deliverySelectChain,
   where: async () => deliveries,
 };
 
-const tx = {
-  select: () => txSelectChain,
-  update: () => ({
-    set: () => ({
-      where: async () => {},
-    }),
-  }),
-};
-
 const database = {
-  transaction: async <T>(callback: (databaseTx: typeof tx) => Promise<T>) => callback(tx),
+  execute: async (statement: SQL) => {
+    claimSql = dialect.sqlToQuery(statement).sql;
+    return { rows: claimedIds.map(id => ({ id })) };
+  },
   select: () => deliverySelectChain,
   update: () => ({
     set: (values: Record<string, unknown>) => ({
@@ -104,6 +95,22 @@ describe('dispatchOrganizationPassBlockedNotifications', () => {
     outcomeUpdates = [];
     deleteCallCount = 0;
     failingUpdateStatuses = new Set();
+    claimSql = '';
+  });
+
+  test('claims eligible deliveries atomically with lease and attempt accounting', async () => {
+    deliveries = [makeDelivery(0)];
+    claimedIds = ['delivery-0'];
+    mockSendEmail.mockResolvedValue({ sent: true });
+
+    await expect(dispatch()).resolves.toEqual({ examined: 1, sent: 1, failed: 0 });
+
+    const setClause = /\bset\b([\s\S]*?)\bwhere\b/i.exec(claimSql)?.[1] ?? '';
+    expect(setClause).toMatch(/status/i);
+    expect(setClause).toMatch(/lease_expires_at/i);
+    expect(setClause).toMatch(/attempt_count[\s\S]*\+\s*1/i);
+    expect(claimSql).toMatch(/for update skip locked/i);
+    expect(claimSql).toMatch(/returning/i);
   });
 
   test('bounds send concurrency and batches sent delivery updates', async () => {

@@ -57,6 +57,9 @@ const state = vi.hoisted(() => {
     dashboardFailure: undefined as Error | undefined,
     tableRows: [] as unknown[],
     breakdownRows: [] as BreakdownRow[],
+    projectBreakdownRows: [] as BreakdownRow[],
+    userBreakdownRows: [] as BreakdownRow[],
+    users: [] as { id: string; name: string | null; email: string | null }[],
   };
 });
 
@@ -74,8 +77,7 @@ vi.mock('react-native', () => ({
 }));
 
 vi.mock('@/lib/trpc', () => {
-  const emptyBreakdown = { breakdown: [], totalValue: 0, effectiveGranularity: 'day' };
-  const dashboardAnswer = () => ({
+  const dashboardAnswer = (input: Record<string, unknown>) => ({
     summary: {
       costMicrodollars: 0,
       requestCount: 0,
@@ -95,7 +97,20 @@ vi.mock('@/lib/trpc', () => {
       totalValue: 0,
       effectiveGranularity: 'day',
     },
-    projectBreakdown: emptyBreakdown,
+    projectBreakdown: {
+      breakdown: state.projectBreakdownRows,
+      totalValue: 0,
+      effectiveGranularity: 'day',
+    },
+    ...(input.includeUserBreakdown === true
+      ? {
+          userBreakdown: {
+            breakdown: state.userBreakdownRows,
+            totalValue: 0,
+            effectiveGranularity: 'day',
+          },
+        }
+      : {}),
     benchmarkCharges: {
       status: 'empty',
       totalCostMicrodollars: 0,
@@ -103,7 +118,7 @@ vi.mock('@/lib/trpc', () => {
       pools: [],
       hasMorePools: false,
     },
-    users: [],
+    users: state.users,
     ...(state.dashboardErrors === undefined ? {} : { errors: state.dashboardErrors }),
   });
 
@@ -120,7 +135,7 @@ vi.mock('@/lib/trpc', () => {
               if (state.dashboardFailure !== undefined) {
                 return Promise.reject(state.dashboardFailure);
               }
-              return Promise.resolve(dashboardAnswer());
+              return Promise.resolve(dashboardAnswer(input));
             },
           }),
         },
@@ -170,9 +185,15 @@ type ProbeState = {
   summary: unknown;
   summaryError: unknown;
   seriesError: unknown;
-  breakdownError: unknown;
   models: unknown;
   features: unknown;
+  projects: unknown;
+  users: unknown;
+  modelsError: unknown;
+  featuresError: unknown;
+  projectsError: unknown;
+  usersError: unknown;
+  isLoading: boolean;
   isFetching: boolean;
   days: string[] | undefined;
   historyPartial: boolean;
@@ -235,9 +256,15 @@ function Probe({
     summary: usage.summary,
     summaryError: usage.summaryError,
     seriesError: usage.seriesError,
-    breakdownError: usage.breakdownError,
     models: usage.models,
     features: usage.features,
+    projects: usage.projects,
+    users: usage.users,
+    modelsError: usage.modelsError,
+    featuresError: usage.featuresError,
+    projectsError: usage.projectsError,
+    usersError: usage.usersError,
+    isLoading: usage.isLoading,
     isFetching: usage.isFetching,
     days: usage.points?.map(point => point.datetime),
     historyPartial: usage.historyPartial,
@@ -300,6 +327,9 @@ beforeEach(() => {
   state.dashboardFailure = undefined;
   state.tableRows = [];
   state.breakdownRows = [];
+  state.projectBreakdownRows = [];
+  state.userBreakdownRows = [];
+  state.users = [];
 });
 
 afterEach(() => {
@@ -329,7 +359,10 @@ describe('useUsageAnalytics window across a foreground resume', () => {
       metric: 'cost',
       modelLimit: 10,
       featureLimit: 20,
-      includeProjectBreakdown: false,
+      projectLimit: 10,
+      userLimit: 10,
+      includeProjectBreakdown: true,
+      includeUserBreakdown: false,
       includeBenchmarkCharges: false,
       granularity: 'day',
     });
@@ -487,6 +520,68 @@ describe('useUsageAnalytics active dimension filters', () => {
     await mountProbe();
     expect(state.inputs.dashboard[0]?.models).toBeUndefined();
     expect(state.inputs.dashboard[0]?.excludedFeatures).toBeUndefined();
+  });
+});
+
+describe('useUsageAnalytics breakdown scopes', () => {
+  const PROJECT_ROW = { key: 'project-1', label: 'project-1', value: 4, percentage: 100 };
+  const USER_ROW = { key: 'user-1', label: 'Ada Lovelace', value: 4, percentage: 100 };
+
+  it('returns project rows for a personal scope without requesting users', async () => {
+    state.projectBreakdownRows = [PROJECT_ROW];
+    const { holder } = await mountProbe();
+
+    expect(state.inputs.dashboard[0]).toMatchObject({
+      includeProjectBreakdown: true,
+      projectLimit: 10,
+      includeUserBreakdown: false,
+      userLimit: 10,
+    });
+    expect(holder.current?.projects).toEqual([PROJECT_ROW]);
+    expect(holder.current?.users).toBeUndefined();
+    expect(holder.current?.usersError).toBeNull();
+    expect(holder.current?.isLoading).toBe(false);
+  });
+
+  it('requests and returns the labeled user breakdown for a single org-wide organization scope', async () => {
+    probeScope.current = { kind: 'organization', organizationId: 'org-1', orgWide: true };
+    state.userBreakdownRows = [USER_ROW];
+    state.users = [{ id: 'user-1', name: 'Ada Lovelace', email: null }];
+    const { holder } = await mountProbe();
+
+    expect(state.inputs.dashboard[0]).toMatchObject({
+      organizationId: 'org-1',
+      viewAs: 'org-wide',
+      includeProjectBreakdown: true,
+      projectLimit: 10,
+      includeUserBreakdown: true,
+      userLimit: 10,
+    });
+    expect(holder.current?.projects).toEqual([]);
+    expect(holder.current?.users).toEqual([USER_ROW]);
+    expect(holder.current?.usersError).toBeNull();
+  });
+
+  it('does not request the user breakdown for org self, personal or all-organizations scopes', async () => {
+    for (const scope of [
+      { kind: 'personal' as const },
+      { kind: 'organization' as const, organizationId: 'org-1', orgWide: false },
+      { kind: 'all-organizations' as const, organizationIds: ['org-1', 'org-child-1'] },
+    ]) {
+      probeScope.current = scope;
+      state.inputs.dashboard = [];
+      // eslint-disable-next-line no-await-in-loop -- each scope mounts once with its own query cache
+      const { holder } = await mountProbe();
+
+      expect(state.inputs.dashboard.at(-1)).toMatchObject({
+        includeProjectBreakdown: true,
+        projectLimit: 10,
+        includeUserBreakdown: false,
+        userLimit: 10,
+      });
+      expect(holder.current?.users).toBeUndefined();
+      expect(holder.current?.usersError).toBeNull();
+    }
   });
 });
 
@@ -879,6 +974,9 @@ describe('useUsageAnalytics coverage', () => {
 describe('useUsageAnalytics per-widget dashboard errors', () => {
   it('surfaces widget failures as tRPC envelopes and hides failed widget data', async () => {
     state.breakdownRows = [{ key: 'ok', label: 'ok', value: 1, percentage: 100 }];
+    state.projectBreakdownRows = [
+      { key: 'project-1', label: 'project-1', value: 2, percentage: 100 },
+    ];
     state.dashboardErrors = {
       summary: { code: 'FORBIDDEN', message: 'denied' },
       timeseries: { code: 'INTERNAL_SERVER_ERROR', message: 'unavailable' },
@@ -892,6 +990,9 @@ describe('useUsageAnalytics per-widget dashboard errors', () => {
     expect(holder.current?.features).toEqual([
       { key: 'ok', label: 'ok', value: 1, percentage: 100 },
     ]);
+    expect(holder.current?.projects).toEqual([
+      { key: 'project-1', label: 'project-1', value: 2, percentage: 100 },
+    ]);
     expect(selectUsageErrorView(holder.current?.summaryError)).toEqual({
       name: 'permission',
       variant: 'permission',
@@ -902,18 +1003,48 @@ describe('useUsageAnalytics per-widget dashboard errors', () => {
       variant: 'server',
       showRetry: true,
     });
-    expect(selectUsageErrorView(holder.current?.breakdownError)).toEqual({
+    expect(selectUsageErrorView(holder.current?.modelsError)).toEqual({
       name: 'not-found',
       variant: 'not-found',
       showRetry: false,
     });
+    expect(holder.current?.featuresError).toBeNull();
+    expect(holder.current?.projectsError).toBeNull();
+  });
+
+  it('keeps project and user widget failures isolated from sibling breakdowns', async () => {
+    probeScope.current = { kind: 'organization', organizationId: 'org-1', orgWide: true };
+    state.breakdownRows = [{ key: 'ok', label: 'ok', value: 1, percentage: 100 }];
+    state.dashboardErrors = {
+      projectBreakdown: { code: 'INTERNAL_SERVER_ERROR', message: 'projects failed' },
+      userBreakdown: { code: 'FORBIDDEN', message: 'users denied' },
+    };
+    const { holder } = await mountProbe();
+
+    expect(holder.current?.projects).toBeUndefined();
+    expect(holder.current?.projectsError).toEqual({
+      data: { code: 'INTERNAL_SERVER_ERROR', message: 'projects failed' },
+    });
+    expect(holder.current?.users).toBeUndefined();
+    expect(holder.current?.usersError).toEqual({
+      data: { code: 'FORBIDDEN', message: 'users denied' },
+    });
+    expect(holder.current?.models).toEqual([{ key: 'ok', label: 'ok', value: 1, percentage: 100 }]);
+    expect(holder.current?.features).toEqual([
+      { key: 'ok', label: 'ok', value: 1, percentage: 100 },
+    ]);
+    expect(holder.current?.modelsError).toBeNull();
+    expect(holder.current?.featuresError).toBeNull();
   });
 
   it('reports no errors when every widget succeeds', async () => {
     const { holder } = await mountProbe();
     expect(holder.current?.summaryError).toBeNull();
     expect(holder.current?.seriesError).toBeNull();
-    expect(holder.current?.breakdownError).toBeNull();
+    expect(holder.current?.modelsError).toBeNull();
+    expect(holder.current?.featuresError).toBeNull();
+    expect(holder.current?.projectsError).toBeNull();
+    expect(holder.current?.usersError).toBeNull();
   });
 
   it('prefers a fresh top-level failure over stale per-widget errors', async () => {
@@ -947,10 +1078,21 @@ describe('useUsageAnalytics per-widget dashboard errors', () => {
       variant: 'permission',
       showRetry: false,
     });
-    expect(selectUsageErrorView(holder.current?.breakdownError)).toEqual({
+    expect(selectUsageErrorView(holder.current?.modelsError)).toEqual({
       name: 'permission',
       variant: 'permission',
       showRetry: false,
     });
+    expect(selectUsageErrorView(holder.current?.featuresError)).toEqual({
+      name: 'permission',
+      variant: 'permission',
+      showRetry: false,
+    });
+    expect(selectUsageErrorView(holder.current?.projectsError)).toEqual({
+      name: 'permission',
+      variant: 'permission',
+      showRetry: false,
+    });
+    expect(holder.current?.usersError).toBeNull();
   });
 });

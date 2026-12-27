@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { limiterConfig } from './perf-common.mjs';
+import { durableObjectBindings, limiterConfig, metricsDatasetConfig } from './perf-common.mjs';
 import { approvedAccountID } from './perf-identity.mjs';
 
 for (const scenario of [
@@ -29,9 +29,10 @@ for (const scenario of [
       hyperdriveCaching: false,
       hyperdriveID: 'bb58259a7dd9454487b333b6b10dfafe',
       secretsStoreID: '342a86d9e3a94da698e82d0c6e2a36f0',
-      secrets: ['NEXTAUTH_SECRET', 'SESSION_SYNC_SECRET', 'INTERNAL_API_SECRET_PROD'].map(
-        binding => ({ binding, name: binding + '_RENDER_CHECK_STAGING_LOADTEST' })
-      ),
+      secrets: ['NEXTAUTH_SECRET', 'SESSION_SYNC_SECRET', 'CLIENT_GEO_HASH_KEY'].map(binding => ({
+        binding,
+        name: binding + '_RENDER_CHECK_STAGING_LOADTEST',
+      })),
     };
     if (scenario === 'shared-name') manifest.workerName = 'session-sync-loadtest';
     if (scenario === 'production-origin')
@@ -57,6 +58,8 @@ for (const scenario of [
         const config = JSON.parse(readFileSync(manifest.configFile, 'utf8'));
         assert.equal(config.name, manifest.workerName);
         assert.deepEqual(config.ratelimits, limiterConfig(manifest.runID));
+        assert.deepEqual(config.durable_objects.bindings, durableObjectBindings());
+        assert.deepEqual(config.analytics_engine_datasets, [metricsDatasetConfig(manifest.runID)]);
         assert.equal(config.routes, undefined);
         assert(
           config.secrets_store_secrets.every(row => row.secret_name.endsWith('_STAGING_LOADTEST'))

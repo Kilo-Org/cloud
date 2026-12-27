@@ -5211,7 +5211,10 @@
       "myUsageNotice": "Zobrazujete Moje využitie v organizácii {{organization}}.",
       "thisOrganization": "táto organizácia",
       "viewOrgWide": "Zobraziť využitie celej organizácie"
-    }
+    },
+    "topProjects": "Najpoužívanejšie projekty",
+    "topUsers": "Najaktívnejší používatelia",
+    "unattributed": "Nepriradené"
   },
   "integrations": {
     "title": "Integrácie",

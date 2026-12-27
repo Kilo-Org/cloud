@@ -19,12 +19,13 @@ import {
 } from '@/lib/hooks/mutation-generations';
 import { AccountChangedError, chainAccountSave } from '@/lib/hooks/account-save-chain';
 import { SETTLE_WHILE_OFFLINE } from '@/lib/query/settle-while-offline';
+import { knownServerErrorMessage } from '@/lib/server-error-copy';
 import { trpcClient, useTRPC } from '@/lib/trpc';
 
 type ModelPreferences = inferRouterOutputs<MobileRouter>['modelPreferences']['get'];
 
-const onError = (error: { message: string }) => {
-  announcingToast.error(error.message || i18n.t('common.somethingWentWrong'));
+const onError = (error: unknown) => {
+  announcingToast.error(knownServerErrorMessage(error) ?? i18n.t('common.somethingWentWrong'));
 };
 
 // Favorites are stored per user (not per organization), so one chain key

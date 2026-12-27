@@ -252,6 +252,48 @@ it('forwards debug pagination parameters and parses the next cursor', async () =
   expect(result.success && result.data.nextCursor).toEqual(nextCursor);
 });
 
+it('validates debug attribution statuses through the shared contract', async () => {
+  setRuntime({ AI_ATTRIBUTION_ADMIN_SECRET: SECRET });
+  const debugBody = (status: string) => ({
+    success: true,
+    data: {
+      doKey: 'org-example/project-example/a.ts',
+      attributions: [
+        {
+          id: 1,
+          user_id: 'user-example',
+          organization_id: null,
+          project_id: 'project-example',
+          branch: 'main',
+          file_path: 'a.ts',
+          status,
+          task_id: null,
+          created_at: '2026-10-31 23:58:40',
+          lines_added: [],
+          lines_removed: [],
+        },
+      ],
+      summary: {
+        total_attributions: 1,
+        total_lines_added: 0,
+        total_lines_removed: 0,
+        by_status: { accepted: 1 },
+        by_branch: { main: 1 },
+      },
+    },
+  });
+
+  fetchSpy.mockResolvedValue(new Response(JSON.stringify(debugBody('accepted'))));
+  const accepted = await getAIAttributionDebugData(fixture);
+  expect(accepted.success && accepted.data.attributions[0]?.status).toBe('accepted');
+
+  fetchSpy.mockResolvedValue(new Response(JSON.stringify(debugBody('pending'))));
+  await expect(getAIAttributionDebugData(fixture)).rejects.toMatchObject({
+    failure: 'upstream_error',
+    message: 'AI Attribution service returned an invalid response',
+  });
+});
+
 describe('createFlexibleAIAttributionTracker', () => {
   const hash = (line: string) => crypto.createHash('sha1').update(line.trim()).digest('hex');
   const eventsResponse = (events: { id: number; lineHashes: string[] }[]) =>

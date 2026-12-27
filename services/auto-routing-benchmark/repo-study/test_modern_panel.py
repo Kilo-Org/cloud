@@ -429,6 +429,31 @@ class HostSideContainerAudit(unittest.TestCase):
             self.assertFalse(container.get_archive_called)
 
 
+class ForbiddenImageFilenames(unittest.TestCase):
+    def test_canonical_forbidden_filenames_drive_both_image_auditors(self):
+        expected = {"test.patch", "gold.patch", "eval.sh", ".git-credentials", ".netrc", "id_rsa", "id_ed25519"}
+        self.assertEqual(study.FORBIDDEN_IMAGE_FILENAMES, expected)
+        payload = {"needles": []}
+        for name in sorted(expected):
+            report = modern_panel.scan_archive(chunks(make_tar([("file", f"root/{name}", "harmless\n")])), payload)
+            self.assertEqual(report["forbidden_hits"], [{"path": f"/root/{name}", "kind": "forbidden_filename"}])
+
+        with tempfile.TemporaryDirectory() as temporary:
+            out = Path(temporary)
+            task = {"instance_id": "fixture__task-1", "patch": "patch", "test_patch": "tests", "FAIL_TO_PASS": "pass"}
+            study.save(out / "images" / f"{task['instance_id']}.json", {"id": "image-id"})
+            container = types.SimpleNamespace(
+                start=lambda: None,
+                exec_run=lambda command: (setattr(container, "command", command) or SimpleNamespace(exit_code=0, output=b'{"scanned_files":1,"forbidden_hits":[]}')),
+                remove=lambda force=True: None,
+            )
+            client = types.SimpleNamespace(containers=types.SimpleNamespace(create=lambda **kwargs: container))
+            docker = types.SimpleNamespace(from_env=lambda timeout=1800: client)
+            with mock.patch.object(study, "check_panel", return_value=({}, [task])), mock.patch.dict(sys.modules, {"docker": docker}):
+                study.audit_images(out)
+            self.assertIn(json.dumps(sorted(expected)), container.command[-1])
+
+
 class PublicTaskFieldProjection(unittest.TestCase):
     def test_canonical_public_fields_and_projection_exclude_hidden_fields(self):
         expected = ("instance_id", "repo", "base_commit", "problem_statement", "created_at", "image")
@@ -847,6 +872,98 @@ class RolloutOutcomeClassification(unittest.TestCase):
         self.assertEqual(census.classify(self.out, "run-1", {"exit_status": "Submitted"}, False), "completed")
 
 
+class CanonicalRolloutLifecycle(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.out = Path(self.temporary.name) / "out"
+        self.out.mkdir()
+        self.approval = {"approval": "fixture"}
+
+    def test_completed_and_budget_limited_rollouts_capture_patch_and_metadata(self):
+        manifest = {"tasks": ["fixture__task-1"]}
+        for index, status in enumerate(("completed", "budget_limited"), start=1):
+            directory = self.out / "rollouts" / f"run-{index}"
+            row_outcome, env, container = self.run_rollout_with_run(status, run=f"run-{index}", manifest=manifest)
+            self.assertEqual(row_outcome, {"run": f"run-{index}", "status": status, "grade_valid": True})
+            self.assertTrue((directory / "prediction.patch").exists())
+            self.assertTrue((directory / "prediction.json").exists())
+            self.assertTrue((directory / "approval.json").exists())
+            self.assertTrue((directory / "trajectory.json").exists())
+            self.assertTrue((directory / "evaluation.json").exists())
+            result = study.load(directory / "result.json")
+            self.assertEqual(result["status"], status)
+            self.assertEqual(result["experiment_id"], "experiment-1")
+            self.assertEqual(result["batch_id"], "batch-1")
+            self.assertEqual(result["eval_manifest_sha256"], study.digest(manifest))
+            self.assertEqual(result["approval_sha256"], study.digest(self.approval))
+            self.assertEqual(result["source_sha256"], modern_eval.source_hashes())
+            env.execute_mock.assert_called_once()
+            container.remove.assert_called_once_with(force=True)
+
+    def run_rollout_with_run(self, status, *, run, timed_out=False, manifest=None):
+        execute = mock.Mock(return_value={"returncode": 0, "output": "diff --git a/a b/a\n"})
+        env = SimpleNamespace(execute=execute, execute_mock=execute, config=SimpleNamespace(timeout=30), study_base_tree="base-tree")
+        container = mock.Mock()
+        cfg = {"experiment_id": "experiment-1", "wall_seconds": 60, "action_timeout_seconds": 10}
+        row = {"run": run, "repetition": 1, "phase": "test"}
+        task = {"instance_id": "fixture__task-1", "problem_statement": "Solve it"}
+
+        class Agent:
+            def __init__(self, model, environment, **kwargs):
+                self.environment = environment
+                self.kwargs = kwargs
+                Path(kwargs["output_path"]).write_text("{}")
+
+            def run(self, task):
+                return {"exit_status": "TimeoutError" if timed_out else "Submitted"}
+
+        fake_modules = {
+            "minisweagent": types.ModuleType("minisweagent"),
+            "minisweagent.agents": types.ModuleType("minisweagent.agents"),
+            "minisweagent.agents.default": types.ModuleType("minisweagent.agents.default"),
+        }
+        fake_modules["minisweagent.agents.default"].DefaultAgent = Agent
+        with mock.patch.dict(sys.modules, fake_modules), \
+             mock.patch.object(modern_eval, "solver_environment", return_value=(env, container)), \
+             mock.patch.object(modern_eval, "grade", return_value={"grade_valid": True}), \
+             mock.patch.object(study, "agent_settings", return_value={"agent": {}}), \
+             mock.patch.object(study, "resource_summary", return_value={"caps_fired": []}):
+            try:
+                outcome = modern_eval.rollout(
+                    self.out, self.out, task, task, {"label": "candidate"}, row, self.approval, cfg, manifest or {"manifest": "fixture"}, "batch-1",
+                    classifier=lambda ledger, run, result, timed_out: status,
+                    model_factory=lambda *args, **kwargs: object(),
+                )
+            except modern_eval.RunStopped as error:
+                outcome = error
+        return outcome, env, container
+
+    def test_non_continuing_rollouts_stop_without_capturing_patch(self):
+        for status in ("infra_invalid", "provider_refused", "provider_unavailable", "transport_unknown"):
+            with self.subTest(status=status):
+                row_outcome, env, container = self.run_rollout_with_run(status, run=f"run-{status}")
+                self.assertIsInstance(row_outcome, modern_eval.RunStopped)
+                self.assertEqual(row_outcome.status, status)
+                directory = self.out / "rollouts" / f"run-{status}"
+                self.assertFalse((directory / "prediction.patch").exists())
+                self.assertFalse((directory / "prediction.json").exists())
+                self.assertEqual(study.load(directory / "result.json")["status"], status)
+                self.assertEqual(study.load(directory / "evaluation.json"), {"grade_valid": False, "reason": status})
+                env.execute_mock.assert_not_called()
+                container.remove.assert_called_once_with(force=True)
+
+    def test_timed_out_rollout_does_not_capture_patch(self):
+        row_outcome, env, _ = self.run_rollout_with_run("completed", run="run-timeout", timed_out=True)
+        self.assertEqual(row_outcome["run"], "run-timeout")
+        self.assertFalse((self.out / "rollouts" / "run-timeout" / "prediction.patch").exists())
+        self.assertFalse((self.out / "rollouts" / "run-timeout" / "prediction.json").exists())
+        env.execute_mock.assert_not_called()
+
+    def test_study_no_longer_exposes_duplicate_rollout_loop(self):
+        self.assertFalse(hasattr(study, "rollout"))
+
+
 class ModernPanelAttemptCaps(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
@@ -943,6 +1060,204 @@ class ModernPanelAttemptCaps(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "Retained-node proof failed"):
                 modern_panel.runtime_smoke(self.out, task, Container(), context=context)
         self.assertEqual(len(calls), 8)
+
+
+class EvaluationGradeContract(unittest.TestCase):
+    task = {"instance_id": "task", "FAIL_TO_PASS": ["test_fix"], "PASS_TO_PASS": ["test_retained"]}
+
+    @staticmethod
+    def case(resolved, *, fail_to_pass_success=None, pass_to_pass_failure=False):
+        f2p_success = resolved if fail_to_pass_success is None else fail_to_pass_success
+        return {
+            "resolved": resolved,
+            "patch_successfully_applied": True,
+            "tests_status": {
+                "FAIL_TO_PASS": {"success": ["test_fix"] if f2p_success else [], "failure": [] if f2p_success else ["test_fix"]},
+                "PASS_TO_PASS": {"success": [] if pass_to_pass_failure else ["test_retained"], "failure": ["test_retained"] if pass_to_pass_failure else []},
+            },
+        }
+
+    def test_evaluation_case_accepts_list_and_tuple_receipts_and_rejects_malformed(self):
+        case = {"resolved": True}
+        self.assertEqual(study.evaluation_case([{}, {"task": case}], "task"), case)
+        self.assertEqual(study.evaluation_case(({}, {"task": case}), "task"), case)
+        for malformed in (None, {}, "bad", [{}], [None, {}], [None, {"task": "bad"}], (None, None)):
+            self.assertEqual(study.evaluation_case(malformed, "task"), {})
+
+    def test_modern_eval_grade_requires_complete_consistent_receipts_and_accepts_tuple_receipts(self):
+        def grade(result):
+            with mock.patch.object(modern_eval.modern_panel, "evaluate", return_value={"result": result}):
+                return modern_eval.grade(Path("unused"), self.task, "run", "patch")
+
+        self.assertTrue(grade([None, {"task": self.case(True)}])["grade_valid"])
+        self.assertTrue(grade((None, {"task": self.case(False)}))["grade_valid"])
+        self.assertTrue(grade([None, {"task": self.case(False, fail_to_pass_success=True, pass_to_pass_failure=True)}])["grade_valid"])
+        incomplete = {"resolved": True, "tests_status": self.case(True)["tests_status"]}
+        self.assertFalse(grade([None, {"task": incomplete}])["grade_valid"])
+        self.assertFalse(grade([None, {"task": {**self.case(False), "resolved": True}}])["grade_valid"])
+        self.assertFalse(grade([None, {"task": {**self.case(True), "tests_status": {}}}])["grade_valid"])
+
+    def test_valid_grade_preserves_fixture_rules_and_guards_malformed_cases(self):
+        self.assertTrue(modern_panel.valid_grade(self.task, self.case(True), True))
+        self.assertTrue(modern_panel.valid_grade(self.task, self.case(False), False))
+        self.assertFalse(modern_panel.valid_grade(self.task, self.case(True, pass_to_pass_failure=True) | {"resolved": False}, True))
+        self.assertFalse(modern_panel.valid_grade(self.task, self.case(True), False))
+        for malformed in (None, {}, {"resolved": True}, {"resolved": True, "patch_successfully_applied": True, "tests_status": []}, {"resolved": True, "patch_successfully_applied": True, "tests_status": {"FAIL_TO_PASS": {"success": "test_fix", "failure": []}, "PASS_TO_PASS": {"success": [], "failure": []}}}):
+            self.assertFalse(modern_panel.valid_grade(self.task, malformed, True))
+            self.assertFalse(modern_panel.valid_grade(self.task, malformed, False))
+
+
+class CredentialEnvironmentGate(unittest.TestCase):
+    def test_shared_helper_detects_credential_names_with_nonempty_values(self):
+        environment = ["PATH=/usr/bin", "API_KEY=", "db_token=secret-value", "PASSWORD=secret", "CREDENTIAL=value", "SECRET=", "TOKEN=abc"]
+        self.assertEqual(study.credential_environment_variables(environment), ["db_token", "PASSWORD", "CREDENTIAL", "TOKEN"])
+        self.assertEqual(study.credential_environment_variables([]), [])
+        self.assertEqual(study.credential_environment_variables(["PASSWORD", "TOKEN="]), [])
+
+    def test_all_container_gates_reject_shared_environment_cases(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            testbed_tar, base_commit = make_repo(root, {"base.txt": "base\n"})
+            export_tar = make_tar([("file", "testbed/base.txt", "base\n")])
+            task = make_task(base_commit)
+            for environment in (["PASSWORD=secret"], ["db_token=abc"], ["CREDENTIAL=value"]):
+                with self.subTest(environment=environment):
+                    container = FakeContainer(export_tar, testbed_tar)
+                    container.attrs["Config"]["Env"] = environment
+                    out = root / "panel"
+                    image = SimpleNamespace(id=container.attrs["Image"])
+                    context = SimpleNamespace(implementation_hashes=lambda: {"modern_panel.py": "fixture"}, resource_contract=lambda task, out: {"compatible": True})
+                    with self.assertRaisesRegex(RuntimeError, "credential-like"):
+                        modern_panel.container_audit(out, task, image, container, "image-audits", context=context)
+                    report = study.load(out / "image-audits" / f"{task['instance_id']}.json")
+                    self.assertFalse(report["clean"])
+                    self.assertEqual(report["forbidden_hits"], [{"kind": "credential_environment_variable", "name": environment[0].split("=", 1)[0]}])
+                    self.assertFalse(container.export_called)
+            for environment in (["API_KEY="], ["TOKEN="]):
+                with self.subTest(environment=environment):
+                    container = FakeContainer(export_tar, testbed_tar)
+                    container.attrs["Config"]["Env"] = environment
+                    out = root / "panel-empty"
+                    image = SimpleNamespace(id=container.attrs["Image"])
+                    context = SimpleNamespace(implementation_hashes=lambda: {"modern_panel.py": "fixture"}, resource_contract=lambda task, out: {"compatible": True})
+                    report = modern_panel.container_audit(out, task, image, container, "image-audits", context=context)
+                    self.assertTrue(report["clean"])
+
+    def check_study_gate(self, environment, *, rejects):
+        with tempfile.TemporaryDirectory() as temporary:
+            out = Path(temporary)
+            study.save(out / "images" / "fixture__task-1.json", {"id": "image-id"})
+            cleaned = []
+
+            class FakeDockerEnvironment:
+                def __init__(self, **kwargs):
+                    self.container_id = "container-1"
+
+                def execute(self, command):
+                    return {"returncode": 0, "output": "a" * 40}
+
+                def cleanup(self):
+                    cleaned.append(True)
+
+            attrs = {
+                "Image": "image-id",
+                "Mounts": [],
+                "HostConfig": {"NetworkMode": "none", "CapAdd": [], "CapDrop": ["ALL"], "SecurityOpt": ["no-new-privileges"], "Privileged": False},
+                "Config": {"Env": environment},
+            }
+            client = SimpleNamespace(containers=SimpleNamespace(get=lambda container_id: SimpleNamespace(attrs=attrs)))
+            docker_module = types.ModuleType("docker")
+            docker_module.from_env = lambda: client
+            minisweagent = types.ModuleType("minisweagent")
+            environments = types.ModuleType("minisweagent.environments")
+            docker_environment = types.ModuleType("minisweagent.environments.docker")
+            docker_environment.DockerEnvironment = FakeDockerEnvironment
+            modules = {"docker": docker_module, "minisweagent": minisweagent, "minisweagent.environments": environments, "minisweagent.environments.docker": docker_environment}
+            task = {"instance_id": "fixture__task-1", "base_commit": "a" * 40}
+            with mock.patch.dict(sys.modules, modules), mock.patch.object(study, "blackhole_network", return_value={}):
+                if rejects:
+                    with self.assertRaisesRegex(RuntimeError, "Solver isolation audit failed"):
+                        study.solver_environment(task, out, cfg={"action_timeout_seconds": 10})
+                    self.assertEqual(cleaned, [True])
+                else:
+                    env = study.solver_environment(task, out, cfg={"action_timeout_seconds": 10})
+                    self.assertEqual(env.study_base_tree, "a" * 40)
+                    self.assertEqual(cleaned, [])
+
+    def check_eval_gate(self, environment, *, rejects):
+        with tempfile.TemporaryDirectory() as temporary:
+            run_dir = Path(temporary)
+            contract = study.CONTAINER_ISOLATION
+            isolation = {
+                "image": "image-id",
+                "network": contract["network_mode"],
+                "mounts": list(contract["mounts"]),
+                "cap_drop": list(contract["cap_drop"]),
+                "security_opt": list(contract["security_opt"]),
+                "output_filter": "-j DROP",
+                "interfaces": json.dumps([{"ifname": "lo"}]),
+                "user": contract["user"],
+                "memory": contract["memory_bytes"],
+                "nano_cpus": contract["nano_cpus"],
+                "pids_limit": contract["pids_limit"],
+            }
+            study.save(run_dir / "isolation" / "isolation.json", isolation)
+            removed = []
+
+            class FakeContainer:
+                id = "container-1"
+                attrs = {
+                    "Image": "image-id",
+                    "Config": {"User": contract["user"], "Env": environment},
+                    "HostConfig": {"Memory": contract["memory_bytes"], "NanoCpus": contract["nano_cpus"], "PidsLimit": contract["pids_limit"], "Privileged": False},
+                }
+
+                def start(self):
+                    pass
+
+                def reload(self):
+                    pass
+
+                def remove(self, force=True):
+                    removed.append(force)
+
+            client = SimpleNamespace(containers=SimpleNamespace(create=lambda **options: FakeContainer()))
+
+            class FakeDockerEnvironment:
+                def __init__(self, **kwargs):
+                    pass
+
+            docker_module = types.ModuleType("docker")
+            docker_module.from_env = lambda timeout=1800: client
+            minisweagent = types.ModuleType("minisweagent")
+            environments = types.ModuleType("minisweagent.environments")
+            docker_environment = types.ModuleType("minisweagent.environments.docker")
+            docker_environment.DockerEnvironment = FakeDockerEnvironment
+            modules = {"docker": docker_module, "minisweagent": minisweagent, "minisweagent.environments": environments, "minisweagent.environments.docker": docker_environment}
+            task = {"instance_id": "fixture__task-1"}
+            snapshot = {"snapshot_tree": "tree", "base_tree": "tree"}
+            with mock.patch.dict(sys.modules, modules), \
+                 mock.patch.object(study, "isolated_create_container", return_value=FakeContainer()), \
+                 mock.patch.object(modern_panel, "pinned_image", return_value=SimpleNamespace(id="image-id")), \
+                 mock.patch.object(modern_panel, "prepare_base_snapshot", return_value=snapshot):
+                if rejects:
+                    with self.assertRaisesRegex(RuntimeError, "isolation differs"):
+                        modern_eval.solver_environment(run_dir, task, {"wall_seconds": 60, "action_timeout_seconds": 10}, run_dir)
+                    self.assertEqual(removed, [True])
+                else:
+                    env, container = modern_eval.solver_environment(run_dir, task, {"wall_seconds": 60, "action_timeout_seconds": 10}, run_dir)
+                    self.assertEqual(env.study_base_tree, "tree")
+                    self.assertEqual(removed, [])
+
+    def test_study_and_eval_gates_share_credential_rule(self):
+        for environment in (["PASSWORD=secret"], ["db_token=abc"], ["CREDENTIAL=value"]):
+            with self.subTest(environment=environment):
+                self.check_study_gate(environment, rejects=True)
+                self.check_eval_gate(environment, rejects=True)
+        for environment in (["API_KEY="], ["TOKEN="]):
+            with self.subTest(environment=environment):
+                self.check_study_gate(environment, rejects=False)
+                self.check_eval_gate(environment, rejects=False)
 
 
 if __name__ == "__main__":

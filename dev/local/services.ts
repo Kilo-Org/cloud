@@ -2,6 +2,7 @@ import { execSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
+import { LOCAL_AI_GATEWAY_BASE_PORT } from '../../apps/web/ai-gateway-rewrites.mjs';
 import { authDir, feedOrigin, managerOrigin, stsOrigin, utsOrigin } from './auth/paths';
 import { localBrokerCallerKey, localDirectBrokerCallers } from './auth/broker-keys';
 
@@ -617,10 +618,8 @@ function workerEnvPrefix(): string[] {
 }
 
 // Clear of the 3000-3009 range the web app's dev script probes.
-const AI_GATEWAY_BASE_PORT = 3010;
-
 function aiGatewayPort(): number {
-  return AI_GATEWAY_BASE_PORT + portOffset;
+  return LOCAL_AI_GATEWAY_BASE_PORT + portOffset;
 }
 
 function buildServiceDefs(): ServiceDef[] {

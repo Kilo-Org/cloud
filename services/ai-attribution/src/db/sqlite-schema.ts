@@ -1,5 +1,6 @@
 import { sqliteTable, text, integer, index, check } from 'drizzle-orm/sqlite-core';
 import { sql } from 'drizzle-orm';
+import { ATTRIBUTION_STATUSES } from '@kilocode/worker-utils/ai-attribution-contracts';
 
 export const attributionsMetadata = sqliteTable(
   'attributions_metadata',
@@ -10,7 +11,7 @@ export const attributionsMetadata = sqliteTable(
     organization_id: text('organization_id'),
     branch: text('branch').notNull(),
     file_path: text('file_path').notNull(),
-    status: text('status', { enum: ['accepted', 'rejected'] }).notNull(),
+    status: text('status', { enum: ATTRIBUTION_STATUSES }).notNull(),
     task_id: text('task_id'),
     created_at: text('created_at')
       .notNull()
@@ -35,7 +36,13 @@ export const attributionsMetadata = sqliteTable(
       table.created_at,
       table.id
     ),
-    check('status_check', sql`status in ('accepted', 'rejected')`),
+    check(
+      'status_check',
+      sql`status in (${sql.join(
+        ATTRIBUTION_STATUSES.map(status => sql.raw(`'${status}'`)),
+        sql.raw(', ')
+      )})`
+    ),
   ]
 );
 

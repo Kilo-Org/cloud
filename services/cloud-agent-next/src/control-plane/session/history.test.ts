@@ -337,6 +337,90 @@ it('advances past a batch whose parts are all removed', async () => {
   expect(page.messages[0]!.parts.map(part => part.id)).toEqual(['prt_064']);
 });
 
+it('seeks the partial covering index for first and cursor-paginated v1 pages', async () => {
+  const { insertMessage, readPage, recorded, sqlite } = await fixture();
+  insertMessage({ id: 'msg_001', created: 1, mutationCursor: 1 });
+  insertMessage({ id: 'msg_002', created: 2, mutationCursor: 2 });
+  insertMessage({ id: 'msg_003', created: 3, mutationCursor: 3 });
+  const plan = () => {
+    const candidate = recorded.find(
+      ({ query }) => /\bselect\b/i.test(query) && /\border by\b/i.test(query)
+    );
+    if (candidate === undefined) throw new Error('Missing candidate query');
+    return sqlite
+      .prepare(`EXPLAIN QUERY PLAN ${candidate.query}`)
+      .all(...candidate.params)
+      .map(row => String((row as { detail: unknown }).detail))
+      .join('\n');
+  };
+
+  const first = readPage({ limit: 2 });
+  expect(first.nextCursor).not.toBeNull();
+  const firstPlan = plan();
+  expect(firstPlan).toMatch(/USING (?:COVERING )?INDEX idx_events_v1_messages/);
+  expect(firstPlan).not.toMatch(/SCAN events\b/i);
+  expect(firstPlan).not.toContain('idx_events_messages_session_id');
+  expect(firstPlan).not.toContain('events_entity_id_unique');
+  expect(firstPlan).not.toContain('idx_events_type');
+  expect(firstPlan).not.toMatch(/USE TEMP B-TREE FOR ORDER BY/i);
+
+  readPage({ limit: 2, cursor: first.nextCursor! });
+  const cursorPlan = plan();
+  expect(cursorPlan).toMatch(/USING (?:COVERING )?INDEX idx_events_v1_messages/);
+  expect(cursorPlan).not.toMatch(/SCAN events\b/i);
+  expect(cursorPlan).not.toContain('idx_events_messages_session_id');
+  expect(cursorPlan).not.toContain('events_entity_id_unique');
+  expect(cursorPlan).not.toContain('idx_events_type');
+  expect(cursorPlan).not.toMatch(/USE TEMP B-TREE FOR ORDER BY/i);
+});
+
+it('pages through equal timestamps and message ids using the keyset row value', async () => {
+  const { insertMessage, readPage, recorded, sqlite } = await fixture();
+  insertMessage({ id: 'msg_a', created: 5, mutationCursor: 1 });
+  insertMessage({ id: 'msg_b', created: 5, mutationCursor: 2 });
+  insertMessage({ id: 'msg_c', created: 5, mutationCursor: 3 });
+  insertMessage({ id: 'msg_d', created: 4, mutationCursor: 4 });
+  const first = readPage({ limit: 2 });
+  // Page rows are returned oldest-first after finalizeHistoryPage reverses the keyset batch.
+  expect(first.messages.map(item => item.info.id)).toEqual(['msg_b', 'msg_c']);
+  expect(first.nextCursor).not.toBeNull();
+  const second = readPage({ limit: 2, cursor: first.nextCursor! });
+  expect(second.messages.map(item => item.info.id)).toEqual(['msg_d', 'msg_a']);
+  expect(second.nextCursor).toBeNull();
+  const candidate = recorded.find(
+    ({ query }) => /\bselect\b/i.test(query) && /\border by\b/i.test(query)
+  );
+  expect(candidate?.query).toMatch(/<\s*\(\?,\s*\?,\s*\?\)/);
+  const plan = sqlite
+    .prepare(`EXPLAIN QUERY PLAN ${candidate!.query}`)
+    .all(...candidate!.params)
+    .map(row => String((row as { detail: unknown }).detail))
+    .join('\n');
+  expect(plan).toMatch(/USING (?:COVERING )?INDEX idx_events_v1_messages/);
+  expect(plan).not.toMatch(/USE TEMP B-TREE FOR ORDER BY/i);
+});
+
+it('fails the page read when a stored v1 message payload is malformed', async () => {
+  const { insertMessage, readPage, recorded, sqlite } = await fixture();
+  insertMessage({ id: 'msg_corrupt', created: 1, mutationCursor: 1 });
+  sqlite
+    .prepare('UPDATE events SET payload = ? WHERE entity_id = ?')
+    .run('{', 'message/msg_corrupt');
+  expect(() => readPage({ limit: 1 })).toThrow('malformed JSON');
+  const malformed = recorded.find(
+    ({ query }) => /json_valid\(/i.test(query) && /=\s*0\b/.test(query)
+  );
+  expect(malformed).toBeDefined();
+  const plan = sqlite
+    .prepare(`EXPLAIN QUERY PLAN ${malformed!.query}`)
+    .all(...malformed!.params)
+    .map(row => String((row as { detail: unknown }).detail))
+    .join('\n');
+  expect(plan).toMatch(/USING (?:COVERING )?INDEX idx_events_malformed_messages/);
+  expect(plan).not.toContain('idx_events_v1_messages');
+  expect(plan).not.toContain('idx_events_messages_session_id');
+});
+
 it('ignores malformed payloads, entity tombstones, and other-session removals', async () => {
   const { insertMessage, insertRemoval, insertMalformed, readPage } = await fixture();
   insertMalformed('{');

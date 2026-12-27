@@ -1,4 +1,5 @@
 import { describe, expect, it } from '@jest/globals';
+import { ClassifierProviderSchema } from '@kilocode/auto-routing-contracts';
 import {
   composeProviderPreferences,
   getEffectiveProviderPrivacy,
@@ -257,6 +258,15 @@ describe('providerPrivacySchema', () => {
         api_key: 'untrusted-client-key',
       })
     ).toEqual({ data_collection: 'deny', zdr: true });
+  });
+
+  it('shares privacy fields with the strict classifier provider contract', () => {
+    const privacy = { data_collection: 'allow', zdr: false } as const;
+    expect(providerPrivacySchema.parse(privacy)).toEqual(ClassifierProviderSchema.parse(privacy));
+    expect(providerPrivacySchema.parse({ ...privacy, only: ['openai'] })).toEqual(privacy);
+    expect(ClassifierProviderSchema.safeParse({ ...privacy, only: ['openai'] }).success).toBe(
+      false
+    );
   });
 });
 

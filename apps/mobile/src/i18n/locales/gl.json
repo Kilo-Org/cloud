@@ -5023,7 +5023,10 @@
       "myUsageNotice": "Estás a ver O meu uso en {{organization}}.",
       "thisOrganization": "esta organización",
       "viewOrgWide": "Ver o uso de toda a organización"
-    }
+    },
+    "topProjects": "Proxectos principais",
+    "topUsers": "Usuarios principais",
+    "unattributed": "Sen asignar"
   },
   "integrations": {
     "title": "Integracións",

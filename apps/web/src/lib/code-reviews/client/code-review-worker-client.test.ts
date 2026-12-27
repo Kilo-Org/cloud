@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import type { ServiceTokenError as ServiceTokenErrorClass } from '@kilocode/service-token-client';
-import { LOCAL_STS_ISSUER, STS_ISSUERS } from '@kilocode/sts-contracts';
+import {
+  CODE_REVIEW_PRODUCTION_ORIGIN,
+  LOCAL_STS_ISSUER,
+  STS_ISSUERS,
+} from '@kilocode/sts-contracts';
 import type { CodeReviewPayload } from '../triggers/prepare-review-payload';
 import type * as WorkerClientModule from './code-review-worker-client';
 
@@ -29,7 +33,7 @@ jest.mock('@kilocode/service-token-client', () => ({
 const PRODUCTION = { VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' };
 const STAGING = { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' };
 const LOCAL = {};
-const WORKER_URL = 'https://kilo-code-review-worker.engineering-e11.workers.dev';
+const WORKER_URL = CODE_REVIEW_PRODUCTION_ORIGIN;
 const LOCAL_URL = 'http://localhost:8789';
 const TOKEN = 'sts-service-token';
 const REVIEW_ID = 'rev-1';

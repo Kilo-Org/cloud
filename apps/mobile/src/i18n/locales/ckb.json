@@ -5023,7 +5023,10 @@
       "myUsageNotice": "تۆ بەکارهێنانی من لە {{organization}} دەبینیت.",
       "thisOrganization": "ئەم ڕێکخراوە",
       "viewOrgWide": "بینینی بەکارهێنانی سەرانسەری ڕێکخراو"
-    }
+    },
+    "topProjects": "پڕۆژە سەرەکییەکان",
+    "topUsers": "بەکارهێنەرە سەرەکییەکان",
+    "unattributed": "دیاری نەکراو"
   },
   "integrations": {
     "title": "یەکخستنەکان",

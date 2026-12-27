@@ -30,6 +30,7 @@ const mocks = vi.hoisted(() => ({
   proxyHandler: undefined as undefined | ((req: unknown, res: unknown) => void),
   proxyPort: 0,
   listen: vi.fn(),
+  serverListen: vi.fn(),
   sigterm: undefined as undefined | (() => void),
   serverOptions: undefined as undefined | ServerOptions,
   spawn: vi.fn(),
@@ -75,7 +76,7 @@ vi.mock('node:http', () => ({
     }
     mocks.serverOptions = optionsOrHandler;
     mocks.handler = maybeHandler;
-    return { listen: vi.fn(), close: mocks.close };
+    return { listen: mocks.serverListen, close: mocks.close };
   },
 }));
 vi.mock('node:child_process', () => ({ spawn: mocks.spawn }));
@@ -252,14 +253,17 @@ beforeEach(() => {
   vi.resetModules();
   vi.stubEnv('KILO_BENCHMARK_CONTROL_TOKEN', CONTROL_TOKEN);
   vi.stubEnv('KILO_BENCHMARK_CASE_TTL_MS', String(BENCHMARK_CASE_TTL_MS));
+  vi.stubEnv('KILO_BENCHMARK_DEFAULT_ORG_ID', DEFAULT_BENCHMARK_ORG_ID);
   vi.stubEnv(BENCHMARK_CASE_PROTOCOL_ENV, JSON.stringify(benchmarkCaseProtocolConfig()));
   vi.stubEnv('KILO_BENCHMARK_CHILD_UID', '10001');
   vi.stubEnv('KILO_BENCHMARK_CHILD_GID', '10001');
+  vi.stubEnv('PORT', '');
   mocks.handler = undefined;
   mocks.proxyHandler = undefined;
   mocks.proxyPort = 40999;
   mocks.sigterm = undefined;
   mocks.serverOptions = undefined;
+  mocks.serverListen.mockReset();
   mocks.children = [];
   mocks.spawn.mockReset().mockImplementation(createChild);
   mocks.mkdtemp.mockReset().mockResolvedValue('/tmp/benchmark-auth-test');
@@ -300,6 +304,39 @@ afterEach(async () => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
+
+it.each([
+  ['unset', undefined],
+  ['empty', ''],
+])('defaults the runner port to 3000 when PORT is %s', async (_label, raw) => {
+  if (raw === undefined) delete process.env.PORT;
+  else vi.stubEnv('PORT', raw);
+  await loadServer();
+  expect(mocks.serverListen).toHaveBeenCalledWith(3000, expect.any(Function));
+  expect(process.env.PORT).toBeUndefined();
+});
+
+it('uses a custom PORT and keeps it from the child environment', async () => {
+  vi.stubEnv('PORT', '4321');
+  await loadServer();
+  expect(mocks.serverListen).toHaveBeenCalledWith(4321, expect.any(Function));
+  expect(process.env.PORT).toBeUndefined();
+  const pending = request('/run', runBody);
+  await flushServer();
+  expect(mocks.spawn.mock.calls[0][2].env.PORT).toBeUndefined();
+  mocks.children[0].emit('close', 0);
+  expect((await pending.done).status).toBe(200);
+});
+
+it.each(['0', '-1', '65536', 'not-a-number', '3000.5', ' 3000', '03000'])(
+  'fails closed on an invalid PORT configuration %j',
+  async raw => {
+    vi.stubEnv('PORT', raw);
+    await expect(loadServer()).rejects.toThrow('PORT must be an integer between 1 and 65535');
+    expect(process.env.PORT).toBeUndefined();
+    expect(mocks.serverListen).not.toHaveBeenCalled();
+  }
+);
 
 it('/health answers without the control-plane token', async () => {
   await loadServer();
@@ -381,7 +418,10 @@ it('drops privileges and gives each case a sanitized environment and private sta
   vi.stubEnv('INHERITED_SECRET', 'do-not-leak');
   vi.stubEnv('KILO_AUTH_CONTENT', 'inherited-auth');
   vi.stubEnv('KILO_DISABLE_AUTOUPDATE', '1');
+  vi.stubEnv('PORT', '4321');
   await loadServer();
+  expect(process.env.PORT).toBeUndefined();
+  expect(mocks.serverListen).toHaveBeenCalledWith(4321, expect.any(Function));
   const pending = request('/run', runBody);
   await flushServer();
   expect(mocks.spawn).toHaveBeenCalledOnce();
@@ -400,6 +440,7 @@ it('drops privileges and gives each case a sanitized environment and private sta
     XDG_STATE_HOME: `${home}/.local/state`,
     TMPDIR: `${home}/tmp`,
   });
+  expect(options.env.PORT).toBeUndefined();
   for (const dir of [
     '/tmp/benchmark-auth-test',
     home,
@@ -1444,6 +1485,101 @@ it.each(['http_error', 'network_error', 'timeout'] as const)(
   }
 );
 
+it('uses the injected result delivery schedule and attempt timeout', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  vi.stubEnv(
+    BENCHMARK_CASE_PROTOCOL_ENV,
+    JSON.stringify({
+      ...benchmarkCaseProtocolConfig(),
+      resultDelivery: { retryDelaysMs: [5, 7], attemptTimeoutMs: 25 },
+    })
+  );
+  const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const timeout = vi.spyOn(AbortSignal, 'timeout');
+  const fetch = vi.fn().mockResolvedValue(new Response(null, { status: 503 }));
+  vi.stubGlobal('fetch', fetch);
+  await loadServer();
+  const pending = request('/run', { ...runBody, resultCallback });
+  await flushServer();
+  mocks.children[0].emit('close', 0);
+  await flushServer();
+  expect((await pending.done).status).toBe(200);
+  stopServer();
+  expect(fetch).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(4);
+  expect(fetch).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(fetch).toHaveBeenCalledTimes(2);
+  await flushServer();
+  await vi.advanceTimersByTimeAsync(6);
+  expect(fetch).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(fetch).toHaveBeenCalledTimes(3);
+  await flushServer();
+  expect(timeout).toHaveBeenCalledTimes(3);
+  expect(timeout.mock.calls.every(([ms]) => ms === 25)).toBe(true);
+  expect(error).toHaveBeenCalledExactlyOnceWith(
+    JSON.stringify({
+      event: 'benchmark_container_result_delivery_exhausted',
+      ...caseContext,
+      category: 'http_error',
+      outcome: 'completed',
+      attempt: 3,
+      attempts: 3,
+    })
+  );
+  expect(mocks.exit).toHaveBeenCalledExactlyOnceWith(0);
+  await vi.advanceTimersByTimeAsync(600_000);
+  expect(fetch).toHaveBeenCalledTimes(3);
+});
+
+it('accepts a v1 snapshot without resultDelivery and falls back to legacy result delivery timing', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const legacySnapshot = { ...benchmarkCaseProtocolConfig() } as Record<string, unknown>;
+  delete legacySnapshot.resultDelivery;
+  vi.stubEnv(BENCHMARK_CASE_PROTOCOL_ENV, JSON.stringify(legacySnapshot));
+  const timeout = vi.spyOn(AbortSignal, 'timeout');
+  let callbackAttempts = 0;
+  const fetch = vi.fn(async (url: string | URL) => {
+    if (String(url).startsWith('https://worker.test/case-inference')) {
+      return new Response('{}', { status: 200 });
+    }
+    callbackAttempts += 1;
+    return callbackAttempts === 1
+      ? new Response(null, { status: 503 })
+      : new Response(null, { status: 204 });
+  });
+  vi.stubGlobal('fetch', fetch);
+  await loadServer();
+  const pending = request('/run', {
+    ...runBody,
+    inferenceProxy: { ...caseInferenceProxy, invocation: caseInvocation(Date.now()) },
+    resultCallback,
+  });
+  await flushServer();
+  expect(await proxyRequest('POST', '/api/gateway/v1/chat/completions', '{}')).toEqual({
+    status: 200,
+    body: '{}',
+  });
+  expect(fetch).toHaveBeenCalledOnce();
+  expect(String((fetch.mock.calls[0] as unknown as [URL])[0])).toBe(
+    'https://worker.test/case-inference/chat/completions'
+  );
+  mocks.children[0].emit('close', 0);
+  await flushServer();
+  expect((await pending.done).status).toBe(200);
+  stopServer();
+  expect(fetch).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(999);
+  expect(fetch).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(fetch).toHaveBeenCalledTimes(3);
+  await flushServer();
+  expect(timeout).toHaveBeenCalledTimes(2);
+  expect(timeout.mock.calls.every(([ms]) => ms === 10_000)).toBe(true);
+  expect(mocks.exit).toHaveBeenCalledExactlyOnceWith(0);
+});
+
 it('stops callback retries on a stale execution without reporting exhaustion', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -2256,6 +2392,23 @@ it.each(invalidProtocolHeaders)(
   }
 );
 
+const invalidResultDelivery: Array<[string, unknown]> = [
+  ['missing retry schedule', { attemptTimeoutMs: 10_000 }],
+  ['missing attempt timeout', { retryDelaysMs: [1_000] }],
+  ['zero attempt timeout', { retryDelaysMs: [1_000], attemptTimeoutMs: 0 }],
+  ['negative retry delay', { retryDelaysMs: [-1], attemptTimeoutMs: 10_000 }],
+  ['fractional retry delay', { retryDelaysMs: [1.5], attemptTimeoutMs: 10_000 }],
+  ['non-array result delivery', []],
+];
+
+it.each(invalidResultDelivery)(
+  'fails closed on an invalid injected resultDelivery (%s)',
+  async (_label, resultDelivery) => {
+    const canonical = benchmarkCaseProtocolConfig();
+    await expectInjectedProtocolRejected({ ...canonical, resultDelivery });
+  }
+);
+
 it('strips configured protocol headers from CLI requests outside the x-kilo prefix', async () => {
   const canonical = benchmarkCaseProtocolConfig();
   const headers = {
@@ -2930,6 +3083,66 @@ it('revokes and cancels the response body when downstream closes as fetch resolv
   const result = await running.done;
   expect(result.body).toMatchObject({ stop: { reason: 'paused', status: 409 } });
 });
+
+it('honors an injected benchmark organization id and rejects the default literal', async () => {
+  const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response('{}'));
+  vi.stubGlobal('fetch', fetch);
+  const customOrg = '00000000-0000-4000-8000-000000000001';
+  vi.stubEnv('KILO_BENCHMARK_DEFAULT_ORG_ID', customOrg);
+  await loadServer();
+  expect(process.env.KILO_BENCHMARK_DEFAULT_ORG_ID).toBeUndefined();
+
+  const oldDefault = await request('/run', splitDebug).done;
+  expect(oldDefault.status).toBe(400);
+  expect(oldDefault.body).toEqual({ error: 'split debug credentials are malformed' });
+  expect(mocks.spawn).not.toHaveBeenCalled();
+
+  const running = request('/run', { ...splitDebug, orgId: customOrg });
+  await flushServer();
+  const customCatalogPath = `/api/gateway/v1/organizations/${customOrg}/models`;
+  const catalog = await proxyRequest('GET', customCatalogPath);
+  expect(catalog).toEqual({ status: 200, body: '{}' });
+  const [catalogTarget] = fetch.mock.lastCall ?? [];
+  expect(catalogTarget instanceof URL ? catalogTarget.href : catalogTarget).toBe(
+    `https://example.test${customCatalogPath}`
+  );
+
+  expect(await proxyRequest('GET', organizationCatalogPath)).toEqual({
+    status: 404,
+    body: JSON.stringify({ error: 'benchmark debug route not allowed' }),
+  });
+
+  const routers = await proxyRequest('GET', '/api/auto-routing/custom-routers');
+  expect(routers).toEqual({ status: 200, body: '{}' });
+  const [routerTarget, routerInit] = fetch.mock.lastCall ?? [];
+  expect(routerTarget instanceof URL ? routerTarget.href : routerTarget).toBe(
+    `https://example.test/api/auto-routing/custom-routers?organizationId=${customOrg}`
+  );
+  expect(routerInit?.headers).toEqual({ authorization: `Bearer ${splitDebug.kiloApiToken}` });
+
+  mocks.children[0].emit('close', 0);
+  await running.done;
+});
+
+it.each([
+  ['unset', undefined],
+  ['empty', ''],
+  ['dot', '.'],
+  ['dotdot', '..'],
+  ['slash', 'org/other'],
+])(
+  'starts without a usable benchmark org (%s) but fails closed on split debug /run',
+  async (_label, raw) => {
+    if (raw === undefined) delete process.env.KILO_BENCHMARK_DEFAULT_ORG_ID;
+    else vi.stubEnv('KILO_BENCHMARK_DEFAULT_ORG_ID', raw);
+    await loadServer();
+    expect(mocks.serverListen).toHaveBeenCalled();
+    const response = await request('/run', splitDebug).done;
+    expect(response.status).toBe(400);
+    expect(response.body).toEqual({ error: 'split debug credentials are malformed' });
+    expect(mocks.spawn).not.toHaveBeenCalled();
+  }
+);
 
 it('refuses a malformed or combined split credential without starting a CLI', async () => {
   await loadServer();

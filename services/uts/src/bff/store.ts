@@ -406,6 +406,7 @@ export function identityStoreWebSessions(
               clientKind: 'first_party',
               grantId: result.sessionId,
             },
+            waitUntil: options.waitUntil,
           });
           if (options.waitUntil !== undefined) {
             options.waitUntil.waitUntil(probe.catch(() => undefined));

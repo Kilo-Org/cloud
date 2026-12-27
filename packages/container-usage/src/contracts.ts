@@ -112,16 +112,20 @@ export const stopDetailsSchema = z
   .strict();
 export type StopDetails = z.infer<typeof stopDetailsSchema>;
 
+export const billingEpochMsSchema = z.number().int().nonnegative().finite();
+export const billingSeqSchema = z.number().int().positive().max(2_147_483_647);
+export const billingUsageSinceLastSchema = z.number().int().nonnegative().max(2_147_483_647);
+
 const intervalIdentitySchema = z.object({
   service: serviceSchema,
   instanceId: identifierSchema,
-  startEpochMs: z.number().int().nonnegative().finite(),
+  startEpochMs: billingEpochMsSchema,
 });
 
 export const recordStartInputSchema = usageContextBaseSchema
   .extend({
     idempotencyKey: z.string().min(1).max(1_024),
-    startEpochMs: z.number().int().nonnegative().finite(),
+    startEpochMs: billingEpochMsSchema,
     /**
      * Set when the container has not launched yet. The meter then applies the
      * concurrent-container cap in the same transaction that opens the interval.
@@ -135,8 +139,8 @@ export type RecordStartInput = z.input<typeof recordStartInputSchema>;
 export const recordHeartbeatInputSchema = intervalIdentitySchema
   .extend({
     idempotencyKey: z.string().min(1).max(1_024),
-    seq: z.number().int().positive().max(2_147_483_647),
-    usageSinceLast: z.number().int().nonnegative().max(2_147_483_647).optional(),
+    seq: billingSeqSchema,
+    usageSinceLast: billingUsageSinceLastSchema.optional(),
     context: usageContextSchema,
   })
   .strict();
@@ -145,8 +149,8 @@ export type RecordHeartbeatInput = z.input<typeof recordHeartbeatInputSchema>;
 export const recordStopInputSchema = intervalIdentitySchema
   .extend({
     idempotencyKey: z.string().min(1).max(1_024),
-    seq: z.number().int().positive().max(2_147_483_647),
-    usageSinceLast: z.number().int().nonnegative().max(2_147_483_647),
+    seq: billingSeqSchema,
+    usageSinceLast: billingUsageSinceLastSchema,
     reason: stopReasonSchema,
     exitCode: stopExitCodeSchema.optional(),
     context: usageContextSchema,

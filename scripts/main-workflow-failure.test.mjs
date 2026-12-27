@@ -82,8 +82,27 @@ test('notifies for the mobile release only on its scheduled run', () => {
   assert.equal(shouldNotify({ ...failedRun, event: 'schedule' }), false);
 });
 
+test('scheduled Secret Scanning failures notify on canonical main', () => {
+  const scan = { ...failedRun, name: 'Secret Scanning', event: 'schedule' };
+  assert.equal(shouldNotify(scan), true);
+  assert.equal(shouldNotify({ ...scan, event: 'push' }), true);
+  assert.equal(shouldNotify({ ...scan, conclusion: 'success' }), false);
+  for (const conclusion of ['cancelled', 'timed_out']) {
+    const interrupted = { ...scan, conclusion };
+    assert.equal(shouldNotify(interrupted), true, conclusion);
+    assert.equal(shouldNotify({ ...interrupted, event: 'push' }), false);
+    assert.equal(shouldNotify({ ...interrupted, head_branch: 'feature/test' }), false);
+    assert.equal(shouldNotify({ ...interrupted, name: 'Sync Non-Secret Env Vars' }), false);
+  }
+  for (const event of ['pull_request', 'merge_group', 'workflow_dispatch']) {
+    assert.equal(shouldNotify({ ...scan, event }), false, event);
+  }
+  assert.equal(shouldNotify({ ...scan, head_branch: 'feature/test' }), false);
+  assert.equal(shouldNotify({ ...scan, head_repository: { full_name: 'fork/cloud' } }), false);
+});
+
 for (const conclusion of ['cancelled', 'success', 'skipped', 'neutral', 'timed_out', null]) {
-  test(`does not notify for a ${conclusion} run`, () => {
+  test(`does not notify for a ${conclusion} CI or mobile release run`, () => {
     assert.equal(shouldNotify({ ...failedRun, conclusion }), false);
     assert.equal(shouldNotify({ ...releaseRun, conclusion }), false);
   });

@@ -12,7 +12,7 @@ import {
   CODE_REVIEW_TERMINAL_REASONS,
   type CodeReviewTerminalReason as CloudAgentTerminalReason,
 } from '@kilocode/db/schema-types';
-import type { CloudAgentWorktreeId } from '@kilocode/session-ingest-contracts';
+import { cloudAgentWorktreeIdSchema } from '@kilocode/session-ingest-contracts';
 import type { CodeReviewSessionInput } from '@kilocode/app-shared/code-review';
 export type { RuntimeAgentInput } from '@kilocode/app-shared/cloud-agent';
 import { UNCONFIRMED_SESSION_REGISTRATION_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
@@ -116,22 +116,34 @@ export type CloudAgentPrepareSessionInput = Omit<
   operationKey?: string;
 };
 
-export type CloudAgentPrepareSessionOutput = {
-  cloudAgentSessionId: string;
-  kiloSessionId: string;
-  worktreeId?: CloudAgentWorktreeId;
+export const CloudAgentPrepareSessionOutputSchema = z.object({
+  cloudAgentSessionId: z.string(),
+  kiloSessionId: z.string(),
+  worktreeId: cloudAgentWorktreeIdSchema.optional(),
   /** `true` when the response replays an already-settled create for the same `operationKey`. */
-  replayed?: boolean;
-};
+  replayed: z.boolean().optional(),
+});
+
+export type CloudAgentPrepareSessionOutput = z.infer<typeof CloudAgentPrepareSessionOutputSchema>;
+
+export const CloudAgentPrepareSessionResponseSchema = z.object({
+  result: z.object({ data: CloudAgentPrepareSessionOutputSchema }),
+});
 
 export type CloudAgentInitiateInput = {
   cloudAgentSessionId: string;
 };
 
-export type CloudAgentInitiateOutput = {
-  executionId: string;
-  status?: string;
-};
+export const CloudAgentInitiateOutputSchema = z.object({
+  executionId: z.string(),
+  status: z.string().optional(),
+});
+
+export type CloudAgentInitiateOutput = z.infer<typeof CloudAgentInitiateOutputSchema>;
+
+export const CloudAgentInitiateResponseSchema = z.object({
+  result: z.object({ data: CloudAgentInitiateOutputSchema }),
+});
 
 export type CloudAgentUpdateSessionInput = {
   cloudAgentSessionId: string;
@@ -394,12 +406,13 @@ export function createCloudAgentNextFetchClient(
         input,
         'prepareSession'
       );
-      if (typeof data.cloudAgentSessionId !== 'string' || typeof data.kiloSessionId !== 'string') {
+      const parsed = CloudAgentPrepareSessionOutputSchema.safeParse(data);
+      if (!parsed.success) {
         throw new Error(
           `Unexpected prepareSession response shape: ${JSON.stringify(data).slice(0, 500)}`
         );
       }
-      return data as unknown as CloudAgentPrepareSessionOutput;
+      return parsed.data;
     },
 
     async initiateFromPreparedSession(headers, input) {
@@ -410,12 +423,13 @@ export function createCloudAgentNextFetchClient(
         input,
         'initiateFromKilocodeSessionV2'
       );
-      if (typeof data.executionId !== 'string') {
+      const parsed = CloudAgentInitiateOutputSchema.safeParse(data);
+      if (!parsed.success) {
         throw new Error(
           `Unexpected initiateFromKilocodeSessionV2 response shape: ${JSON.stringify(data).slice(0, 500)}`
         );
       }
-      return data as unknown as CloudAgentInitiateOutput;
+      return parsed.data;
     },
 
     async updateSession(headers, input) {

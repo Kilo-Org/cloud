@@ -14,6 +14,7 @@ import {
 } from './db/queries.js';
 import { InsufficientCreditsError, startSecurityAnalysis } from './launch.js';
 import { consumeOwnerBatch, settleScheduledLifecycleClaim } from './consumer.js';
+import { classifyAnalysisFailureMessage } from './failure-classification.js';
 import { logger } from './logger.js';
 import { AUTO_ANALYSIS_MAX_ATTEMPTS } from './types.js';
 
@@ -430,6 +431,67 @@ describe('consumeOwnerBatch scheduled lifecycle handoff', () => {
     expect(updateQueueFromPending).not.toHaveBeenCalled();
     expect(message.ack).toHaveBeenCalledTimes(1);
     expect(message.retry).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['upstream 503 timed out', 'NETWORK_TIMEOUT'],
+    ['request timeout', 'NETWORK_TIMEOUT'],
+    ['request timed out', 'NETWORK_TIMEOUT'],
+    ['request failed with 502', 'UPSTREAM_5XX'],
+    ['request failed with 503', 'UPSTREAM_5XX'],
+    ['request failed with 504', 'UPSTREAM_5XX'],
+    ['request failed with 5xx', 'UPSTREAM_5XX'],
+    ['upstream failure', 'UPSTREAM_5XX'],
+  ] as const)('classifies launch message %s as %s', async (error, failureCode) => {
+    vi.mocked(startSecurityAnalysis).mockResolvedValue({
+      started: false,
+      error,
+      failureNeedsLifecycleTransition: true,
+    });
+    const message = scheduledMessage();
+
+    await consumeOwnerBatch(
+      { queue: 'security-auto-analysis-owner', messages: [message] } as never,
+      scheduledEnv()
+    );
+
+    expect(transitionAnalysisStartLifecycle).toHaveBeenCalledWith(
+      {},
+      expect.objectContaining({
+        claim: {
+          source: 'scheduled',
+          findingId,
+          queueRowId,
+          claimToken: 'scheduled-claim-token',
+        },
+        outcome: expect.objectContaining({
+          type: 'start-failed',
+          errorMessage: error,
+          queueStatus: 'queued',
+          failureCode,
+          incrementAttempt: true,
+          nextRetryAt: expect.any(String),
+        }),
+      })
+    );
+    expect(message.ack).toHaveBeenCalledTimes(1);
+    expect(message.retry).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [undefined, undefined],
+    ['', undefined],
+    ['operation timeout', 'NETWORK_TIMEOUT'],
+    ['request timed out', 'NETWORK_TIMEOUT'],
+    ['upstream 503 timed out', 'NETWORK_TIMEOUT'],
+    ['HTTP 502', 'UPSTREAM_5XX'],
+    ['HTTP 503', 'UPSTREAM_5XX'],
+    ['HTTP 504', 'UPSTREAM_5XX'],
+    ['Upstream 5XX error', 'UPSTREAM_5XX'],
+    ['upstream failure', 'UPSTREAM_5XX'],
+    ['permission denied', undefined],
+  ] as const)('shared classifier maps %s to %s', (message, failureCode) => {
+    expect(classifyAnalysisFailureMessage(message)).toBe(failureCode);
   });
 
   it('retries a failed recovery write without logging the database diagnostic', async () => {

@@ -111,10 +111,18 @@ describe('live tickets', () => {
       iat: now,
       exp: now + 120,
     };
+    expect(NOTIFICATION_SOCKET_CONTRACT).toEqual({
+      audience: 'session-notifications',
+      role: 'viewer',
+    });
     expect(
       ticketSchema.safeParse({ ...claims, role: NOTIFICATION_SOCKET_CONTRACT.role }).success
     ).toBe(true);
+    expect(ticketSchema.safeParse({ ...claims, role: 'runner' }).success).toBe(false);
     expect(ticketSchema.safeParse({ ...claims, role: 'controller' }).success).toBe(false);
+    expect(SESSION_SYNC_NOTIFICATION_RESOURCE).toBe(
+      `notifications:${NOTIFICATION_SOCKET_CONTRACT.role}`
+    );
   });
 
   it.each([0, 5, 6])('allows at most five seconds of ticket issue-time skew: %s', async skew => {

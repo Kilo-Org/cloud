@@ -37,6 +37,7 @@ import { createVerifier, MAX_AUTHORIZATION_LENGTH, type Verifier } from '@kiloco
 import { withTimeout } from '@kilocode/worker-utils';
 import { runtimeAuthorizationMaximumLifetimeMs } from '@kilocode/worker-utils/runtime-authorization-contract';
 import { readStsToken } from '@kilocode/worker-utils/sts-sender';
+import { SECURITY_AGENT_PLATFORM } from '@kilocode/worker-utils/security-auto-analysis-policy';
 import { WEB_PRODUCTION_ORIGINS } from '@kilocode/worker-utils/web-internal-credential';
 import {
   runWithFeedAuthWaitUntil,
@@ -71,7 +72,7 @@ type InstallationGrantBinding = z.infer<typeof grantBindingSchema>;
 export type BotGrantBinding = InstallationGrantBinding | AutomationRuntimeSource;
 export type BotWorkGrant = {
   binding: BotGrantBinding;
-  platform: BotRuntimePlatform | 'security-agent' | 'code-review' | 'webhook';
+  platform: BotRuntimePlatform | typeof SECURITY_AGENT_PLATFORM | 'code-review' | 'webhook';
   token: string;
   launch?: { sessionId: z.infer<typeof BOT_SESSION_ID>; deadline: number };
 };
@@ -243,7 +244,7 @@ export async function verifyAutomationWorkGrant(
   }
   const platform =
     binding.scope === 'cloud-agent-next:security-analysis.control'
-      ? 'security-agent'
+      ? SECURITY_AGENT_PLATFORM
       : 'requestId' in binding
         ? 'webhook'
         : 'code-review';

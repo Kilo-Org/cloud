@@ -2,7 +2,7 @@ import { sql, type SQL } from 'drizzle-orm';
 
 import { MANUAL_REQUEST_LABEL_STATUS_CODES } from '@kilocode/db/schema';
 import { canonicalOrganizationIdSchema } from '@kilocode/app-shared/organizations';
-import { readDb } from '@kilocode/web-shared/lib/drizzle';
+import { readDb, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
 import { getPostgresErrorCode } from '@/lib/db-errors';
 import { ROUTING_CLASSIFIER_MODEL } from '@/lib/usage-analytics/auto-routing-usage-cohort';
 import { usageHourlyRequestSource } from '@/lib/usage-analytics/request-source';
@@ -668,7 +668,7 @@ export type TurnRowsRead = TurnRows & {
 // Run last in a savepoint. A canceled statement aborts its transaction, so catching the
 // error without a savepoint would lose the snapshot containing the report.
 async function readCutOffTurns(
-  tx: typeof readDb,
+  tx: DrizzleConnection,
   organizationId: string,
   read: NonNullable<ReturnType<typeof turnCutOffRead>>,
   timeoutMs: number

@@ -2,10 +2,20 @@ import 'server-only';
 import { TRPCError } from '@trpc/server';
 import { STS_SECURITY_AUTO_ANALYSIS_INTERNAL_CALL } from '@kilocode/sts-contracts';
 import {
-  SECURITY_REMEDIATION_ADMISSION_REJECTION_REASONS,
-  type SecurityRemediationAdmissionRejectionReason,
-} from '@kilocode/worker-utils/security-remediation-policy';
-import { z } from 'zod';
+  APPLY_AUTO_REMEDIATION_ROUTE_PATH,
+  APPLY_AUTO_REMEDIATION_SCHEMA_VERSION,
+  ApplyAutoRemediationSuccessResponseSchema,
+  MANUAL_REMEDIATION_START_ROUTE_PATH,
+  MANUAL_REMEDIATION_START_SCHEMA_VERSION,
+  ManualRemediationStartResponseSchema,
+  REMEDIATION_CANCEL_ROUTE_PATH,
+  REMEDIATION_CANCEL_SCHEMA_VERSION,
+  RemediationCancellationResponseSchema,
+  type ApplyAutoRemediationCommand,
+  type CancelRemediationRequest,
+  type ManualRemediationStartRequest,
+} from '@kilocode/worker-utils/security-auto-analysis-policy';
+import type { SecurityRemediationAdmissionRejectionReason } from '@kilocode/worker-utils/security-remediation-policy';
 import { SECURITY_REMEDIATION_REJECTED_MESSAGE } from '@kilocode/app-shared/security-agent';
 import {
   SECURITY_AUTO_ANALYSIS_WORKER_SENDER,
@@ -33,23 +43,6 @@ type ApplyAutoRemediationParams = {
   actorUserId: string;
 };
 
-const ManualRemediationStartResponseSchema = z.discriminatedUnion('admitted', [
-  z.object({
-    success: z.literal(true),
-    accepted: z.literal(true),
-    admitted: z.literal(true),
-    remediationId: z.string(),
-    attemptId: z.string(),
-    attemptNumber: z.number(),
-  }),
-  z.object({
-    success: z.literal(false),
-    accepted: z.literal(false),
-    admitted: z.literal(false),
-    reason: z.enum(SECURITY_REMEDIATION_ADMISSION_REJECTION_REASONS),
-  }),
-]);
-
 export type ManualRemediationStartResult =
   | {
       queued: true;
@@ -61,19 +54,6 @@ export type ManualRemediationStartResult =
       queued: false;
       reason: SecurityRemediationAdmissionRejectionReason;
     };
-
-type RemediationCancellationResponse = {
-  success?: boolean;
-  status?: 'cancelled' | 'cancellation_requested';
-  error?: string;
-};
-
-type ApplyAutoRemediationResponse = {
-  success?: boolean;
-  accepted?: boolean;
-  commandId?: string;
-  error?: string;
-};
 
 /**
  * Ambiguous transport: a 5xx (including a gateway 503) can arrive after the
@@ -88,18 +68,19 @@ function ambiguousTransportError(message: string): TRPCError {
 export async function submitManualRemediationStart(
   params: ManualRemediationStartParams
 ): Promise<ManualRemediationStartResult> {
+  const requestBody = {
+    schemaVersion: MANUAL_REMEDIATION_START_SCHEMA_VERSION,
+    findingId: params.findingId,
+    owner: params.owner,
+    actorUserId: params.actorUserId,
+    retry: params.retry,
+  } satisfies ManualRemediationStartRequest;
   const { response, body } = await postSecurityWorkerRoute({
     worker: SECURITY_AUTO_ANALYSIS_WORKER_SENDER,
-    path: '/internal/remediation/start',
+    path: MANUAL_REMEDIATION_START_ROUTE_PATH,
     service: 'remediation',
     scope: STS_SECURITY_AUTO_ANALYSIS_INTERNAL_CALL,
-    body: {
-      schemaVersion: 1,
-      findingId: params.findingId,
-      owner: params.owner,
-      actorUserId: params.actorUserId,
-      retry: params.retry,
-    },
+    body: requestBody,
   });
   const parsedBody = ManualRemediationStartResponseSchema.safeParse(body);
   if (!response.ok) {
@@ -136,19 +117,19 @@ export async function submitManualRemediationStart(
 export async function submitRemediationCancellation(
   params: RemediationCancellationParams
 ): Promise<{ success: true; status: 'cancelled' | 'cancellation_requested' }> {
+  const requestBody = {
+    schemaVersion: REMEDIATION_CANCEL_SCHEMA_VERSION,
+    attemptId: params.attemptId,
+    owner: params.owner,
+    actorUserId: params.actorUserId,
+  } satisfies CancelRemediationRequest;
   const { response, body } = await postSecurityWorkerRoute({
     worker: SECURITY_AUTO_ANALYSIS_WORKER_SENDER,
-    path: '/internal/remediation/cancel',
+    path: REMEDIATION_CANCEL_ROUTE_PATH,
     service: 'remediation',
     scope: STS_SECURITY_AUTO_ANALYSIS_INTERNAL_CALL,
-    body: {
-      schemaVersion: 1,
-      attemptId: params.attemptId,
-      owner: params.owner,
-      actorUserId: params.actorUserId,
-    },
+    body: requestBody,
   });
-  const workerBody = body as RemediationCancellationResponse | undefined;
   if (!response.ok) {
     throw securityWorkerRejectionError({
       route: 'remediation/cancel',
@@ -161,28 +142,29 @@ export async function submitRemediationCancellation(
       logRejection: true,
     });
   }
-  if (workerBody?.success !== true || !workerBody.status) {
+  const parsedBody = RemediationCancellationResponseSchema.safeParse(body);
+  if (!parsedBody.success) {
     throw ambiguousTransportError('Security remediation Worker returned an unexpected response');
   }
-  return { success: true, status: workerBody.status };
+  return { success: true, status: parsedBody.data.status };
 }
 
 export async function submitApplyAutoRemediation(
   params: ApplyAutoRemediationParams
 ): Promise<{ queued: true; commandId: string }> {
+  const requestBody = {
+    schemaVersion: APPLY_AUTO_REMEDIATION_SCHEMA_VERSION,
+    commandId: params.commandId,
+    owner: params.owner,
+    actorUserId: params.actorUserId,
+  } satisfies ApplyAutoRemediationCommand;
   const { response, body } = await postSecurityWorkerRoute({
     worker: SECURITY_AUTO_ANALYSIS_WORKER_SENDER,
-    path: '/internal/apply-auto-remediation',
+    path: APPLY_AUTO_REMEDIATION_ROUTE_PATH,
     service: 'remediation',
     scope: STS_SECURITY_AUTO_ANALYSIS_INTERNAL_CALL,
-    body: {
-      schemaVersion: 1,
-      commandId: params.commandId,
-      owner: params.owner,
-      actorUserId: params.actorUserId,
-    },
+    body: requestBody,
   });
-  const workerBody = body as ApplyAutoRemediationResponse | undefined;
   if (!response.ok) {
     throw securityWorkerRejectionError({
       route: 'apply-auto-remediation',
@@ -195,12 +177,9 @@ export async function submitApplyAutoRemediation(
       logRejection: true,
     });
   }
-  if (
-    workerBody?.success !== true ||
-    workerBody?.accepted !== true ||
-    workerBody.commandId !== params.commandId
-  ) {
+  const parsedBody = ApplyAutoRemediationSuccessResponseSchema.safeParse(body);
+  if (!parsedBody.success || parsedBody.data.commandId !== params.commandId) {
     throw ambiguousTransportError('Security remediation Worker returned an unexpected response');
   }
-  return { queued: true, commandId: workerBody.commandId };
+  return { queued: true, commandId: parsedBody.data.commandId };
 }

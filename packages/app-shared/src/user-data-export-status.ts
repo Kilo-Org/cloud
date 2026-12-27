@@ -29,6 +29,22 @@ export function isActiveUserDataExportStatus(
   return USER_DATA_EXPORT_ACTIVE_STATUSES.some(active => active === status);
 }
 
+export type UserDataExportLeasedStatus = Exclude<UserDataExportActiveStatus, 'queued'>;
+
+/**
+ * Active statuses that hold a worker lease, derived by excluding dispatch-pending `queued`
+ * exports from `USER_DATA_EXPORT_ACTIVE_STATUSES`.
+ */
+export const USER_DATA_EXPORT_LEASED_STATUSES = USER_DATA_EXPORT_ACTIVE_STATUSES.filter(
+  (status): status is UserDataExportLeasedStatus => status !== 'queued'
+);
+
+export function isLeasedUserDataExportStatus(
+  status: UserDataExportStatus
+): status is UserDataExportLeasedStatus {
+  return USER_DATA_EXPORT_LEASED_STATUSES.some(leased => leased === status);
+}
+
 function statusSqlList(statuses: readonly UserDataExportStatus[]): string {
   return statuses.map(status => `'${status}'`).join(', ');
 }
@@ -41,3 +57,9 @@ export const USER_DATA_EXPORT_STATUS_SQL = statusSqlList(USER_DATA_EXPORT_STATUS
  * cannot drift from the active-status predicate.
  */
 export const USER_DATA_EXPORT_ACTIVE_STATUS_SQL = statusSqlList(USER_DATA_EXPORT_ACTIVE_STATUSES);
+
+/**
+ * SQL list literal derived from `USER_DATA_EXPORT_LEASED_STATUSES`, so leased-status predicates
+ * in Worker queries, admin health checks, and partial indexes stay identical.
+ */
+export const USER_DATA_EXPORT_LEASED_STATUS_SQL = statusSqlList(USER_DATA_EXPORT_LEASED_STATUSES);

@@ -112,11 +112,66 @@ jobs:
         env:
           GIT_LFS_SKIP_SMUDGE: '1'
         run: |
-          trufflehog git file://. \
-            --no-update \
-            --results=verified,unknown \
-            --fail \
-            --exclude-paths=.github/trufflehog-exclude-paths.txt
+          set -euo pipefail
+
+          [[ "$(git rev-parse --is-shallow-repository 2>/dev/null)" == false ]] ||
+            { echo '::error::Incomplete history checkout'; exit 1; }
+
+          fail() { printf '::error::%s\n' "$1"; exit 1; }
+
+          # Git wait failures are only logged at verbosity 2. Never forward diagnostic text.
+          status=0
+          counts=$(
+            trufflehog git file://. \
+              --no-update \
+              --json \
+              --log-level=2 \
+              --results=verified,unknown \
+              --fail-on-scan-errors \
+              --exclude-paths=.github/trufflehog-exclude-paths.txt \
+              2>&1 >/dev/null |
+            jq -neRr '
+              def count: type == "number" and . >= 0 and isfinite and . == floor;
+              def result:
+                if ([.chunks, .verified_secrets, .unverified_secrets] | all(count) | not)
+                then ["invalid", 0]
+                elif .chunks == 0 then ["empty", 0]
+                elif .verified_secrets > 0 then ["verified", .unverified_secrets]
+                else ["clean", .unverified_secrets] end;
+              reduce (inputs | fromjson? | select(type == "object")) as $r
+                ({waits: 0, errors: 0, scanError: false, completions: 0};
+                 if $r.level == "error" then
+                   .errors += 1
+                   | if $r.msg == "encountered errors during scan" then .scanError = true else . end
+                 else . end
+                 | if $r.msg == "Error waiting for git command to complete." then .waits += 1
+                   elif $r.msg == "finished scanning" then
+                     .completions += 1 | .result = ($r | result)
+                   else . end)
+              | [.waits, .errors, .scanError, .completions, .result[]?] | @tsv
+            ' 2>/dev/null
+          ) || status=$?
+
+          [[ -n "$counts" ]] || fail 'could not parse scanner diagnostics'
+          IFS=$'\t' read -r waits errors scan_error completions result unknown <<< "$counts"
+          printf 'scanner exit status: %s\n' "$status"
+          printf 'git wait failures: %s\nscanner error records: %s\n' "$waits" "$errors"
+          (( waits == 0 )) || fail 'the git history read did not complete'
+          [[ "$scan_error" == false ]] || fail 'the scanner reported scan errors'
+          if (( status > 128 && status <= 192 && status != 183 )); then
+            fail 'the scanner exited with a signal status'
+          fi
+          (( status == 0 )) || fail 'the scanner exited unsuccessfully'
+          (( completions > 0 )) || fail 'missing completion record'
+          (( completions == 1 )) || fail 'repeated completion record'
+          [[ "$result" != invalid ]] || fail 'invalid completion counts'
+          [[ "$result" != empty ]] || fail 'zero chunks scanned'
+
+          printf 'Unknown results: %s\n' "$unknown"
+          if [[ "$result" == verified ]]; then
+            echo '::error::Verified secret found in repository history'
+            exit 183
+          fi
 
       - name: Secret Scanning (commit range diff)
         if: github.event_name != 'schedule' && steps.main_reuse.outputs.reused != 'true'

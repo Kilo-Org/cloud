@@ -12,6 +12,7 @@ import {
   type CodeReviewWorkerStatusResponse,
 } from '@kilocode/app-shared/code-review';
 import {
+  CODE_REVIEW_PRODUCTION_ORIGIN,
   STS_CODE_REVIEW_CANCEL as cancel,
   STS_CODE_REVIEW_DISPATCH as dispatch,
   STS_CODE_REVIEW_RETRY_FRESH as retryFresh,
@@ -49,7 +50,6 @@ export function isCodeReviewWorkerTimeout(error: unknown): boolean {
 }
 
 const CODE_REVIEW_WORKER_URL = process.env.CODE_REVIEW_WORKER_URL;
-const CODE_REVIEW_PRODUCTION_ORIGIN = 'https://kilo-code-review-worker.engineering-e11.workers.dev';
 
 /** An STS token is for the Worker's origin only: a redirect fails rather than carry it on. */
 const STS_REQUEST: RequestInit = { redirect: 'error' };

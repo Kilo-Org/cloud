@@ -5023,7 +5023,10 @@
       "myUsageNotice": "ನೀವು {{organization}} ನಲ್ಲಿ ನನ್ನ ಬಳಕೆಯನ್ನು ನೋಡುತ್ತಿದ್ದೀರಿ.",
       "thisOrganization": "ಈ ಸಂಸ್ಥೆ",
       "viewOrgWide": "ಸಂಸ್ಥೆಯಾದ್ಯಂತ ಬಳಕೆಯನ್ನು ನೋಡಿ"
-    }
+    },
+    "topProjects": "ಪ್ರಮುಖ ಯೋಜನೆಗಳು",
+    "topUsers": "ಪ್ರಮುಖ ಬಳಕೆದಾರರು",
+    "unattributed": "ನಿಯೋಜಿಸದ"
   },
   "integrations": {
     "title": "ಏಕೀಕರಣಗಳು",

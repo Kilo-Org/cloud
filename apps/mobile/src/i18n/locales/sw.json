@@ -5023,7 +5023,10 @@
       "myUsageNotice": "Unaona Matumizi yangu katika {{organization}}.",
       "thisOrganization": "shirika hili",
       "viewOrgWide": "Angalia matumizi ya shirika lote"
-    }
+    },
+    "topProjects": "Miradi inayoongoza",
+    "topUsers": "Watumiaji wanaoongoza",
+    "unattributed": "Bila kuhusishwa"
   },
   "integrations": {
     "title": "Miunganisho",

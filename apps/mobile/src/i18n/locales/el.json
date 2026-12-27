@@ -5023,7 +5023,10 @@
       "myUsageNotice": "Βλέπετε τη «Χρήση μου» στον οργανισμό {{organization}}.",
       "thisOrganization": "αυτός ο οργανισμός",
       "viewOrgWide": "Προβολή χρήσης σε επίπεδο οργανισμού"
-    }
+    },
+    "topProjects": "Κορυφαία έργα",
+    "topUsers": "Κορυφαίοι χρήστες",
+    "unattributed": "Χωρίς απόδοση"
   },
   "integrations": {
     "title": "Ενσωματώσεις",

@@ -727,6 +727,21 @@ describe('UTS feed RPC caller admission', () => {
       await waitOnExecutionContext(ctx);
     });
 
+    it('returns unavailable without minting a head token when the head reserve lacks transit and auth headroom', async () => {
+      const clock = vi.spyOn(Date, 'now');
+      const ctx = createExecutionContext();
+      const presented = await proof(head, CURRENT, NOW);
+      clock.mockReturnValueOnce(NOW).mockReturnValue(NOW + 600);
+      const call = vi.fn(async () => headAnswer(NOW));
+      await expect(headCall(ctx, { feedAuth: presented, call })).resolves.toEqual({
+        status: 'unavailable',
+      });
+      expect(authCalls.mint).toBe(0);
+      expect(mintOptions.calls).toHaveLength(0);
+      expect(call).not.toHaveBeenCalled();
+      await waitOnExecutionContext(ctx);
+    });
+
     it('returns unavailable without minting a head token when only the object reserve remains', async () => {
       const clock = vi.spyOn(Date, 'now');
       const ctx = createExecutionContext();

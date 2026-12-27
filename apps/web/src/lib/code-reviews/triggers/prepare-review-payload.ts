@@ -9,6 +9,7 @@ import { ensureGitLabReviewInstance } from '@/lib/code-reviews/platform/gitlab-a
  */
 
 import { captureException } from '@sentry/nextjs';
+import { fullCommitShaSchema } from '@kilocode/session-ingest-contracts';
 import { optionalReviewBaseBranchSchema } from '@cloud-agent-shared/git-branch';
 import { GitHubRuntimeAuthorizationError } from '@/lib/integrations/github/runtime-authorization';
 import { z } from 'zod';
@@ -124,7 +125,7 @@ import { buildThreadResolutionBinding } from '../thread-resolution/binding';
 
 const BitbucketRepositorySlugSchema = z.string().regex(/^[A-Za-z0-9_.-]+$/);
 const BitbucketHeadShaSchema = z.string().regex(/^[0-9a-f]{40}$/);
-const GitHubHeadShaSchema = z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/);
+const GitHubHeadShaSchema = fullCommitShaSchema;
 
 export type PreparePayloadParams = {
   reviewId: string;

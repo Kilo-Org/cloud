@@ -1,8 +1,9 @@
 import type { SessionLogEntry } from '@/lib/code-reviews/session-log';
 import type { CloudMessage } from '@/components/cloud-agent-next/legacy-session-types';
 import type { StoredMessage } from '@/components/cloud-agent-next/types';
+import type { WebhookProcessStatus } from '@kilocode/worker-utils/webhook-trigger-target';
 
-export type WebhookRequestProcessStatus = 'captured' | 'inprogress' | 'success' | 'failed';
+export type WebhookRequestProcessStatus = WebhookProcessStatus;
 
 export type WebhookRequestLogsTranscript =
   | { version: 'v2'; messages: StoredMessage[]; incompleteMessageCount?: number }

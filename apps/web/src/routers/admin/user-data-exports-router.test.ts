@@ -531,6 +531,69 @@ describe('adminUserDataExportsRouter', () => {
     expect(detail.parts).toMatchObject({ count: 1, checkpointSizeBytes: 128 });
     expect(detail.actions.cancelAndRetry).toEqual({ eligible: true, disabledReason: null });
   });
+  it('does not flag a zero-part export as having retired generator state in detail', async () => {
+    const now = Date.now();
+    const [target] = await db
+      .insert(user_data_exports)
+      .values({
+        kilo_user_id: regularUser.id,
+        status: 'queued',
+        snapshot_at: new Date(now - 86_400_000).toISOString(),
+        requested_at: new Date(now - 60_000).toISOString(),
+      })
+      .returning({ id: user_data_exports.id });
+    exportIds.push(target.id);
+    await db.insert(user_data_export_outbox).values({
+      export_id: target.id,
+      generation: 0,
+      sent_at: new Date(now - 60_000).toISOString(),
+    });
+
+    const detail = await (
+      await createSessionCallerForUser(admin.id)
+    ).admin.userDataExports.detail({ exportId: target.id });
+
+    expect(detail.parts).toEqual({
+      count: 0,
+      checkpointSizeBytes: 0,
+      firstPartNumber: null,
+      lastPartNumber: null,
+    });
+    expect(detail.health.reasons).not.toContain('retired_generator_state');
+    expect(detail.integrityWarnings).not.toContain('retired_generator_state');
+  });
+
+  it('disables personal export retry in detail when the user has another active export', async () => {
+    const now = Date.now();
+    const [target, blocker] = await db
+      .insert(user_data_exports)
+      .values([
+        {
+          kilo_user_id: regularUser.id,
+          status: 'failed',
+          snapshot_at: new Date(now - 86_400_000).toISOString(),
+          requested_at: new Date(now - 60_000).toISOString(),
+        },
+        {
+          kilo_user_id: regularUser.id,
+          status: 'queued',
+          snapshot_at: new Date(now - 86_400_000).toISOString(),
+          requested_at: new Date(now - 30_000).toISOString(),
+        },
+      ])
+      .returning({ id: user_data_exports.id });
+    exportIds.push(target.id, blocker.id);
+
+    const detail = await (
+      await createSessionCallerForUser(admin.id)
+    ).admin.userDataExports.detail({ exportId: target.id });
+
+    expect(detail.subject.type).toBe('user');
+    expect(detail.actions.cancelAndRetry).toEqual({
+      eligible: false,
+      disabledReason: 'This user already has another active or downloadable export.',
+    });
+  });
 
   it('allows an organization retry when its requester has a usable personal export', async () => {
     const result = await (

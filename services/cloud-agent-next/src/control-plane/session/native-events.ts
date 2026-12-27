@@ -1,4 +1,5 @@
 import { autoCommitRecordSchema } from '@kilocode/worker-utils/cloud-agent-commits';
+import { getMessageItemIdentity } from '@kilocode/session-ingest-contracts';
 import { z } from 'zod';
 import {
   autocommitEntityId,
@@ -120,7 +121,7 @@ export function persistSessionEvent(input: {
   if (type === 'message.updated') {
     const parsed = infoSchema.safeParse(properties.info);
     if (!parsed.success) return liveOnly();
-    entityId = `message/${parsed.data.id}`;
+    entityId = getMessageItemIdentity(parsed.data.id);
     const created = createdSchema.safeParse(parsed.data);
     const previous = created.success ? null : queries.findByEntityId(entityId);
     if (!created.success && previous !== null) {
@@ -217,7 +218,7 @@ export function persistSessionEvent(input: {
       return liveOnly();
     entityId =
       type === 'message.removed'
-        ? `message/${parsed.data.messageID}`
+        ? getMessageItemIdentity(parsed.data.messageID)
         : `part/${parsed.data.messageID}/${parsed.data.partID}`;
   } else if (type === 'session.created' || type === 'session.updated') {
     const parsed = sessionSchema.safeParse(properties.info);

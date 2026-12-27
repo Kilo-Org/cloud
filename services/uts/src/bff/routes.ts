@@ -4,11 +4,8 @@ import {
   BrowserInheritedMembershipSchema,
   type BrowserInheritedMembership,
   BrowserReadProxyMintTargetSchema,
-  type BrowserReadProxyMintTarget,
   BrowserRecoveryClearTargetSchema,
-  type BrowserRecoveryClearTarget,
   BrowserSecretCrudWriteTargetSchema,
-  type BrowserSecretCrudWriteTarget,
   INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
   hasInteractiveBrowserSignIn,
   isPersonalRuntimeControlScope,
@@ -58,7 +55,12 @@ import { type Params, readForm } from '../oauth/params';
 import { signMinted, type SignedMint } from '../oauth/token-endpoint';
 import { jsonResponse } from '../responses';
 import type { FeedEntry } from '../revocation/entries';
-import { accountOnlyRefusal, clientScopeRefusal, orgScopeRefusal } from '../scopes/policy';
+import {
+  type MintClient,
+  accountOnlyRefusal,
+  clientScopeRefusal,
+  orgScopeRefusal,
+} from '../scopes/policy';
 import { sealLinkHandoff } from '../signin/link-handoff';
 import { randomCredential, sha256 } from '../token/credentials';
 import { type JtiUse, authenticateBrowserSessionCall } from './client-auth';
@@ -72,7 +74,7 @@ import {
   sessionFields,
   stepUpRequired,
 } from './responses';
-import type { HandleInput, MintInput } from './store';
+import type { HandleInput, MintInput, PreparedMint } from './store';
 
 /**
  * The browser-session API of the web BFF (design 5.3, 5.5): `read`, `token`, `tickets`,
@@ -215,20 +217,76 @@ function confirmationUnavailable(): Response {
   );
 }
 
+function readScopeGatedParam<T>(
+  params: Params,
+  scope: string,
+  spec: {
+    param: string;
+    scope: string;
+    schema: z.ZodType<T, string>;
+    invalid: string;
+    other: string;
+    required?: boolean;
+    verify?: (raw: string, parsed: T) => boolean;
+  }
+): T | Response | undefined {
+  const param = params.one(spec.param);
+  if (param.status === 'absent') {
+    return spec.required && scope === spec.scope
+      ? oauthError('invalid_request', 400, spec.invalid)
+      : undefined;
+  }
+  if (scope !== spec.scope) return oauthError('invalid_request', 400, spec.other);
+  if (param.status !== 'present' || typeof param.value !== 'string') {
+    return oauthError('invalid_request', 400, spec.invalid);
+  }
+  const parsed = spec.schema.safeParse(param.value);
+  if (!parsed.success || spec.verify?.(param.value, parsed.data) === false) {
+    return oauthError('invalid_request', 400, spec.invalid);
+  }
+  return parsed.data;
+}
+
 /** The 200 token payload of a signed browser-session mint. */
-function mintedTokenResponse(signed: SignedMint, deadlineSeconds?: number): Response {
+function mintedTokenResponse(
+  signed: SignedMint,
+  minted: PreparedMint,
+  includeDeadline: boolean
+): Response {
   const [claims] = signed.claims;
+  const deadlineSeconds = Math.floor(minted.sessionDeadline.getTime() / 1000);
   return jsonResponse(
     {
       access_token: signed.tokens[0],
       token_type: 'Bearer',
       expires_in: claims.exp - Math.ceil(signed.nowMs / 1000),
-      ...(deadlineSeconds === undefined ? {} : { session_deadline: deadlineSeconds }),
+      ...(includeDeadline ? { session_deadline: deadlineSeconds } : {}),
       scope: claims.scope,
     },
     200,
     { Pragma: 'no-cache' }
   );
+}
+
+/** Enforces interactive sign-in for runtime control, then signs the minted claims. */
+async function signMint(
+  deps: WebClientDeps,
+  client: MintClient,
+  minted: PreparedMint,
+  control: boolean,
+  cloudSession: string | undefined
+): Promise<SignedMint | Response> {
+  if (control && !hasInteractiveBrowserSignIn(minted.amr)) {
+    return oauthError('invalid_grant', 400, 'runtime control needs interactive sign-in');
+  }
+  const deadlineSeconds = Math.floor(minted.sessionDeadline.getTime() / 1000);
+  return signMinted(deps, client, minted.sessionId, minted, {
+    now: deps.now,
+    issuedAtSeconds: Math.floor(minted.mintTime.getTime() / 1000),
+    deadlineSeconds,
+    ended: invalidSession,
+    ...(cloudSession === undefined ? {} : { cloudSession }),
+  });
 }
 
 async function mintSessionToken(
@@ -334,91 +392,41 @@ async function mintSessionToken(
   } else if (codeParam.status !== 'absent') {
     return oauthError('invalid_request', 400, 'a confirmation code names no other scope');
   }
-  let revokeKid: string | undefined;
-  const revokeKidParam = params.one(UTS_BROWSER_REVOKE_KID_PARAM);
-  if (scope.data === UTS_KEYS_REVOKE_KID_SCOPE) {
-    if (revokeKidParam.status !== 'present' || typeof revokeKidParam.value !== 'string') {
-      return oauthError('invalid_request', 400, 'revoke_kid must be one signing key id');
-    }
-    const parsedKid = UtsSignerKidSchema.safeParse(revokeKidParam.value);
-    if (!parsedKid.success || parsedKid.data !== revokeKidParam.value.trim()) {
-      return oauthError('invalid_request', 400, 'revoke_kid must be one signing key id');
-    }
-    revokeKid = parsedKid.data;
-  } else if (revokeKidParam.status !== 'absent') {
-    return oauthError('invalid_request', 400, 'revoke_kid names no other scope');
-  }
-  let recoveryClear: BrowserRecoveryClearTarget | undefined;
-  const recoveryClearParam = params.one(UTS_BROWSER_RECOVERY_CLEAR_PARAM);
-  if (scope.data === UTS_RECOVERY_CLEAR_SCOPE) {
-    if (recoveryClearParam.status !== 'present' || typeof recoveryClearParam.value !== 'string') {
-      return oauthError(
-        'invalid_request',
-        400,
-        'recovery_clear must name one subject and operation id'
-      );
-    }
-    const parsedTarget = RecoveryClearTargetSchema.safeParse(recoveryClearParam.value);
-    if (!parsedTarget.success) {
-      return oauthError(
-        'invalid_request',
-        400,
-        'recovery_clear must name one subject and operation id'
-      );
-    }
-    recoveryClear = parsedTarget.data;
-  } else if (recoveryClearParam.status !== 'absent') {
-    return oauthError('invalid_request', 400, 'recovery_clear names no other scope');
-  }
-  let readProxyMint: BrowserReadProxyMintTarget | undefined;
-  const readProxyMintParam = params.one(UTS_BROWSER_READ_PROXY_MINT_PARAM);
-  if (readProxyMintParam.status !== 'absent') {
-    if (scope.data !== INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE) {
-      return oauthError('invalid_request', 400, 'read_proxy_mint names no other scope');
-    }
-    if (readProxyMintParam.status !== 'present' || typeof readProxyMintParam.value !== 'string') {
-      return oauthError(
-        'invalid_request',
-        400,
-        'read_proxy_mint must name one service, ttl_days and params_hash'
-      );
-    }
-    const parsedTarget = ReadProxyMintTargetSchema.safeParse(readProxyMintParam.value);
-    if (!parsedTarget.success) {
-      return oauthError(
-        'invalid_request',
-        400,
-        'read_proxy_mint must name one service, ttl_days and params_hash'
-      );
-    }
-    readProxyMint = parsedTarget.data;
-  }
-  let secretCrudWrite: BrowserSecretCrudWriteTarget | undefined;
-  const secretCrudWriteParam = params.one(UTS_BROWSER_SECRET_CRUD_WRITE_PARAM);
-  if (secretCrudWriteParam.status !== 'absent') {
-    if (scope.data !== STS_SECRET_CRUD_SCOPE) {
-      return oauthError('invalid_request', 400, 'secret_crud_write names no other scope');
-    }
-    if (
-      secretCrudWriteParam.status !== 'present' ||
-      typeof secretCrudWriteParam.value !== 'string'
-    ) {
-      return oauthError(
-        'invalid_request',
-        400,
-        'secret_crud_write must name one request id and value sha256'
-      );
-    }
-    const parsedTarget = SecretCrudWriteTargetSchema.safeParse(secretCrudWriteParam.value);
-    if (!parsedTarget.success) {
-      return oauthError(
-        'invalid_request',
-        400,
-        'secret_crud_write must name one request id and value sha256'
-      );
-    }
-    secretCrudWrite = parsedTarget.data;
-  }
+  const revokeKid = readScopeGatedParam(params, scope.data, {
+    param: UTS_BROWSER_REVOKE_KID_PARAM,
+    scope: UTS_KEYS_REVOKE_KID_SCOPE,
+    schema: UtsSignerKidSchema,
+    required: true,
+    invalid: 'revoke_kid must be one signing key id',
+    other: 'revoke_kid names no other scope',
+    verify: (value, parsed) => parsed === value.trim(),
+  });
+  if (revokeKid instanceof Response) return revokeKid;
+  const recoveryClear = readScopeGatedParam(params, scope.data, {
+    param: UTS_BROWSER_RECOVERY_CLEAR_PARAM,
+    scope: UTS_RECOVERY_CLEAR_SCOPE,
+    schema: RecoveryClearTargetSchema,
+    required: true,
+    invalid: 'recovery_clear must name one subject and operation id',
+    other: 'recovery_clear names no other scope',
+  });
+  if (recoveryClear instanceof Response) return recoveryClear;
+  const readProxyMint = readScopeGatedParam(params, scope.data, {
+    param: UTS_BROWSER_READ_PROXY_MINT_PARAM,
+    scope: INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
+    schema: ReadProxyMintTargetSchema,
+    invalid: 'read_proxy_mint must name one service, ttl_days and params_hash',
+    other: 'read_proxy_mint names no other scope',
+  });
+  if (readProxyMint instanceof Response) return readProxyMint;
+  const secretCrudWrite = readScopeGatedParam(params, scope.data, {
+    param: UTS_BROWSER_SECRET_CRUD_WRITE_PARAM,
+    scope: STS_SECRET_CRUD_SCOPE,
+    schema: SecretCrudWriteTargetSchema,
+    invalid: 'secret_crud_write must name one request id and value sha256',
+    other: 'secret_crud_write names no other scope',
+  });
+  if (secretCrudWrite instanceof Response) return secretCrudWrite;
   const mintInput: MintInput = {
     ...input,
     scope: scope.data,
@@ -434,25 +442,17 @@ async function mintSessionToken(
       ? { staff: { accountIds: deps.config.staffAccountIds ?? new Set<string>() } }
       : {}),
   };
+  const cloudSessionValue = cloudSession.status === 'present' ? cloudSession.value : undefined;
+  const includeDeadline = deadlineParam.status === 'present';
   if (confirmationCodeHash !== undefined) {
     // The approval mint signs before consuming the single-use confirmation: the read-only
     // preflight leaves the confirmation and client assertion reusable if the signer is down.
     const prepared = await deps.sessions(sessions => sessions.prepareMint(mintInput));
     if (prepared.outcome !== 'prepared') return refusal(prepared.outcome);
-    if (control && !hasInteractiveBrowserSignIn(prepared.amr)) {
-      return oauthError('invalid_grant', 400, 'runtime control needs interactive sign-in');
-    }
-    const deadlineSeconds = Math.floor(prepared.sessionDeadline.getTime() / 1000);
-    const signed = await signMinted(deps, client, prepared.sessionId, prepared, {
-      now: deps.now,
-      issuedAtSeconds: Math.floor(prepared.mintTime.getTime() / 1000),
-      deadlineSeconds,
-      ended: invalidSession,
-      ...(cloudSession.status === 'present' ? { cloudSession: cloudSession.value } : {}),
-    });
-    if (signed instanceof Response) return signed;
     // Only an atomic redemption after signing delivers a token; concurrent losers discard their
     // already-signed JWT and answer insufficient_user_authentication.
+    const signed = await signMint(deps, client, prepared, control, cloudSessionValue);
+    if (signed instanceof Response) return signed;
     const finalized = await deps.sessions(sessions =>
       sessions.mint({ ...mintInput, tokenId: prepared.tokenIds[0] })
     );
@@ -461,29 +461,13 @@ async function mintSessionToken(
         ? confirmationUnavailable()
         : refusal(finalized.outcome);
     }
-    return mintedTokenResponse(
-      signed,
-      deadlineParam.status === 'present' ? deadlineSeconds : undefined
-    );
+    return mintedTokenResponse(signed, prepared, includeDeadline);
   }
   const result = await deps.sessions(sessions => sessions.mint(mintInput));
   if (result.outcome !== 'issued') return refusal(result.outcome);
-  if (control && !hasInteractiveBrowserSignIn(result.amr)) {
-    return oauthError('invalid_grant', 400, 'runtime control needs interactive sign-in');
-  }
-  const deadlineSeconds = Math.floor(result.sessionDeadline.getTime() / 1000);
-  const signed = await signMinted(deps, client, result.sessionId, result, {
-    now: deps.now,
-    issuedAtSeconds: Math.floor(result.mintTime.getTime() / 1000),
-    deadlineSeconds,
-    ended: invalidSession,
-    ...(cloudSession.status === 'present' ? { cloudSession: cloudSession.value } : {}),
-  });
+  const signed = await signMint(deps, client, result, control, cloudSessionValue);
   if (signed instanceof Response) return signed;
-  return mintedTokenResponse(
-    signed,
-    deadlineParam.status === 'present' ? deadlineSeconds : undefined
-  );
+  return mintedTokenResponse(signed, result, includeDeadline);
 }
 
 /**

@@ -1,3 +1,4 @@
+import { FULL_COMMIT_SHA_CASE_INSENSITIVE_PATTERN } from '@kilocode/session-ingest-contracts';
 import * as z from 'zod';
 import {
   CODE_REVIEW_PLATFORMS,
@@ -18,7 +19,7 @@ export const HttpUrlSchema = z
 
 export const CommitShaSchema = z
   .string()
-  .regex(/^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$/, { message: 'Invalid commit SHA' });
+  .regex(FULL_COMMIT_SHA_CASE_INSENSITIVE_PATTERN, { message: 'Invalid commit SHA' });
 
 export const CodeReviewStatusSchema = z.enum(CODE_REVIEW_STATUSES);
 
@@ -27,40 +28,6 @@ export const CodeReviewStatusSchema = z.enum(CODE_REVIEW_STATUSES);
  * `cloud_agent_code_reviews.terminal_reason` back to the shared union.
  */
 export const CodeReviewTerminalReasonSchema = z.enum(CODE_REVIEW_TERMINAL_REASONS);
-
-const GitHubUserSchema = z.object({
-  login: z.string(),
-});
-
-export const GitHubRepositorySchema = z.object({
-  full_name: z.string(),
-  private: z.boolean(),
-});
-
-const GitHubRefSchema = z.object({
-  ref: z.string(),
-  sha: z.string(),
-});
-
-const GitHubPullRequestBaseSchema = GitHubRefSchema.extend({
-  repo: GitHubRepositorySchema,
-});
-
-export const GitHubPullRequestSchema = z.object({
-  number: z.number().int().positive(),
-  html_url: HttpUrlSchema,
-  title: z.string(),
-  user: GitHubUserSchema,
-  base: GitHubPullRequestBaseSchema,
-  head: GitHubRefSchema,
-});
-
-export const CodeReviewWebhookPayloadSchema = z.object({
-  action: z.enum(['opened', 'synchronize', 'reopened']),
-  pull_request: GitHubPullRequestSchema,
-  repository: GitHubRepositorySchema,
-  sender: GitHubUserSchema,
-});
 
 export const CodeReviewPlatformSchema = z.enum(CODE_REVIEW_PLATFORMS);
 export type CodeReviewPlatform = z.infer<typeof CodeReviewPlatformSchema>;

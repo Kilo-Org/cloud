@@ -113,6 +113,46 @@ describe('direct benchmark catalog bot mint', () => {
     }
   });
 
+  it('refuses tokens with delegation, session, or invalid lifetime claims', async () => {
+    const { env } = fixture();
+    const now = Math.floor(Date.now() / 1000);
+    const invalidClaims: Array<Record<string, unknown>> = [
+      { act: { sub: 'cloud-agent-next' } },
+      { sid: '00000000-0000-4000-8000-000000000002' },
+      { auth_time: now },
+      { amr: ['password'] },
+      { iat: now, exp: now + 601 },
+      { iat: now, exp: now },
+      { iat: undefined },
+      { exp: undefined },
+    ];
+    for (const claims of invalidClaims) {
+      const wire = vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(
+          Response.json(
+            utsBotTokenAnswer(KILO_API_AUDIENCE, KILO_API_BENCHMARK_CATALOG_SCOPE, claims)
+          )
+        );
+      await expect(
+        fetchBenchmarkUserToken(env, account, org, KILO_API_AUDIENCE, wire)
+      ).rejects.toThrow('Benchmark UTS mint returned unexpected response');
+      expect(wire).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('accepts forward-compatible claims and uppercase organization identifiers', async () => {
+    const { env } = fixture();
+    const answer = utsBotTokenAnswer(KILO_API_AUDIENCE, KILO_API_BENCHMARK_CATALOG_SCOPE, {
+      future_claim: 'kept',
+      org: org.toUpperCase(),
+    });
+    const wire = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json(answer));
+    expect(await fetchBenchmarkUserToken(env, account, org, KILO_API_AUDIENCE, wire)).toBe(
+      answer.access_token
+    );
+  });
+
   it('sends only the API catalog token to the exact organization path and stops on a redirect', async () => {
     const { env } = fixture();
     const minted = utsBotTokenAnswer(KILO_API_AUDIENCE, KILO_API_BENCHMARK_CATALOG_SCOPE);

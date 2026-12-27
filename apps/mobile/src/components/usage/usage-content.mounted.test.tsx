@@ -14,27 +14,45 @@ import { i18n } from '@/i18n';
 
 import { UsageContent } from './usage-content';
 
-const usage = vi.hoisted(() => ({
-  summary: {
+const usage = vi.hoisted(() => {
+  type Entry = { key: string; label: string; value: number; percentage: number };
+  type Summary = {
+    costMicrodollars: number;
+    requestCount: number;
+    totalTokens: number;
+    inputTokens: number;
+    outputTokens: number;
+    costPerRequest: number;
+  };
+  const summary: Summary = {
     costMicrodollars: 5_000_000,
     requestCount: 12,
     totalTokens: 2400,
     inputTokens: 2000,
     outputTokens: 400,
     costPerRequest: 2500,
-  },
-  points: [],
-  models: [],
-  features: [],
-  summaryError: null,
-  seriesError: null,
-  breakdownError: null,
-  coverageStart: null as string | null,
-  historyPartial: false,
-  isFetching: false,
-  refetch: () => undefined,
-  calls: [] as unknown[][],
-}));
+  };
+  return {
+    summary: summary as Summary | undefined,
+    points: [],
+    models: [] as Entry[] | undefined,
+    features: [] as Entry[] | undefined,
+    projects: [] as Entry[] | undefined,
+    users: [] as Entry[] | undefined,
+    summaryError: null as unknown,
+    seriesError: null as unknown,
+    modelsError: null as unknown,
+    featuresError: null as unknown,
+    projectsError: null as unknown,
+    usersError: null as unknown,
+    isLoading: false,
+    coverageStart: null as string | null,
+    historyPartial: false,
+    isFetching: false,
+    refetch: (): void => undefined,
+    calls: [] as unknown[][],
+  };
+});
 
 vi.mock('@/lib/hooks/use-usage-analytics', () => ({
   useUsageAnalytics: (...args: unknown[]) => {
@@ -84,6 +102,27 @@ const DETAIL = i18n.t('codeReviewer.reviewDetail.tokensInOut', {
 afterEach(() => {
   usage.historyPartial = false;
   usage.coverageStart = null;
+  usage.summary = {
+    costMicrodollars: 5_000_000,
+    requestCount: 12,
+    totalTokens: 2400,
+    inputTokens: 2000,
+    outputTokens: 400,
+    costPerRequest: 2500,
+  };
+  usage.models = [];
+  usage.features = [];
+  usage.projects = [];
+  usage.users = [];
+  usage.summaryError = null;
+  usage.seriesError = null;
+  usage.modelsError = null;
+  usage.featuresError = null;
+  usage.projectsError = null;
+  usage.usersError = null;
+  usage.isLoading = false;
+  usage.isFetching = false;
+  usage.refetch = () => undefined;
 });
 
 describe('Usage totals grid accessibility', () => {
@@ -311,7 +350,9 @@ describe('UsageContent dimension filters', () => {
   it('offers clear all on an empty filtered result and clears the filters', async () => {
     usage.calls = [];
     const originalSummary = usage.summary;
-    usage.summary = { ...originalSummary, requestCount: 0 };
+    if (originalSummary !== undefined) {
+      usage.summary = { ...originalSummary, requestCount: 0 };
+    }
     try {
       const { renderer, unmount } = await renderWithProviders(
         createElement(UsageContent, { scope: { kind: 'personal' } })
@@ -339,6 +380,146 @@ describe('UsageContent dimension filters', () => {
     } finally {
       usage.summary = originalSummary;
     }
+  });
+});
+
+describe('UsageContent breakdown sections', () => {
+  const ROUTER_ID = '00000000-0000-4000-8000-000000000001';
+  const BENCHMARK_PROJECT = `Auto-routing benchmarks / org/my-pool/${ROUTER_ID}`;
+
+  it('renders Top projects for every scope and labels unattributed and benchmark rows', async () => {
+    const unattributed = { key: '', label: '', value: 2_000_000, percentage: 50 };
+    const handbook = { key: 'handbook', label: 'handbook', value: 1_000_000, percentage: 25 };
+    const benchmark = {
+      key: BENCHMARK_PROJECT,
+      label: BENCHMARK_PROJECT,
+      value: 1_000_000,
+      percentage: 25,
+    };
+    usage.projects = [unattributed, handbook, benchmark];
+    const { renderer, unmount } = await renderWithProviders(
+      createElement(UsageContent, { scope: { kind: 'personal' } })
+    );
+
+    const lists = renderer.root.findAll(node => Object.is(node.type, 'UsageBreakdownList'));
+    expect(lists.map(list => list.props.title)).toEqual([
+      i18n.t('usage.topModels'),
+      i18n.t('usage.topFeatures'),
+      i18n.t('usage.topProjects'),
+    ]);
+    const projects = lists[2];
+    expect(projects?.props.entries).toBe(usage.projects);
+    const labelFor = projects?.props.labelFor as ((entry: unknown) => string) | undefined;
+    expect(labelFor?.(unattributed)).toBe(i18n.t('usage.unattributed'));
+    expect(labelFor?.(handbook)).toBe('handbook');
+    expect(labelFor?.(benchmark)).toBe('my-pool (benchmark pool)');
+    unmount();
+  });
+
+  it('shows Top users only for a single org-wide organization scope', async () => {
+    usage.users = [{ key: 'user-1', label: 'Ada Lovelace', value: 4_000_000, percentage: 100 }];
+    const { renderer, unmount } = await renderWithProviders(
+      createElement(UsageContent, {
+        scope: { kind: 'organization', organizationId: 'org-1', orgWide: true },
+      })
+    );
+
+    const lists = renderer.root.findAll(node => Object.is(node.type, 'UsageBreakdownList'));
+    expect(lists.map(list => list.props.title)).toEqual([
+      i18n.t('usage.topModels'),
+      i18n.t('usage.topFeatures'),
+      i18n.t('usage.topProjects'),
+      i18n.t('usage.topUsers'),
+    ]);
+    expect(lists[3]?.props.entries).toBe(usage.users);
+    unmount();
+
+    for (const scope of [
+      { kind: 'personal' as const },
+      { kind: 'organization' as const, organizationId: 'org-1', orgWide: false },
+      { kind: 'all-organizations' as const, organizationIds: ['org-1', 'org-child-1'] },
+    ]) {
+      // eslint-disable-next-line no-await-in-loop -- each scope renders once to check the users section gate
+      const other = await renderWithProviders(createElement(UsageContent, { scope }));
+      const titles = other.renderer.root
+        .findAll(node => Object.is(node.type, 'UsageBreakdownList'))
+        .map(list => list.props.title);
+      expect(titles).toContain(i18n.t('usage.topProjects'));
+      expect(titles).not.toContain(i18n.t('usage.topUsers'));
+      other.unmount();
+    }
+  });
+
+  it('keeps each section independent across populated, empty, error and loading states', async () => {
+    const error = { data: { code: 'INTERNAL_SERVER_ERROR', message: 'Fixture failure' } };
+    const refetch = vi.fn<() => void>();
+    usage.models = undefined;
+    usage.modelsError = error;
+    usage.features = [];
+    usage.featuresError = null;
+    usage.projects = [{ key: 'handbook', label: 'handbook', value: 1_000_000, percentage: 100 }];
+    usage.projectsError = null;
+    usage.isLoading = false;
+    usage.refetch = refetch;
+
+    const { renderer, unmount } = await renderWithProviders(
+      createElement(UsageContent, { scope: { kind: 'personal' } })
+    );
+    const lists = renderer.root.findAll(node => Object.is(node.type, 'UsageBreakdownList'));
+    expect(lists[0]?.props.error).toBe(error);
+    expect(lists[0]?.props.entries).toEqual([]);
+    expect(lists[1]?.props.error).toBeNull();
+    expect(lists[1]?.props.entries).toEqual([]);
+    expect(lists[2]?.props.error).toBeNull();
+    expect(lists[2]?.props.entries).toBe(usage.projects);
+    for (const list of lists) {
+      expect(list.props.loading).toBe(false);
+      expect(list.props.emptyTitle).toBe(i18n.t('usage.emptyTitle'));
+    }
+    const firstList = lists[0];
+    if (!firstList) {
+      throw new Error('expected the models breakdown list');
+    }
+    act(() => {
+      (firstList.props.onRetry as () => void)();
+    });
+    expect(refetch).toHaveBeenCalledTimes(1);
+    unmount();
+
+    usage.models = undefined;
+    usage.modelsError = null;
+    usage.features = undefined;
+    usage.projects = undefined;
+    usage.isLoading = true;
+    const pending = await renderWithProviders(
+      createElement(UsageContent, { scope: { kind: 'personal' } })
+    );
+    const pendingLists = pending.renderer.root.findAll(node =>
+      Object.is(node.type, 'UsageBreakdownList')
+    );
+    expect(pendingLists).toHaveLength(3);
+    for (const list of pendingLists) {
+      expect(list.props.loading).toBe(true);
+    }
+    pending.unmount();
+  });
+
+  it('keeps breakdown sections visible when the summary widget fails', async () => {
+    usage.summary = undefined;
+    usage.summaryError = { data: { code: 'FORBIDDEN', message: 'denied' } };
+    usage.models = [{ key: 'acme/model', label: 'acme/model', value: 2_000_000, percentage: 100 }];
+    const { renderer, unmount } = await renderWithProviders(
+      createElement(UsageContent, { scope: { kind: 'personal' } })
+    );
+
+    const lists = renderer.root.findAll(node => Object.is(node.type, 'UsageBreakdownList'));
+    expect(lists.map(list => list.props.title)).toEqual([
+      i18n.t('usage.topModels'),
+      i18n.t('usage.topFeatures'),
+      i18n.t('usage.topProjects'),
+    ]);
+    expect(lists[0]?.props.entries).toBe(usage.models);
+    unmount();
   });
 });
 

@@ -6,7 +6,7 @@ import { createdSessions, userErasure } from '../../db/tenant-sqlite-schema';
 import type { Env } from '../../env';
 import { fail, ok, userIDSchema, type Result } from '../../protocol';
 import { getSessionSyncDOStub } from '../SessionSyncDO';
-import { target, trackInputSchema } from './summary';
+import { target, toSummaryColumns, trackInputSchema } from './summary';
 
 export const ERASURE_PAGE_ITEMS = 16;
 const RETRY_MS = 60_000;
@@ -29,17 +29,7 @@ export function track(db: Db, input: unknown): Result<null> {
       tenant_id: tenant.id,
       session_id: sessionID,
       created_at: Date.now(),
-      ...(summary === undefined
-        ? {}
-        : {
-            title: summary.title,
-            status: summary.status,
-            status_updated_at: summary.statusUpdatedAt,
-            updated_at: summary.updatedAt,
-            last_activity_at: summary.lastActivityAt,
-            cloud_agent_session_id: summary.cloudAgentSessionId,
-            created_on_platform: summary.createdOnPlatform,
-          }),
+      ...(summary === undefined ? {} : toSummaryColumns(summary)),
     })
     .onConflictDoNothing()
     .run();

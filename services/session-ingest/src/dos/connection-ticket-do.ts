@@ -1,6 +1,15 @@
 import { DurableObject } from 'cloudflare:workers';
 import { timingSafeEqual } from '@kilocode/encryption';
-import { scheduleAlarmAt } from '@kilocode/worker-utils';
+import {
+  CONNECTION_TICKET_KEY_PREFIX,
+  CONNECTION_TICKET_SHARD_MARKER_KEY,
+  CONNECTION_TICKET_SWEEP_BUCKET_MS,
+  connectionTicketStorageKey,
+  connectionTicketSweepTarget,
+  deleteConnectionTicketStorageKeysInBatches,
+  hashedStorageKey,
+  scheduleAlarmAt,
+} from '@kilocode/worker-utils';
 import { ssoOrganizationIdSchema } from '@kilocode/worker-utils/kilo-token';
 import { z } from 'zod';
 
@@ -10,28 +19,18 @@ import { interruptTicketSchema, type InterruptTicket } from '../types/tenant-ros
 
 const LEGACY_TICKET_KEY = 'ticket';
 const LEGACY_INTERRUPT_KEY = 'interrupt';
-const TICKET_KEY_PREFIX = 'ticket:';
+const TICKET_KEY_PREFIX = CONNECTION_TICKET_KEY_PREFIX;
 const INTERRUPT_KEY_PREFIX = 'interrupt:';
-const SHARD_MARKER_KEY = '_shard';
-const STORAGE_DELETE_BATCH_SIZE = 128;
+const SHARD_MARKER_KEY = CONNECTION_TICKET_SHARD_MARKER_KEY;
 const STORAGE_LIST_PAGE_SIZE = 1_000;
-export const SHARD_SWEEP_INTERVAL_MS = 10_000;
+export const SHARD_SWEEP_INTERVAL_MS = CONNECTION_TICKET_SWEEP_BUCKET_MS;
 
-function shardSweepTarget(expiresAt: number): number {
-  return Math.ceil(expiresAt / SHARD_SWEEP_INTERVAL_MS) * SHARD_SWEEP_INTERVAL_MS;
+function ticketStorageKey(secret: string): Promise<string> {
+  return connectionTicketStorageKey(secret);
 }
 
-async function sha256Hex(value: string): Promise<string> {
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
-  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
-}
-
-async function ticketStorageKey(secret: string): Promise<string> {
-  return `${TICKET_KEY_PREFIX}${await sha256Hex(secret)}`;
-}
-
-async function interruptStorageKey(secret: string): Promise<string> {
-  return `${INTERRUPT_KEY_PREFIX}${await sha256Hex(secret)}`;
+function interruptStorageKey(secret: string): Promise<string> {
+  return hashedStorageKey(INTERRUPT_KEY_PREFIX, secret);
 }
 
 const ticketStateSchema = z.object({
@@ -81,14 +80,8 @@ export class ConnectionTicketDO extends DurableObject<Env> {
   }
 
   private async armAlarmFor(expiresAt: number, isShard: boolean): Promise<void> {
-    const target = isShard ? shardSweepTarget(expiresAt) : expiresAt;
+    const target = isShard ? connectionTicketSweepTarget(expiresAt) : expiresAt;
     await scheduleAlarmAt(this.ctx.storage, target);
-  }
-
-  private async deleteKeysInBatches(keys: string[]): Promise<void> {
-    for (let index = 0; index < keys.length; index += STORAGE_DELETE_BATCH_SIZE) {
-      await this.ctx.storage.delete(keys.slice(index, index + STORAGE_DELETE_BATCH_SIZE));
-    }
   }
 
   async mintInterrupt(ticket: InterruptTicket): Promise<void> {
@@ -320,7 +313,7 @@ export class ConnectionTicketDO extends DurableObject<Env> {
 
       // Flush per page to bound memory; on unnamed objects `deleteAll` below still reaps the rest.
       if (pageExpiredKeys.length > 0) {
-        await this.deleteKeysInBatches(pageExpiredKeys);
+        await deleteConnectionTicketStorageKeysInBatches(this.ctx.storage, pageExpiredKeys);
       }
       if (page.size < STORAGE_LIST_PAGE_SIZE) break;
       startAfter = lastKey;
@@ -338,7 +331,7 @@ export class ConnectionTicketDO extends DurableObject<Env> {
       return;
     }
 
-    const target = isShard ? shardSweepTarget(earliestExpiry) : earliestExpiry;
+    const target = isShard ? connectionTicketSweepTarget(earliestExpiry) : earliestExpiry;
     if (this.mintGeneration !== generationBefore) {
       await scheduleAlarmAt(this.ctx.storage, target);
       return;

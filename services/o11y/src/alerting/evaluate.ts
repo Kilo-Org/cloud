@@ -25,16 +25,16 @@ import {
   type ErrorRateRow,
   type TtfbExceedRow,
 } from './query';
+import { serializeDimension } from './alert-keys';
 import { alertMarkerKey, readAlertMarkers, shouldSuppress, recordAlertFired } from './dedup';
 import {
   alertEpisodeKey,
   readAlertEpisodeState,
   readAlertEpisodeStates,
-  transitionAlertEpisode,
-  writeAlertEpisodeState,
   type AlertEpisodeRead,
   type AlertEpisodeState,
 } from './alert-episode';
+import { observePageEpisode, pageEpisodeScope } from './page-episode';
 import { sendAlertNotification, type SloAlertPayload } from './notify';
 import { listAlertingConfigs, type AlertingConfig } from './config-store';
 import { listTtfbAlertingConfigs, type TtfbAlertingConfig } from './ttfb-config-store';
@@ -126,7 +126,7 @@ function episodeCacheKey(
   model: string,
   clientName: string
 ): string {
-  return `${scope}:${provider}:${model}:${clientName}`;
+  return `${scope}:${serializeDimension(provider, model, clientName)}`;
 }
 
 function readEpisodeCached(
@@ -165,7 +165,7 @@ function rememberEpisodeState(
 export type DimensionKey = `${string}:${string}:${string}`; // provider:model:clientName
 
 export function dimensionKey(provider: string, model: string, clientName: string): DimensionKey {
-  return `${provider}:${model}:${clientName}`;
+  return serializeDimension(provider, model, clientName) as DimensionKey;
 }
 
 export function rowsToMap<T extends { provider: string; model: string; client_name: string }>(
@@ -565,100 +565,50 @@ async function applyPageCrossings(
     eligible,
     async ({ key, sample, alert }) => {
       const guard = `${alertType}:${key}`;
+      const scope = pageEpisodeScope(alertType);
       let claimed = false;
       try {
-        const scope = `page:${alertType}`;
-        const current = await readEpisodeCached(
-          episodeReads,
+        await observePageEpisode(
           env.O11Y_ALERT_STATE,
-          scope,
-          sample.provider,
-          sample.model,
-          sample.clientName
-        );
-        const transition = transitionAlertEpisode(current.state, 'above');
-
-        if (!transition.page) {
-          // The page was delivered by an earlier tick. Record that before any
-          // recovery-count reset, so a failed write cannot let an alternate
-          // ticket repeat a page on-call already received. Resets do not claim
-          // the paging guard: a failed write in one window must not stop a
-          // sibling window from retrying it in the same tick.
-          deliveredPages.add(guard);
-          if (transition.stateChanged) {
-            await writeAlertEpisodeState(
-              env.O11Y_ALERT_STATE,
-              scope,
-              sample.provider,
-              sample.model,
-              sample.clientName,
-              transition.state
-            );
-            rememberEpisodeState(
-              episodeReads,
-              scope,
-              sample.provider,
-              sample.model,
-              sample.clientName,
-              transition.state
-            );
+          alertType,
+          {
+            provider: sample.provider,
+            model: sample.model,
+            clientName: sample.clientName,
+          },
+          'above',
+          {
+            readEpisode: () =>
+              readEpisodeCached(
+                episodeReads,
+                env.O11Y_ALERT_STATE,
+                scope,
+                sample.provider,
+                sample.model,
+                sample.clientName
+              ),
+            claimPage: () => {
+              // Claim the paging guard synchronously once the transition
+              // confirms a page, before any await, so a concurrent window
+              // cannot duplicate it.
+              if (pagedThisTick.has(guard)) return false;
+              pagedThisTick.add(guard);
+              claimed = true;
+              return true;
+            },
+            notify: () => sendAlertNotification(alert, env),
+            onPageDelivered: () => deliveredPages.add(guard),
+            onStateWritten: state =>
+              rememberEpisodeState(
+                episodeReads,
+                scope,
+                sample.provider,
+                sample.model,
+                sample.clientName,
+                state
+              ),
           }
-          return;
-        }
-
-        // Claim the paging guard synchronously once the transition confirms a
-        // page, before any await, so a concurrent window cannot duplicate it.
-        if (pagedThisTick.has(guard)) return;
-        pagedThisTick.add(guard);
-        claimed = true;
-
-        // A marker may stand in for the page only when no episode state exists,
-        // i.e. before episodes shipped. An explicit closed record means the
-        // episode ended, so this crossing pages even inside the marker TTL.
-        const alreadyPaged =
-          current.absent &&
-          (await shouldSuppress(
-            env.O11Y_ALERT_STATE,
-            'page',
-            alertType,
-            sample.provider,
-            sample.model,
-            sample.clientName
-          ));
-        if (!alreadyPaged) {
-          await sendAlertNotification(alert, env);
-        }
-        // Slack accepted the page: record it before any storage write, so a
-        // failed state or marker write cannot let an alternate ticket repeat it.
-        deliveredPages.add(guard);
-        await writeAlertEpisodeState(
-          env.O11Y_ALERT_STATE,
-          scope,
-          sample.provider,
-          sample.model,
-          sample.clientName,
-          transition.state
         );
-        rememberEpisodeState(
-          episodeReads,
-          scope,
-          sample.provider,
-          sample.model,
-          sample.clientName,
-          transition.state
-        );
-        if (!alreadyPaged) {
-          // Keep the cooldown marker so a ticket for the same dimension stays
-          // suppressed for the page cooldown, exactly as before episodes.
-          await recordAlertFired(
-            env.O11Y_ALERT_STATE,
-            'page',
-            alertType,
-            sample.provider,
-            sample.model,
-            sample.clientName
-          );
-        }
       } catch (err) {
         if (claimed && !deliveredPages.has(guard)) pagedThisTick.delete(guard);
         errors.push(
@@ -698,7 +648,7 @@ async function applyPageRecovery(
   }
   if (eligible.length === 0) return;
 
-  const scope = `page:${alertType}`;
+  const scope = pageEpisodeScope(alertType);
   const cacheKeyFor = (sample: WindowSample): string =>
     episodeCacheKey(scope, sample.provider, sample.model, sample.clientName);
 
@@ -792,25 +742,35 @@ async function applyPageRecovery(
   await forEachWithConcurrency(
     eligible,
     async sample => {
+      const cacheKey = cacheKeyFor(sample);
       try {
-        const cacheKey = cacheKeyFor(sample);
-        const current = await readEpisodeCached(
-          episodeReads,
+        await observePageEpisode(
           env.O11Y_ALERT_STATE,
-          scope,
-          sample.provider,
-          sample.model,
-          sample.clientName
-        );
-
-        if (current.absent) {
-          // No episode record. A pre-episode marker means that page's episode is
-          // open, so seed it as active and count this clear as the first of the
-          // three that close it. A recross before three clears resets the streak
-          // without paging; the third clear writes the closed record.
-          const legacyPaged = markerSuppressed.has(cacheKey)
-            ? markerSuppressed.get(cacheKey) === true
-            : await shouldSuppress(
+          alertType,
+          {
+            provider: sample.provider,
+            model: sample.model,
+            clientName: sample.clientName,
+          },
+          'below',
+          {
+            readEpisode: () =>
+              readEpisodeCached(
+                episodeReads,
+                env.O11Y_ALERT_STATE,
+                scope,
+                sample.provider,
+                sample.model,
+                sample.clientName
+              ),
+            // Only dimensions whose episode record is absent may adopt a
+            // legacy page marker. Closed episodes are present and never
+            // consult or reseed a marker.
+            isLegacyPaged: async () => {
+              if (markerSuppressed.has(cacheKey)) {
+                return markerSuppressed.get(cacheKey) === true;
+              }
+              return shouldSuppress(
                 env.O11Y_ALERT_STATE,
                 'page',
                 alertType,
@@ -818,50 +778,18 @@ async function applyPageRecovery(
                 sample.model,
                 sample.clientName
               );
-          if (!legacyPaged) return;
-
-          const seeded = transitionAlertEpisode(
-            { active: true, consecutiveBelowCount: 0 },
-            'below'
-          );
-          await writeAlertEpisodeState(
-            env.O11Y_ALERT_STATE,
-            scope,
-            sample.provider,
-            sample.model,
-            sample.clientName,
-            seeded.state
-          );
-          rememberEpisodeState(
-            episodeReads,
-            scope,
-            sample.provider,
-            sample.model,
-            sample.clientName,
-            seeded.state
-          );
-          return;
-        }
-
-        const transition = transitionAlertEpisode(current.state, 'below');
-        if (transition.stateChanged) {
-          await writeAlertEpisodeState(
-            env.O11Y_ALERT_STATE,
-            scope,
-            sample.provider,
-            sample.model,
-            sample.clientName,
-            transition.state
-          );
-          rememberEpisodeState(
-            episodeReads,
-            scope,
-            sample.provider,
-            sample.model,
-            sample.clientName,
-            transition.state
-          );
-        }
+            },
+            onStateWritten: state =>
+              rememberEpisodeState(
+                episodeReads,
+                scope,
+                sample.provider,
+                sample.model,
+                sample.clientName,
+                state
+              ),
+          }
+        );
       } catch (err) {
         errors.push(
           new Error(

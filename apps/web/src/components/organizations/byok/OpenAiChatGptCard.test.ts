@@ -280,14 +280,71 @@ describe('OpenAiChatGptCard returned authorization errors', () => {
     expect(html).not.toContain(RECONNECT_MESSAGE);
   });
 
-  it('shows the generic copy with the stored status for any other code', () => {
-    const html = render({ status: STORED_RECONNECT_STATUS, authErrorCode: 'server_error' });
+  it('shows the generic copy with the stored status for an unknown code', () => {
+    const html = render({ status: STORED_RECONNECT_STATUS, authErrorCode: 'unexpected_error' });
 
     expect(html.replace(/&#x27;/g, "'")).toContain("We couldn't connect ChatGPT. Try again.");
     expect(html).toContain('Needs reconnect');
     expect(html.match(/Reconnect with ChatGPT/g)).toHaveLength(1);
     expect(html.match(/>Disconnect</g)).toHaveLength(1);
   });
+
+  it.each(['SIGNUP-UNAVAILABLE', 'USER-NOT-FOUND', 'signup-unavailable', 'user-not-found'])(
+    'uses the connection failure copy instead of signup or account recovery copy for %s',
+    authErrorCode => {
+      const html = render({ status: STORED_RECONNECT_STATUS, authErrorCode });
+
+      expect(html.replace(/&#x27;/g, "'")).toContain("We couldn't connect ChatGPT. Try again.");
+      expect(html).not.toContain('complete your signup');
+      expect(html).not.toContain('could not find an account');
+      expect(html).toContain('Needs reconnect');
+      expect(html.match(/Reconnect with ChatGPT/g)).toHaveLength(1);
+      expect(html.match(/>Disconnect</g)).toHaveLength(1);
+    }
+  );
+
+  it('shows specific guidance for a shared auth error with the stored status', () => {
+    const html = render({
+      status: STORED_RECONNECT_STATUS,
+      authErrorCode: 'ACCOUNT-ALREADY-LINKED',
+    });
+
+    expect(html).toContain('This account is already linked to another user.');
+    expect(html).not.toContain("We couldn't connect ChatGPT. Try again.");
+    expect(html).toContain('Needs reconnect');
+    expect(html.match(/Reconnect with ChatGPT/g)).toHaveLength(1);
+    expect(html.match(/>Disconnect</g)).toHaveLength(1);
+  });
+
+  it('shows specific guidance for a standard OAuth error', () => {
+    const html = render({
+      status: STORED_RECONNECT_STATUS,
+      authErrorCode: 'OAuthCallback',
+    });
+
+    expect(html).toContain('We could not complete sign-in with your provider.');
+    expect(html).not.toContain("We couldn't connect ChatGPT. Try again.");
+  });
+
+  it('shows specific guidance for a common provider OAuth error', () => {
+    const html = render({
+      status: STORED_RECONNECT_STATUS,
+      authErrorCode: 'server_error',
+    });
+
+    expect(html).toContain('OpenAI had a temporary problem completing the connection.');
+    expect(html).not.toContain("We couldn't connect ChatGPT. Try again.");
+  });
+
+  it.each(['__proto__', 'constructor', 'toString', 'hasOwnProperty'])(
+    'falls back to the generic copy for the object key %s',
+    authErrorCode => {
+      const html = render({ status: STORED_RECONNECT_STATUS, authErrorCode });
+
+      expect(html.replace(/&#x27;/g, "'")).toContain("We couldn't connect ChatGPT. Try again.");
+      expect(html).not.toContain('function');
+    }
+  );
 
   it('names the expired linking session instead of the generic connect failure', () => {
     const html = render({ status: { state: 'disconnected' }, authErrorCode: 'TURNSTILE_REQUIRED' });
@@ -323,21 +380,22 @@ describe('OpenAiChatGptCard returned authorization errors', () => {
     expect(html).not.toContain('>Try again<');
   });
 
-  it('reports the stored live connection when a declined attempt is reported late', () => {
+  it('shows the failure alert beside the live connection when a declined attempt is reported late', () => {
     const html = render({
       status: {
         state: 'connected',
         email: 'user@example.com',
         subject: 'subject-1',
         connectedAt: CONNECTED_AT,
+        enabled: true,
       },
       authErrorCode: 'access_denied',
     });
 
-    // A live connection has nothing to recover, and a failure alert beside
-    // 'Connected as ...' would contradict it: the card reports the connection.
-    expect(html).not.toContain('data-slot="alert"');
+    expect(html).toContain('data-slot="alert"');
+    expect(html).toContain('ChatGPT was not connected. Try again.');
     expect(html).toContain('Connected as user@example.com');
+    expect(html).toContain('role="switch"');
     expect(html.match(/>Disconnect</g)).toHaveLength(1);
   });
 });
@@ -447,25 +505,19 @@ describe('OpenAiChatGptCard organization scope', () => {
 describe('startOpenAiChatGptConnect', () => {
   const originalFetch = global.fetch;
   const originalWindow = (globalThis as { window?: unknown }).window;
+  const AUTHORIZE_URL = 'https://auth.openai.com/api/accounts/authorize?state=s1';
   let mockFetch: jest.Mock<typeof fetch>;
   let mockAssign: jest.Mock;
+  let testWindow: { location: { assign: jest.Mock; hostname: string } };
 
   beforeEach(() => {
     jest.resetModules();
     jest.clearAllMocks();
-    mockFetch = jest.fn<typeof fetch>(
-      async () =>
-        new Response(
-          JSON.stringify({ url: 'https://auth.openai.com/api/accounts/authorize?state=s1' }),
-          {
-            status: 200,
-            headers: { 'Content-Type': 'application/json' },
-          }
-        )
-    );
+    mockFetch = jest.fn<typeof fetch>();
     mockAssign = jest.fn();
+    testWindow = { location: { assign: mockAssign, hostname: 'app.kilo.ai' } };
     global.fetch = mockFetch as unknown as typeof fetch;
-    (globalThis as { window?: unknown }).window = { location: { assign: mockAssign } };
+    (globalThis as { window?: unknown }).window = testWindow;
   });
 
   afterEach(() => {
@@ -486,39 +538,67 @@ describe('startOpenAiChatGptConnect', () => {
     };
   }
 
-  it('creates the account-linking session before starting standalone OpenAI authorization', async () => {
+  it('navigates to the redirect URL returned by the linking session without a second request', async () => {
     const { startOpenAiChatGptConnect, signIn } = await loadConnect();
-    const createLinkingSession = jest.fn(async () => ({}));
+    const createLinkingSession = jest.fn(async () => ({
+      success: true,
+      redirectUrl: AUTHORIZE_URL,
+    }));
 
     await startOpenAiChatGptConnect(createLinkingSession);
 
     expect(createLinkingSession).toHaveBeenCalledTimes(1);
-    expect(mockFetch).toHaveBeenCalledWith('/api/auth/openai/connect/start', {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: { Accept: 'application/json' },
-    });
-    expect(mockAssign).toHaveBeenCalledWith(
-      'https://auth.openai.com/api/accounts/authorize?state=s1'
-    );
+    expect(mockFetch).not.toHaveBeenCalled();
+    expect(mockAssign).toHaveBeenCalledWith(AUTHORIZE_URL);
     expect(signIn).not.toHaveBeenCalled();
-    expect(createLinkingSession.mock.invocationCallOrder[0]).toBeLessThan(
-      mockFetch.mock.invocationCallOrder[0]
-    );
   });
 
-  it('throws and does not navigate when the standalone start endpoint fails', async () => {
+  it.each([
+    { label: 'missing', result: { success: true } },
+    { label: 'empty', result: { success: true, redirectUrl: '' } },
+    { label: 'not a URL', result: { success: true, redirectUrl: 'not a url' } },
+  ] as const)(
+    'throws and does not navigate when the redirect URL is $label',
+    async ({ result }) => {
+      const { startOpenAiChatGptConnect } = await loadConnect();
+      const createLinkingSession = jest.fn(async () => result);
+
+      await expect(startOpenAiChatGptConnect(createLinkingSession)).rejects.toThrow(
+        'Invalid ChatGPT connection start response'
+      );
+      expect(mockAssign).not.toHaveBeenCalled();
+    }
+  );
+
+  it('throws and does not navigate when the redirect URL is not https on a non-loopback host', async () => {
     const { startOpenAiChatGptConnect } = await loadConnect();
-    mockFetch.mockResolvedValueOnce(
-      new Response(JSON.stringify({ error: 'FORBIDDEN' }), { status: 403 })
-    );
-    const createLinkingSession = jest.fn(async () => ({}));
+    const createLinkingSession = jest.fn(async () => ({
+      success: true,
+      redirectUrl: 'http://auth.openai.com/api/accounts/authorize?state=s1',
+    }));
 
     await expect(startOpenAiChatGptConnect(createLinkingSession)).rejects.toThrow(
-      'Failed to start ChatGPT connection'
+      'Unexpected ChatGPT authorization URL'
     );
     expect(mockAssign).not.toHaveBeenCalled();
   });
+
+  it.each(['localhost', ['127', '0', '0', '1'].join('.')])(
+    'allows an http redirect URL on the %s loopback host',
+    async host => {
+      const { startOpenAiChatGptConnect } = await loadConnect();
+      testWindow.location.hostname = host;
+      const loopbackUrl = `http://${host}:3000/api/accounts/authorize?state=s1`;
+      const createLinkingSession = jest.fn(async () => ({
+        success: true,
+        redirectUrl: loopbackUrl,
+      }));
+
+      await startOpenAiChatGptConnect(createLinkingSession);
+
+      expect(mockAssign).toHaveBeenCalledWith(loopbackUrl);
+    }
+  );
 
   it('does not start the OpenAI authorization when the linking session fails', async () => {
     const { startOpenAiChatGptConnect, signIn } = await loadConnect();

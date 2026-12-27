@@ -5,6 +5,8 @@ export {
   CLOUD_AGENT_NEXT_AUDIENCE,
   KILO_API_AUDIENCE,
   KILO_GATEWAY_AUDIENCE,
+  PAGES_AUDIENCE,
+  PAGES_DEV_AUDIENCE,
 } from '@kilocode/sts-contracts/service-names';
 
 export const KILO_CHAT_AUDIENCE = 'kilo-chat';
@@ -13,9 +15,6 @@ export const NOTIFICATIONS_AUDIENCE = 'notifications';
 export { RUNTIME_CREDENTIAL_PROXY_AUDIENCE } from '@kilocode/sts-contracts/service-names';
 export const KILOCLAW_AUDIENCE = 'kiloclaw';
 export const SESSION_INGEST_AUDIENCE = 'session-ingest';
-
-export const PAGES_AUDIENCE = 'pages';
-export const PAGES_DEV_AUDIENCE = 'pages-dev';
 
 export const BITBUCKET_REPOSITORY_LIST_AUDIENCE = 'git-token-service:bitbucket-repositories';
 export const BITBUCKET_WORKSPACE_ACCESS_TOKEN_AUDIENCE =

@@ -517,11 +517,32 @@ export async function openAccountMenu(page: Page, email: string) {
   await expect(page.getByRole('menu')).toBeVisible();
 }
 
-export async function expectOrdinaryCloudPage(page: Page, baseUrl = '') {
-  const response = await page.goto(`${baseUrl}/profile`, {
-    waitUntil: 'domcontentloaded',
+export async function gotoHydratedAppPage(page: Page, url: string) {
+  const uiAccess = page.waitForResponse(response => isUiAccessUrl(response.url()), {
     timeout: 60_000,
   });
+  const response = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60_000 });
+  await uiAccess;
+  return response;
+}
+
+export async function reloadHydratedAppPage(page: Page) {
+  const uiAccess = page.waitForResponse(response => isUiAccessUrl(response.url()), {
+    timeout: 60_000,
+  });
+  await page.reload({ waitUntil: 'domcontentloaded', timeout: 60_000 });
+  await uiAccess;
+}
+
+export async function captureViewerScreenshot(page: Page, path: string) {
+  await page.evaluate(() => {
+    document.querySelectorAll('nextjs-portal').forEach(node => node.remove());
+  });
+  await page.screenshot({ path, animations: 'disabled' });
+}
+
+export async function expectOrdinaryCloudPage(page: Page, baseUrl = '') {
+  const response = await gotoHydratedAppPage(page, `${baseUrl}/profile`);
   expect(response?.status()).toBe(200);
   await expect(page.locator('header').first()).toContainText('Profile', {
     timeout: 30_000,

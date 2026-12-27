@@ -13,6 +13,7 @@ import {
   type IssuedRefreshToken,
   type RefreshReuseDeps,
   type RefreshReuseStore,
+  type RefreshTokenParts,
   type TokenRequestContext,
 } from './refresh-reuse';
 
@@ -41,6 +42,45 @@ function makeDeps() {
     },
   };
   return { tokens, store, revokeGrant: vi.fn(async (_grantId: string, _userId: string) => {}) };
+}
+
+/**
+ * The `makeDeps` store with issuance tags and live-history lookup. Tags are a
+ * plain digest in this fake, which exercises the same unwrap and guard branch
+ * behavior without repeating the production HMAC implementation.
+ */
+function makeSigningDeps() {
+  const base = makeDeps();
+  const separator = '.v1.';
+  const tagFor = async (raw: string) => {
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(raw));
+    return Array.from(new Uint8Array(digest))
+      .map(byte => byte.toString(16).padStart(2, '0'))
+      .join('');
+  };
+  const signRefreshToken = async (raw: string) => `${raw}${separator}${await tagFor(raw)}`;
+  const verifyRefreshToken = async (token: string) => {
+    const index = token.lastIndexOf(separator);
+    if (index <= 0) return { authenticated: false as const, token, parts: null };
+    const raw = token.slice(0, index);
+    if (token.slice(index + separator.length) !== (await tagFor(raw))) {
+      return { authenticated: false as const, token, parts: null };
+    }
+    const parts = parseRefreshToken(raw);
+    if (parts === null) return { authenticated: false as const, token, parts: null };
+    return { authenticated: true as const, token: raw, parts };
+  };
+  const hasActiveRefreshTokens = async (parts: RefreshTokenParts) =>
+    [...base.tokens.values()].some(
+      token => token.userId === parts.userId && token.grantId === parts.grantId
+    );
+  const store: RefreshReuseStore = {
+    ...base.store,
+    signRefreshToken,
+    verifyRefreshToken,
+    hasActiveRefreshTokens,
+  };
+  return { ...base, store };
 }
 
 /**
@@ -833,5 +873,263 @@ describe('createRefreshReuseHandler (one per named DO)', () => {
     );
     fail = false;
     expect((await handle(refreshRequest('u:g:current'), forward)).status).toBe(200);
+  });
+
+  it('wraps issued refresh tokens while recording only raw hashes', async () => {
+    const deps = makeSigningDeps();
+    const handle = createRefreshReuseHandler(deps);
+    const response = await handle(codeRequest(), async () =>
+      Response.json({ refresh_token: 'u:g:first', access_token: 'access' })
+    );
+    const body = (await response.json()) as { refresh_token: string; access_token: string };
+    expect(body.access_token).toBe('access');
+    expect(body.refresh_token).toContain('.v1.');
+    expect(await deps.store.verifyRefreshToken!(body.refresh_token)).toEqual({
+      authenticated: true,
+      token: 'u:g:first',
+      parts: { userId: 'u', grantId: 'g' },
+    });
+    const rawHash = await hashRefreshToken('u:g:first');
+    expect(deps.tokens.get(rawHash)?.role).toBe('current');
+    expect(deps.tokens.has(await hashRefreshToken(body.refresh_token))).toBe(false);
+  });
+
+  it('revokes an authenticated replay whose hash was pruned from bounded history', async () => {
+    const oauthSignIn = vi.fn();
+    const deps = {
+      ...makeSigningDeps(),
+      analytics: () => ({ oauthSignIn }) as unknown as McpAnalytics,
+    };
+    const handle = createRefreshReuseHandler(deps);
+    await rememberIssuedRefreshToken(Response.json({ refresh_token: 'u:g:first' }), deps);
+    await rememberIssuedRefreshToken(
+      Response.json({ refresh_token: 'u:g:second' }),
+      deps,
+      'u:g:first'
+    );
+    await rememberIssuedRefreshToken(
+      Response.json({ refresh_token: 'u:g:third' }),
+      deps,
+      'u:g:second'
+    );
+    deps.tokens.delete(await hashRefreshToken('u:g:first'));
+    const pruned = await deps.store.signRefreshToken!('u:g:first');
+    const forward = vi.fn(async () => Response.json({ refresh_token: 'u:g:never' }));
+    const response = await handle(refreshRequest(pruned), forward);
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({
+      error: 'invalid_grant',
+      error_description: 'Refresh token reuse detected; the grant has been revoked.',
+    });
+    expect(deps.revokeGrant).toHaveBeenCalledExactlyOnceWith('g', 'u');
+    expect(forward).not.toHaveBeenCalled();
+    expect(oauthSignIn).toHaveBeenCalledExactlyOnceWith({
+      phase: 'failed',
+      identity: { kiloUserId: 'u', organizationId: null },
+      reason: 'invalid_grant',
+      detail: REFRESH_TOKEN_REUSE_DETAIL,
+    });
+  });
+
+  it('forwards forged and tampered tags unchanged without revoking', async () => {
+    const deps = makeSigningDeps();
+    const handle = createRefreshReuseHandler(deps);
+    await rememberIssuedRefreshToken(Response.json({ refresh_token: 'u:g:first' }), deps);
+    await rememberIssuedRefreshToken(
+      Response.json({ refresh_token: 'u:g:second' }),
+      deps,
+      'u:g:first'
+    );
+    await rememberIssuedRefreshToken(
+      Response.json({ refresh_token: 'u:g:third' }),
+      deps,
+      'u:g:second'
+    );
+    const signedFirst = await deps.store.signRefreshToken!('u:g:first');
+    const signatureStart = signedFirst.lastIndexOf('.v1.') + 4;
+    const tampered =
+      signedFirst.slice(0, signatureStart) +
+      (signedFirst[signatureStart] === '0' ? '1' : '0') +
+      signedFirst.slice(signatureStart + 1);
+    const forwardedTokens: string[] = [];
+    const forward = vi.fn(async (request: Request) => {
+      forwardedTokens.push(new URLSearchParams(await request.text()).get('refresh_token') ?? '');
+      return Response.json(
+        { error: 'invalid_grant', error_description: 'Invalid refresh token' },
+        { status: 400 }
+      );
+    });
+    expect((await handle(refreshRequest('u:g:forged'), forward)).status).toBe(400);
+    expect((await handle(refreshRequest(tampered), forward)).status).toBe(400);
+    expect(forwardedTokens).toEqual(['u:g:forged', tampered]);
+    expect(deps.revokeGrant).not.toHaveBeenCalled();
+  });
+
+  it('finds a non-pruned superseded token even when its signature suffix is stripped', async () => {
+    const deps = makeSigningDeps();
+    const handle = createRefreshReuseHandler(deps);
+    await rememberIssuedRefreshToken(Response.json({ refresh_token: 'u:g:first' }), deps);
+    await rememberIssuedRefreshToken(
+      Response.json({ refresh_token: 'u:g:second' }),
+      deps,
+      'u:g:first'
+    );
+    await rememberIssuedRefreshToken(
+      Response.json({ refresh_token: 'u:g:third' }),
+      deps,
+      'u:g:second'
+    );
+    const forward = vi.fn(async () => Response.json({ refresh_token: 'u:g:never' }));
+    const response = await handle(refreshRequest('u:g:first'), forward);
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({
+      error: 'invalid_grant',
+      error_description: 'Refresh token reuse detected; the grant has been revoked.',
+    });
+    expect(deps.revokeGrant).toHaveBeenCalledExactlyOnceWith('g', 'u');
+    expect(forward).not.toHaveBeenCalled();
+  });
+
+  it('forwards duplicate non-resource parameters unchanged without synthesizing a replay', async () => {
+    const deps = makeSigningDeps();
+    const handle = createRefreshReuseHandler(deps);
+    await rememberIssuedRefreshToken(Response.json({ refresh_token: 'u:g:first' }), deps);
+    await rememberIssuedRefreshToken(
+      Response.json({ refresh_token: 'u:g:second' }),
+      deps,
+      'u:g:first'
+    );
+    await rememberIssuedRefreshToken(
+      Response.json({ refresh_token: 'u:g:third' }),
+      deps,
+      'u:g:second'
+    );
+    const pruned = await deps.store.signRefreshToken!('u:g:first');
+    deps.tokens.delete(await hashRefreshToken('u:g:first'));
+    const body = new URLSearchParams([
+      ['grant_type', 'refresh_token'],
+      ['refresh_token', pruned],
+      ['refresh_token', pruned],
+      ['client_id', 'client-1'],
+    ]).toString();
+    const request = new Request('https://kilo-mcp.test/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body,
+    });
+    let forwardedBody = '';
+    const forward = vi.fn(async (req: Request) => {
+      forwardedBody = await req.text();
+      return Response.json({ error: 'invalid_request' }, { status: 400 });
+    });
+    const response = await handle(request, forward);
+    expect(response.status).toBe(400);
+    expect(forwardedBody).toBe(body);
+    expect(deps.revokeGrant).not.toHaveBeenCalled();
+  });
+
+  it('rewrites only the refresh token and signs the rotated response', async () => {
+    const deps = makeSigningDeps();
+    const handle = createRefreshReuseHandler(deps);
+    await rememberIssuedRefreshToken(Response.json({ refresh_token: 'u:g:first' }), deps);
+    const signedFirst = await deps.store.signRefreshToken!('u:g:first');
+    const body = new URLSearchParams([
+      ['grant_type', 'refresh_token'],
+      ['refresh_token', signedFirst],
+      ['client_id', 'client-1'],
+      ['resource', 'https://a.test/mcp'],
+      ['resource', 'https://b.test/mcp'],
+      ['unknown_extension', 'value'],
+    ]).toString();
+    const request = new Request('https://kilo-mcp.test/token', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        'Content-Length': String(body.length),
+      },
+      body,
+    });
+    let forwarded: { params: URLSearchParams; contentLength: string | null } | null = null;
+    const forward = vi.fn(async (req: Request) => {
+      forwarded = {
+        params: new URLSearchParams(await req.text()),
+        contentLength: req.headers.get('Content-Length'),
+      };
+      return new Response(JSON.stringify({ access_token: 'access', refresh_token: 'u:g:second' }), {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/json',
+          'Content-Length': '999',
+          'Content-Encoding': 'identity',
+          'X-Keep': 'yes',
+        },
+      });
+    });
+    const response = await handle(request, forward);
+    expect(response.status).toBe(200);
+    expect(forwarded).not.toBeNull();
+    expect(forwarded!.contentLength).toBeNull();
+    expect(forwarded!.params.get('refresh_token')).toBe('u:g:first');
+    expect(forwarded!.params.getAll('resource')).toEqual([
+      'https://a.test/mcp',
+      'https://b.test/mcp',
+    ]);
+    expect(forwarded!.params.get('unknown_extension')).toBe('value');
+    expect(forwarded!.params.get('client_id')).toBe('client-1');
+    expect(response.headers.get('Content-Length')).toBeNull();
+    expect(response.headers.get('Content-Encoding')).toBeNull();
+    expect(response.headers.get('X-Keep')).toBe('yes');
+    const responseBody = (await response.json()) as { access_token: string; refresh_token: string };
+    expect(responseBody.access_token).toBe('access');
+    expect(responseBody.refresh_token).toBe(await deps.store.signRefreshToken!('u:g:second'));
+    expect(deps.tokens.get(await hashRefreshToken('u:g:second'))?.role).toBe('current');
+    expect(deps.tokens.get(await hashRefreshToken('u:g:first'))?.role).toBe('previous');
+  });
+
+  it('forwards an authenticated token for a purged grant without repeating a revocation', async () => {
+    const deps = makeSigningDeps();
+    const oauthSignIn = vi.fn();
+    const signingDeps = {
+      ...deps,
+      analytics: () => ({ oauthSignIn }) as unknown as McpAnalytics,
+    };
+    const handle = createRefreshReuseHandler(signingDeps);
+    await rememberIssuedRefreshToken(Response.json({ refresh_token: 'u:g:first' }), deps);
+    const signedFirst = await deps.store.signRefreshToken!('u:g:first');
+    await deps.store.forgetRefreshTokens({ userId: 'u', grantId: 'g' });
+    let forwardedToken = '';
+    let context: TokenRequestContext | undefined;
+    const forward = vi.fn(async (request: Request, requestContext: TokenRequestContext) => {
+      context = requestContext;
+      forwardedToken = new URLSearchParams(await request.text()).get('refresh_token') ?? '';
+      return Response.json(
+        { error: 'invalid_grant', error_description: 'Grant not found' },
+        { status: 400 }
+      );
+    });
+    const response = await handle(refreshRequest(signedFirst), forward);
+    expect(response.status).toBe(400);
+    expect(forwardedToken).toBe('u:g:first');
+    expect(context).toEqual({ tokenUserId: 'u', unverifiedTokenUserId: null });
+    expect(deps.revokeGrant).not.toHaveBeenCalled();
+    expect(oauthSignIn).not.toHaveBeenCalled();
+  });
+
+  it('attributes a verified token to its account even when the prefix is not a valid id', async () => {
+    const deps = makeSigningDeps();
+    const handle = createRefreshReuseHandler(deps);
+    await rememberIssuedRefreshToken(Response.json({ refresh_token: 'user id:g:first' }), deps);
+    const signed = await deps.store.signRefreshToken!('user id:g:first');
+    await deps.store.forgetRefreshTokens({ userId: 'user id', grantId: 'g' });
+    let context: TokenRequestContext | undefined;
+    const forward = vi.fn(async (_request: Request, requestContext: TokenRequestContext) => {
+      context = requestContext;
+      return Response.json(
+        { error: 'invalid_grant', error_description: 'Grant not found' },
+        { status: 400 }
+      );
+    });
+    await handle(refreshRequest(signed), forward);
+    expect(context).toEqual({ tokenUserId: 'user id', unverifiedTokenUserId: null });
   });
 });

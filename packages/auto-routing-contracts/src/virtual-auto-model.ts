@@ -1,4 +1,7 @@
-import { KILO_AUTO_MODEL_NAMESPACE_PREFIX } from '@kilocode/app-shared/organizations/model-access';
+import {
+  KILO_AUTO_MODEL_NAMESPACE_PREFIX,
+  LATEST_ALIAS_PREFIX,
+} from '@kilocode/app-shared/organizations/model-access';
 
 /**
  * The namespace reserved for models the platform routes itself. A model named in this namespace
@@ -15,7 +18,7 @@ export function isVirtualAutoModelId(model: string): boolean {
 }
 
 /** An alias is a `~` model id whose target moves. */
-export const ALIAS_MODEL_PREFIX = '~';
+export const ALIAS_MODEL_PREFIX = LATEST_ALIAS_PREFIX;
 
 /** Client-prefixed candidate model strings (`client:<provider>/<model>`). */
 export const CLIENT_CANDIDATE_PREFIX = 'client:';

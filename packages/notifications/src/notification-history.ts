@@ -1,18 +1,16 @@
+import { NOTIFICATION_CATEGORY_KEYS } from './notification-categories';
 import {
-  NOTIFICATION_CATEGORY_KEYS,
-  type NotificationCategoryKey,
-} from './notification-categories';
-import { classifyCloudAgentSessionPush, type PushData } from './push-data';
+  notificationPreferenceCategoryForPushData,
+  type PushNotificationCategory,
+} from './notification-preferences';
+import type { PushData } from './push-data';
 
 /**
  * Notification-settings categories a recorded push can belong to. These are the
  * per-category keys the settings screen toggles, so a history row filters by
  * exactly the category whose switch governs that push.
  */
-export type NotificationHistoryCategory = Exclude<
-  NotificationCategoryKey,
-  'chatMessages' | 'agentUpdates' | 'kiloclawActivity'
->;
+export type NotificationHistoryCategory = PushNotificationCategory;
 
 export const NOTIFICATION_HISTORY_CATEGORIES: readonly NotificationHistoryCategory[] =
   NOTIFICATION_CATEGORY_KEYS.filter(
@@ -36,17 +34,15 @@ export const NOTIFICATION_HISTORY_DEFAULT_PAGE_SIZE = 30;
 /** Marks a push kind that never becomes a history row. */
 const NOT_RECORDED = Symbol('notificationHistory.notRecorded');
 
-/** Resolve the settings category that gates one push kind. */
-type PushHistoryRule = (data: PushData) => NotificationHistoryCategory | null;
-
-type PushHistoryDecision = PushHistoryRule | typeof NOT_RECORDED;
+type PushHistoryDecision = true | typeof NOT_RECORDED;
 
 type PushHistoryDecisions = Record<PushData['type'], PushHistoryDecision>;
 
 /**
  * One history decision per push kind. A kind is recorded only when the push
- * carries something the user can reopen from a list, and every recorded kind
- * has one settings category except briefings, which have none.
+ * carries something the user can reopen from a list; its settings category
+ * comes from the canonical `PUSH_PREFERENCE_CATEGORY_BY_TYPE` map, so history
+ * categorization and dispatch preference gates cannot disagree.
  *
  * Every other kind is an OS-only surface (glanceable aggregate, Live Activity,
  * followed-session update, widget data) with no message to read back, so it
@@ -56,21 +52,18 @@ type PushHistoryDecisions = Record<PushData['type'], PushHistoryDecision>;
  * here until it has a history decision, as `GENERIC_BODY_LEAF_BY_TYPE` in
  * `push-copy.ts` does for the generic preview body.
  *
- * This map is the only place a decision is declared: the exported list and the
- * resolver both derive from it, so adding a kind here is the whole change.
+ * This map is the only place a recorded decision is declared: the exported
+ * list and the resolver both derive from it, so adding a kind here is the
+ * whole change.
  */
 const PUSH_HISTORY_DECISIONS = {
-  // A needs-input raise is gated by `agentAttention`; a status/ready push by
-  // `sessionStatus`. The shared classifier applies the schema default, so an
-  // omitted category is a status push here too.
-  cloud_agent_session: (data: PushData) =>
-    classifyCloudAgentSessionPush(data) === 'attention' ? 'agentAttention' : 'sessionStatus',
-  low_balance: () => 'balanceAlerts',
-  spend_alert: () => 'spendAlerts',
-  security_finding: () => 'securityFindings',
-  security_lifecycle: () => 'securityFindings',
+  cloud_agent_session: true,
+  low_balance: true,
+  spend_alert: true,
+  security_finding: true,
+  security_lifecycle: true,
   // Briefings have no settings category; they appear under All only.
-  agent_briefing: () => null,
+  agent_briefing: true,
   // The notice email is the durable record of an account-security event, and
   // the push has no settings category: it cannot be turned off.
   account_security: NOT_RECORDED,
@@ -106,7 +99,7 @@ export type RecordedNotificationPushType = {
  */
 function isRecordedNotificationPush(type: string): type is RecordedNotificationPushType {
   if (!Object.hasOwn(PUSH_HISTORY_DECISIONS, type)) return false;
-  return typeof PUSH_HISTORY_DECISION_BY_TYPE[type] === 'function';
+  return PUSH_HISTORY_DECISION_BY_TYPE[type] === true;
 }
 
 export const RECORDED_NOTIFICATION_PUSH_TYPES: readonly RecordedNotificationPushType[] =
@@ -131,6 +124,6 @@ export function notificationHistoryEntryForPushData(
   if (!isRecordedNotificationPush(data.type)) return null;
   return {
     pushType: data.type,
-    category: PUSH_HISTORY_DECISIONS[data.type](data),
+    category: notificationPreferenceCategoryForPushData(data),
   };
 }

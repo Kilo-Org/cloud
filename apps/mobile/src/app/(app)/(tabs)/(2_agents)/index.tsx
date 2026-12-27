@@ -207,8 +207,10 @@ export default function AgentSessionList() {
     return subscribeToGitHubInstallReturnOutcome(consumeReturnOutcome);
   }, [consumeReturnOutcome]);
 
-  // Only tab focus can show the one-time alert. Settings can return without
-  // changing route focus, so also retry recovery when the app becomes active.
+  // Run glanceable recovery on tab focus and again when the app becomes active:
+  // Settings can return without changing route focus. On iOS,
+  // recoverGlanceableActivityKit() clears a denied ActivityKit surface and
+  // replays eligible work once the stored identity still owns the snapshot.
   useFocusEffect(
     useCallback(() => {
       void recoverGlanceableActivityKit();

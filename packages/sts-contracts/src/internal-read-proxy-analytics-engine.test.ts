@@ -7,6 +7,8 @@ import {
   INTERNAL_READ_PROXY_AE_ALLOWED_DATASETS,
   InternalReadProxyAeSqlRequestSchema,
   InternalReadProxyAeSqlResultSchema,
+  O11Y_API_METRICS_DATASET,
+  O11Y_SESSION_METRICS_DATASET,
 } from './internal-read-proxy-analytics-engine';
 
 const sql = 'SELECT blob1 FROM o11y_api_metrics';
@@ -22,6 +24,13 @@ describe('Analytics Engine SQL contracts', () => {
     expect(INTERNAL_READ_PROXY_AE_ALLOWED_DATASETS).toContain(
       AUTO_ROUTING_CLASSIFIER_METRICS_DATASET
     );
+  });
+
+  it('allows the shared o11y datasets in the query allowlist', () => {
+    expect(O11Y_API_METRICS_DATASET).toBe('o11y_api_metrics');
+    expect(O11Y_SESSION_METRICS_DATASET).toBe('o11y_session_metrics');
+    expect(INTERNAL_READ_PROXY_AE_ALLOWED_DATASETS).toContain(O11Y_API_METRICS_DATASET);
+    expect(INTERNAL_READ_PROXY_AE_ALLOWED_DATASETS).toContain(O11Y_SESSION_METRICS_DATASET);
   });
 
   it('trims SQL and accepts omitted options or the allowed option endpoints', () => {

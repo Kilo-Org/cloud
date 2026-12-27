@@ -200,29 +200,42 @@ async function getIssuanceForYearlyCadence(
   };
 }
 
-type UsageTriggeredBonusExecutionPlan = {
-  subscription: KiloPassSubscriptionState | null;
-  issuance: {
-    issuanceId: string;
-    issueMonth: string;
-    stripeInvoiceId: string | null;
-  } | null;
-  baseItem: {
-    id: string;
-    creditTransactionId: string;
-    amountUsd: number;
-  } | null;
-  alreadyIssuedItem: boolean;
-  hasGooglePlayRefund: boolean;
-  hasStripeAdversePayment: boolean;
-  welcomePromoAccountContext: MonthlyWelcomePromoAccountContext | null;
+type UsageTriggeredBonusIssuance = {
+  issuanceId: string;
+  issueMonth: string;
+  stripeInvoiceId: string | null;
 };
+
+type UsageTriggeredBonusBaseItem = {
+  id: string;
+  creditTransactionId: string;
+  amountUsd: number;
+};
+
+type UsageTriggeredBonusExecutionPlan =
+  | {
+      canIssue: false;
+    }
+  | {
+      canIssue: true;
+      subscription: KiloPassSubscriptionState;
+      issuance: UsageTriggeredBonusIssuance;
+      baseItem: UsageTriggeredBonusBaseItem;
+      bonus:
+        | {
+            cadence: KiloPassCadence.Monthly;
+            welcomePromoAccountContext: MonthlyWelcomePromoAccountContext;
+          }
+        | {
+            cadence: KiloPassCadence.Yearly;
+          };
+    };
 
 async function loadIssuanceItemsForBonus(
   db: DrizzleConnection,
   params: { subscriptionId: string; issuanceId: string }
 ): Promise<{
-  baseItem: UsageTriggeredBonusExecutionPlan['baseItem'];
+  baseItem: UsageTriggeredBonusBaseItem | null;
   alreadyIssuedItem: boolean;
 }> {
   // Base and bonus-like issuance items are checked in one read.
@@ -356,15 +369,7 @@ async function loadUsageTriggeredBonusExecutionPlan(
 ): Promise<UsageTriggeredBonusExecutionPlan> {
   const subscription = await getKiloPassStateForUser(db, params.kiloUserId);
   if (!subscription || subscription.status !== 'active') {
-    return {
-      subscription,
-      issuance: null,
-      baseItem: null,
-      alreadyIssuedItem: false,
-      hasGooglePlayRefund: false,
-      hasStripeAdversePayment: false,
-      welcomePromoAccountContext: null,
-    };
+    return { canIssue: false };
   }
 
   const issuance =
@@ -379,15 +384,7 @@ async function loadUsageTriggeredBonusExecutionPlan(
         });
 
   if (!issuance) {
-    return {
-      subscription,
-      issuance: null,
-      baseItem: null,
-      alreadyIssuedItem: false,
-      hasGooglePlayRefund: false,
-      hasStripeAdversePayment: false,
-      welcomePromoAccountContext: null,
-    };
+    return { canIssue: false };
   }
 
   const { baseItem, alreadyIssuedItem } = await loadIssuanceItemsForBonus(db, {
@@ -412,29 +409,35 @@ async function loadUsageTriggeredBonusExecutionPlan(
     });
   }
 
-  let welcomePromoAccountContext: MonthlyWelcomePromoAccountContext | null = null;
-  if (
-    subscription.cadence === KiloPassCadence.Monthly &&
-    baseItem != null &&
-    !alreadyIssuedItem &&
-    !hasGooglePlayRefund &&
-    !hasStripeAdversePayment
-  ) {
-    welcomePromoAccountContext = await getMonthlyWelcomePromoAccountContext(db, {
+  if (!baseItem || hasGooglePlayRefund || hasStripeAdversePayment || alreadyIssuedItem) {
+    return { canIssue: false };
+  }
+
+  if (subscription.cadence === KiloPassCadence.Monthly) {
+    const welcomePromoAccountContext = await getMonthlyWelcomePromoAccountContext(db, {
       kiloUserId: params.kiloUserId,
       subscriptionId: subscription.subscriptionId,
       paymentProvider: subscription.paymentProvider,
     });
+
+    return {
+      canIssue: true,
+      subscription,
+      issuance,
+      baseItem,
+      bonus: {
+        cadence: KiloPassCadence.Monthly,
+        welcomePromoAccountContext,
+      },
+    };
   }
 
   return {
+    canIssue: true,
     subscription,
     issuance,
     baseItem,
-    alreadyIssuedItem,
-    hasGooglePlayRefund,
-    hasStripeAdversePayment,
-    welcomePromoAccountContext,
+    bonus: { cadence: KiloPassCadence.Yearly },
   };
 }
 
@@ -446,28 +449,12 @@ async function maybeIssueBonusFromUsageThreshold(
   }
 ): Promise<void> {
   const { plan, kiloUserId } = params;
-  const {
-    subscription,
-    issuance,
-    baseItem,
-    alreadyIssuedItem,
-    hasGooglePlayRefund,
-    hasStripeAdversePayment,
-    welcomePromoAccountContext,
-  } = plan;
-
-  if (
-    !subscription ||
-    subscription.status !== 'active' ||
-    !issuance ||
-    !baseItem ||
-    hasGooglePlayRefund ||
-    hasStripeAdversePayment ||
-    alreadyIssuedItem
-  ) {
+  if (!plan.canIssue) {
     await clearKiloPassThreshold(tx, { kiloUserId });
     return;
   }
+
+  const { subscription, issuance, baseItem, bonus } = plan;
 
   // The bonus follows the base this issuance credited. A store plan switch can move the
   // subscription tier above it before the new price is paid.
@@ -476,35 +463,27 @@ async function maybeIssueBonusFromUsageThreshold(
     baseItem.amountUsd
   );
 
-  const decision: UsageTriggeredBonusDecision = await (async () => {
-    if (subscription.cadence !== KiloPassCadence.Monthly) {
-      return {
-        bonusPercentApplied: KILO_PASS_YEARLY_MONTHLY_BONUS_PERCENT,
-        description: `Kilo Pass yearly monthly bonus (${subscription.tier}, ${issuance.issueMonth})`,
-      };
-    }
-
-    const monthlyWelcomePromoAccountContext =
-      welcomePromoAccountContext ??
-      (await getMonthlyWelcomePromoAccountContext(tx, {
-        kiloUserId,
-        subscriptionId: subscription.subscriptionId,
-        paymentProvider: subscription.paymentProvider,
-      }));
+  let decision: UsageTriggeredBonusDecision;
+  if (bonus.cadence === KiloPassCadence.Monthly) {
     const monthlyDecision = computeUsageTriggeredMonthlyBonusDecision({
       tier: subscription.tier,
       startedAtIso: subscription.startedAt,
       currentStreakMonths: subscription.currentStreakMonths,
-      ...monthlyWelcomePromoAccountContext,
+      ...bonus.welcomePromoAccountContext,
       issueMonth: issuance.issueMonth,
     });
 
-    return {
+    decision = {
       bonusPercentApplied: monthlyDecision.bonusPercentApplied,
       description: monthlyDecision.description,
       auditPayload: monthlyDecision.auditPayload,
     };
-  })();
+  } else {
+    decision = {
+      bonusPercentApplied: KILO_PASS_YEARLY_MONTHLY_BONUS_PERCENT,
+      description: `Kilo Pass yearly monthly bonus (${subscription.tier}, ${issuance.issueMonth})`,
+    };
+  }
 
   await issueBonusCredits({
     tx,

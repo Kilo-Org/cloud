@@ -5025,7 +5025,10 @@
       "myUsageNotice": "మీరు {{organization}}లో నా వినియోగాన్ని చూస్తున్నారు.",
       "thisOrganization": "ఈ సంస్థ",
       "viewOrgWide": "సంస్థవ్యాప్త వినియోగాన్ని చూడండి"
-    }
+    },
+    "topProjects": "అగ్ర ప్రాజెక్ట్‌లు",
+    "topUsers": "అగ్ర వినియోగదారులు",
+    "unattributed": "ఆపాదించబడని"
   },
   "integrations": {
     "title": "ఇంటిగ్రేషన్‌లు",

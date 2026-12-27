@@ -30,93 +30,6 @@ import {
 // in-repo action, so the suites compare one spelling.
 const loadWorkflow = text => load(text.replace(/^(\s*-?\s*uses:\s*)\$\//gm, '$1./'));
 
-// Evaluate GitHub Actions ${{ ... }} expressions with exact GHA precedence
-// (`()` > `==`/`!=` > `&&` > `||`).
-const evaluateGhaExpr = (expr, context) => {
-  const tokens = [];
-  let i = 0;
-  while (i < expr.length) {
-    if (/\s/.test(expr[i])) {
-      i++;
-      continue;
-    }
-    const two = expr.slice(i, i + 2);
-    if (two === '&&' || two === '||' || two === '==' || two === '!=') {
-      tokens.push({ type: two });
-      i += 2;
-      continue;
-    }
-    if (expr[i] === '(' || expr[i] === ')') {
-      tokens.push({ type: expr[i] });
-      i++;
-      continue;
-    }
-    if (expr[i] === "'") {
-      let end = i + 1;
-      while (end < expr.length && expr[end] !== "'") end++;
-      assert.ok(end < expr.length, `unterminated string in expression: ${expr}`);
-      tokens.push({ type: 'str', value: expr.slice(i + 1, end) });
-      i = end + 1;
-      continue;
-    }
-    const pathMatch = /^[A-Za-z_][A-Za-z0-9_.-]*/.exec(expr.slice(i));
-    assert.ok(pathMatch, `unexpected token at ${i} in expression: ${expr}`);
-    tokens.push({ type: 'path', value: pathMatch[0] });
-    i += pathMatch[0].length;
-  }
-  let pos = 0;
-  const parsePrimary = () => {
-    const tok = tokens[pos++];
-    assert.ok(tok, `unexpected end of expression: ${expr}`);
-    if (tok.type === '(') {
-      const value = parseOr();
-      assert.equal(tokens[pos++]?.type, ')', `missing closing ')' in: ${expr}`);
-      return value;
-    }
-    if (tok.type === 'str') return tok.value;
-    assert.equal(tok.type, 'path', `unexpected token ${tok.type} in: ${expr}`);
-    return tok.value
-      .split('.')
-      .reduce((acc, part) => (acc == null ? undefined : acc[part]), context);
-  };
-  const parseEq = () => {
-    let left = parsePrimary();
-    while (tokens[pos]?.type === '==' || tokens[pos]?.type === '!=') {
-      const op = tokens[pos++].type;
-      const right = parsePrimary();
-      left = op === '==' ? left === right : left !== right;
-    }
-    return left;
-  };
-  const parseAnd = () => {
-    let left = parseEq();
-    while (tokens[pos]?.type === '&&') {
-      pos++;
-      const right = parseEq();
-      left = left ? right : left;
-    }
-    return left;
-  };
-  const parseOr = () => {
-    let left = parseAnd();
-    while (tokens[pos]?.type === '||') {
-      pos++;
-      const right = parseAnd();
-      left = left ? left : right;
-    }
-    return left;
-  };
-  const value = parseOr();
-  assert.equal(pos, tokens.length, `unparsed trailing tokens in: ${expr}`);
-  return value;
-};
-
-function evaluateTemplate(template, context) {
-  const match = /^\$\{\{([\s\S]*)\}\}$/.exec(String(template).trim());
-  assert.ok(match, `expected a single expression: ${template}`);
-  return evaluateGhaExpr(match[1], context);
-}
-
 const workflows = Object.fromEntries(
   [
     'ci.yml',
@@ -153,6 +66,288 @@ const kiloAppJobs = workflows['kilo-app-ci.yml'].jobs;
 const pnpmCleanup = fileURLToPath(
   new URL('../.github/actions/pnpm-store/cleanup/cleanup.cjs', import.meta.url)
 );
+
+const ghaFunctions = {
+  startsWith: (value, prefix) => String(value).startsWith(String(prefix)),
+  endsWith: (value, suffix) => String(value).endsWith(String(suffix)),
+  contains: (value, item) =>
+    Array.isArray(value)
+      ? value.includes(item)
+      : typeof value === 'string' && value.includes(String(item)),
+  fromJSON: value => {
+    if (value === undefined || value === null || value === '') return [];
+    return JSON.parse(String(value));
+  },
+  always: () => true,
+  success: () => true,
+  failure: () => false,
+  cancelled: () => false,
+};
+const ghaEquals = (left, right) => {
+  const lhs = left === undefined ? null : left;
+  const rhs = right === undefined ? null : right;
+  if (typeof lhs === 'string' && typeof rhs === 'string') {
+    return lhs.toLowerCase() === rhs.toLowerCase();
+  }
+  if (lhs === null || rhs === null) {
+    if (lhs === null && rhs === null) return true;
+  } else if (typeof lhs === typeof rhs && typeof lhs !== 'number') {
+    return lhs === rhs;
+  } else if (typeof lhs === 'number' && typeof rhs === 'number') {
+    return lhs === rhs;
+  }
+  const toNumber = value => {
+    if (value === null || value === undefined) return 0;
+    if (typeof value === 'boolean') return value ? 1 : 0;
+    if (typeof value === 'number') return value;
+    if (typeof value === 'string') {
+      if (value === '') return 0;
+      try {
+        const parsed = JSON.parse(value);
+        return typeof parsed === 'number' ? parsed : NaN;
+      } catch {
+        return NaN;
+      }
+    }
+    return NaN;
+  };
+  const a = toNumber(lhs);
+  const b = toNumber(rhs);
+  return a === b;
+};
+
+// Evaluate GitHub Actions ${{ ... }} expressions with exact GHA precedence
+// (`()` > `!` > `==`/`!=` > `&&` > `||`).
+const evaluateGhaExpr = (expr, context) => {
+  const tokens = [];
+  let i = 0;
+  while (i < expr.length) {
+    if (/\s/.test(expr[i])) {
+      i++;
+      continue;
+    }
+    const two = expr.slice(i, i + 2);
+    if (two === '&&' || two === '||' || two === '==' || two === '!=') {
+      tokens.push({ type: two });
+      i += 2;
+      continue;
+    }
+    if (expr[i] === '(' || expr[i] === ')' || expr[i] === '!' || expr[i] === ',') {
+      tokens.push({ type: expr[i] });
+      i++;
+      continue;
+    }
+    if (expr[i] === '.') {
+      const propMatch = /^\.[A-Za-z_][A-Za-z0-9_-]*/.exec(expr.slice(i));
+      assert.ok(propMatch, `unexpected token at ${i} in expression: ${expr}`);
+      tokens.push({ type: 'prop', value: propMatch[0].slice(1) });
+      i += propMatch[0].length;
+      continue;
+    }
+    if (expr[i] === "'") {
+      let end = i + 1;
+      while (end < expr.length && expr[end] !== "'") end++;
+      assert.ok(end < expr.length, `unterminated string in expression: ${expr}`);
+      tokens.push({ type: 'str', value: expr.slice(i + 1, end) });
+      i = end + 1;
+      continue;
+    }
+    const numberMatch = /^\d+(?:\.\d+)?/.exec(expr.slice(i));
+    if (numberMatch) {
+      tokens.push({ type: 'num', value: Number(numberMatch[0]) });
+      i += numberMatch[0].length;
+      continue;
+    }
+    const pathMatch = /^[A-Za-z_][A-Za-z0-9_.-]*/.exec(expr.slice(i));
+    assert.ok(pathMatch, `unexpected token at ${i} in expression: ${expr}`);
+    tokens.push({ type: 'path', value: pathMatch[0] });
+    i += pathMatch[0].length;
+  }
+  let pos = 0;
+  const parsePrimary = () => {
+    const tok = tokens[pos++];
+    assert.ok(tok, `unexpected end of expression: ${expr}`);
+    let value;
+    if (tok.type === '(') {
+      value = parseOr();
+      assert.equal(tokens[pos++]?.type, ')', `missing closing ')' in: ${expr}`);
+    } else if (tok.type === 'str' || tok.type === 'num') {
+      value = tok.value;
+    } else {
+      assert.equal(tok.type, 'path', `unexpected token ${tok.type} in: ${expr}`);
+      if (tok.value === 'true') {
+        value = true;
+      } else if (tok.value === 'false') {
+        value = false;
+      } else if (tok.value === 'null') {
+        value = null;
+      } else if (tokens[pos]?.type === '(') {
+        pos++;
+        const args = [];
+        if (tokens[pos]?.type !== ')') {
+          args.push(parseOr());
+          while (tokens[pos]?.type === ',') {
+            pos++;
+            args.push(parseOr());
+          }
+        }
+        assert.equal(tokens[pos++]?.type, ')', `missing closing ')' in: ${expr}`);
+        const fn = ghaFunctions[tok.value];
+        assert.ok(fn, `unsupported function ${tok.value} in: ${expr}`);
+        value = fn(...args);
+      } else {
+        value = tok.value
+          .split('.')
+          .reduce((acc, part) => (acc == null ? undefined : acc[part]), context);
+      }
+    }
+    while (tokens[pos]?.type === 'prop') {
+      const prop = tokens[pos++].value;
+      value = value == null ? undefined : value[prop];
+    }
+    return value;
+  };
+  const parseUnary = () => {
+    if (tokens[pos]?.type === '!') {
+      pos++;
+      return !parseUnary();
+    }
+    return parsePrimary();
+  };
+  const parseEq = () => {
+    let left = parseUnary();
+    while (tokens[pos]?.type === '==' || tokens[pos]?.type === '!=') {
+      const op = tokens[pos++].type;
+      const right = parseUnary();
+      left = op === '==' ? ghaEquals(left, right) : !ghaEquals(left, right);
+    }
+    return left;
+  };
+  const parseAnd = () => {
+    let left = parseEq();
+    while (tokens[pos]?.type === '&&') {
+      pos++;
+      const right = parseEq();
+      left = left ? right : left;
+    }
+    return left;
+  };
+  const parseOr = () => {
+    let left = parseAnd();
+    while (tokens[pos]?.type === '||') {
+      pos++;
+      const right = parseAnd();
+      left = left ? left : right;
+    }
+    return left;
+  };
+  const value = parseOr();
+  assert.equal(pos, tokens.length, `unparsed trailing tokens in: ${expr}`);
+  return value;
+};
+
+function evaluateTemplate(template, context) {
+  const match = /^\$\{\{([\s\S]*)\}\}$/.exec(String(template).trim());
+  assert.ok(match, `expected a single expression: ${template}`);
+  return evaluateGhaExpr(match[1], context);
+}
+
+const renderGha = (template, context) =>
+  String(template).replace(/\$\{\{([\s\S]*?)\}\}/g, (_, expr) =>
+    String(evaluateGhaExpr(expr, context) ?? '')
+  );
+const ghaTruthy = value =>
+  !(
+    value === false ||
+    value === null ||
+    value === undefined ||
+    value === '' ||
+    value === 0 ||
+    Number.isNaN(value)
+  );
+const evaluateStepCondition = (condition, context) => {
+  if (condition === undefined) return true;
+  if (typeof condition === 'boolean') return condition;
+  const text = String(condition).trim();
+  const wrapped = /^\$\{\{([\s\S]*)\}\}$/.exec(text);
+  return ghaTruthy(evaluateGhaExpr(wrapped ? wrapped[1] : text, context));
+};
+const ciJobContext = ({
+  runner = 'kwf-spot-7',
+  event = 'pull_request',
+  workspace,
+  group = 'packages',
+  steps = {},
+  needsChanges = {},
+  github = {},
+} = {}) => ({
+  runner: { name: runner, os: 'Linux', arch: 'X64' },
+  github: {
+    event_name: event,
+    repository: 'Kilo-Org/cloud',
+    ref: 'refs/pull/1/merge',
+    ...github,
+  },
+  matrix: {
+    ...(group !== undefined ? { group } : {}),
+    ...(workspace ? { workspace } : {}),
+  },
+  steps,
+  needs: {
+    changes: {
+      outputs: {
+        typecheck_groups: '[]',
+        lint_groups: '[]',
+        affected: '{}',
+        test_scripts_db: 'false',
+        data_session_ingest: 'false',
+        harness_sdk: 'false',
+        ttsc_plugin_missing: 'false',
+        ...needsChanges,
+      },
+    },
+  },
+});
+const executedSteps = (job, context) =>
+  (job.steps ?? [])
+    .map((step, index) => ({ step, index }))
+    .filter(({ step }) => step && evaluateStepCondition(step.if, context));
+const pnpmStoreMounts = (job, context) =>
+  executedSteps(job, context).filter(({ step }) => step.uses === './.github/actions/pnpm-store');
+const pnpmActionSetups = (job, context) =>
+  executedSteps(job, context).filter(
+    ({ step }) => step.uses === 'pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320'
+  );
+const dependencyInstalls = (job, context) =>
+  executedSteps(job, context).filter(({ step }) =>
+    /^pnpm install --frozen-lockfile\b/m.test(step.run ?? '')
+  );
+const stepNamed = (job, context, name) =>
+  executedSteps(job, context).find(({ step }) => step.name === name);
+const executedStepNames = (job, context) =>
+  executedSteps(job, context).map(({ step }) => step.name ?? step.uses);
+const blacksmithCheckout = 'useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8';
+
+test('the expression evaluator resolves boolean and null literals', () => {
+  const context = {};
+  assert.equal(evaluateGhaExpr('true', context), true);
+  assert.equal(evaluateGhaExpr('false', context), false);
+  assert.equal(evaluateGhaExpr('null', context), null);
+  assert.equal(evaluateGhaExpr("null == ''", context), true);
+  assert.equal(evaluateGhaExpr('null == 0', context), true);
+  assert.equal(evaluateGhaExpr("null == 'true'", context), false);
+  assert.equal(evaluateGhaExpr("null != 'true'", context), true);
+  assert.equal(evaluateGhaExpr("steps.job.outputs.cache-hit == ''", context), true);
+  assert.equal(evaluateGhaExpr("steps.job.outputs.cache-hit != 'true'", context), true);
+  assert.equal(evaluateGhaExpr("'TRUE' == 'true'", context), true);
+  assert.equal(evaluateGhaExpr("true == 'true'", context), false);
+  assert.equal(evaluateGhaExpr("false == ''", context), true);
+  assert.equal(evaluateGhaExpr('false || true', context), true);
+  assert.equal(evaluateGhaExpr('!false', context), true);
+  assert.equal(evaluateGhaExpr("'a' == 'a' && true", context), true);
+  assert.equal(evaluateStepCondition('${{ true }}', context), true);
+  assert.equal(evaluateStepCondition('${{ false }}', context), false);
+});
 
 // A required status check matches by context name and app, so two workflows
 // publishing one required name let either workflow's pass satisfy the ruleset.
@@ -251,11 +446,6 @@ test('dependency cache keeps only the content store on the mounted filesystem', 
 
   // Evaluate GHA expressions to prove PR/untrusted jobs cannot share or commit
   // to the canonical default-branch sticky disk.
-  const renderGha = (template, context) =>
-    String(template).replace(/\$\{\{([\s\S]*?)\}\}/g, (_, expr) =>
-      String(evaluateGhaExpr(expr, context) ?? '')
-    );
-
   const runner = { os: 'Linux', arch: 'X64' };
   const cases = [
     {
@@ -1780,22 +1970,28 @@ test('one trpc-checks job builds the declarations once and runs typecheck and li
     1,
     'one checkout'
   );
-  assert.equal(
-    job.steps.filter(step => step.uses === './.github/actions/pnpm-store').length,
-    1,
-    'one pnpm store mount'
+  assert.deepEqual(
+    job.steps.filter(step => step.uses === './.github/actions/pnpm-store').map(step => step.if),
+    [
+      "${{ !startsWith(runner.name, 'kwf-spot-') }}",
+      "${{ startsWith(runner.name, 'kwf-spot-') && steps.plan.outputs.any == 'true' }}",
+    ],
+    'one runner-scoped pnpm store mount: Blacksmith before setup, warm after the plan'
   );
   assert.equal(
     job.steps.filter(step => String(step.uses).startsWith('actions/setup-node@')).length,
     1,
     'one node setup'
   );
-  assert.equal(
-    job.steps.filter(
-      step => step.uses === 'pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320'
-    ).length,
-    1,
-    'one pnpm setup'
+  assert.deepEqual(
+    job.steps
+      .filter(step => step.uses === 'pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320')
+      .map(step => step.if),
+    [
+      "${{ !startsWith(runner.name, 'kwf-spot-') }}",
+      "${{ startsWith(runner.name, 'kwf-spot-') && steps.plan.outputs.any == 'true' }}",
+    ],
+    'one runner-scoped pnpm setup'
   );
   const installs = job.steps.filter(step =>
     /^pnpm install --frozen-lockfile\b/.test(step.run ?? '')
@@ -2293,6 +2489,8 @@ const scriptSuiteInputs = [
   'tools/oxlint/anti-slop/rules/no-runtime-typeof.ts',
   'oxlint-plugin-drizzle.js',
   'apps/web/ai-gateway-rewrites.mjs',
+  'apps/web/ai-gateway-rewrites.d.mts',
+  'apps/extension/scripts/resolve-e2e-ports.mjs',
   'apps/web/next.config.mjs',
   'apps/web/next.config.test.mjs',
   'apps/web/src/app/api/gateway/route.ts',
@@ -2300,6 +2498,7 @@ const scriptSuiteInputs = [
   'apps/web/src/lib/load-env.ts',
   'apps/web/.env.development.local.example',
   'apps/mobile/src/lib/design-gate/sampler.ts',
+  'apps/mobile/modules/home-widget-refresh/android/src/main/java/com/kilocode/homewidgetrefresh/HomeWidgetStore.kt',
   'services/auto-routing/.dev.vars.example',
   'services/container-usage-meter/.dev.vars.example',
   'services/container-usage-meter/package.json',
@@ -3496,6 +3695,839 @@ test('trpc-checks restores and saves both check cache entries independently', ()
   }
 });
 
+test('warm check hits transfer no dependency store', () => {
+  const hits = {
+    check_key: { outputs: { cacheable: 'true', key: 'hit' } },
+    check_cache: { outputs: { 'cache-hit': 'true' } },
+  };
+  for (const [name, context] of [
+    [
+      'workspace-tests',
+      ciJobContext({
+        runner: 'kwf-spot-7',
+        event: 'pull_request',
+        workspace: { name: 'cloudflare-sts', suite: 'mint' },
+        steps: hits,
+      }),
+    ],
+    [
+      'typecheck-groups',
+      ciJobContext({
+        runner: 'kwf-spot-7',
+        event: 'pull_request',
+        group: 'packages',
+        steps: hits,
+      }),
+    ],
+    [
+      'lint-groups',
+      ciJobContext({
+        runner: 'kwf-spot-7',
+        event: 'pull_request',
+        group: 'packages',
+        steps: hits,
+      }),
+    ],
+    [
+      'trpc-checks',
+      ciJobContext({
+        runner: 'kwf-spot-7',
+        event: 'pull_request',
+        needsChanges: { typecheck_groups: '["trpc"]', lint_groups: '["trpc"]' },
+        steps: {
+          typecheck_key: { outputs: { cacheable: 'true', key: 'tc-hit' } },
+          lint_key: { outputs: { cacheable: 'true', key: 'lint-hit' } },
+          typecheck_cache: { outputs: { 'cache-hit': 'true' } },
+          lint_cache: { outputs: { 'cache-hit': 'true' } },
+          plan: { outputs: { typecheck: 'false', lint: 'false', any: 'false' } },
+        },
+      }),
+    ],
+  ]) {
+    const job = ciJobs[name];
+    assert.equal(
+      pnpmStoreMounts(job, context).length,
+      0,
+      `${name} transfers no dependency store on a warm check hit`
+    );
+    assert.equal(
+      dependencyInstalls(job, context).length,
+      0,
+      `${name} installs nothing on a warm check hit`
+    );
+    assert.equal(pnpmActionSetups(job, context).length, 0, `${name} sets up pnpm only to install`);
+  }
+});
+
+test('warm check misses retain install and check', () => {
+  for (const cacheHit of ['', 'false']) {
+    for (const [name, context, checkName] of [
+      [
+        'workspace-tests',
+        ciJobContext({
+          runner: 'kwf-spot-7',
+          event: 'pull_request',
+          workspace: { name: 'cloudflare-sts', suite: 'mint' },
+          steps: {
+            check_key: { outputs: { cacheable: 'true', key: 'miss' } },
+            check_cache: { outputs: { 'cache-hit': cacheHit } },
+          },
+        }),
+        'Run STS mint tests',
+      ],
+      [
+        'typecheck-groups',
+        ciJobContext({
+          runner: 'kwf-spot-7',
+          event: 'pull_request',
+          group: 'packages',
+          steps: {
+            check_key: { outputs: { cacheable: 'true', key: 'miss' } },
+            check_cache: { outputs: { 'cache-hit': cacheHit } },
+          },
+        }),
+        'Typecheck',
+      ],
+      [
+        'lint-groups',
+        ciJobContext({
+          runner: 'kwf-spot-7',
+          event: 'pull_request',
+          group: 'packages',
+          steps: {
+            check_key: { outputs: { cacheable: 'true', key: 'miss' } },
+            check_cache: { outputs: { 'cache-hit': cacheHit } },
+          },
+        }),
+        'Lint',
+      ],
+    ]) {
+      const job = ciJobs[name];
+      const mounts = pnpmStoreMounts(job, context);
+      const setups = pnpmActionSetups(job, context);
+      const installs = dependencyInstalls(job, context);
+      const check = stepNamed(job, context, checkName);
+      assert.equal(
+        mounts.length,
+        1,
+        `${name} mounts one store on cache-hit ${JSON.stringify(cacheHit)}`
+      );
+      assert.equal(
+        setups.length,
+        1,
+        `${name} sets up pnpm once on cache-hit ${JSON.stringify(cacheHit)}`
+      );
+      assert.equal(
+        installs.length,
+        1,
+        `${name} installs once on cache-hit ${JSON.stringify(cacheHit)}`
+      );
+      assert.ok(check, `${name} runs ${checkName} on cache-hit ${JSON.stringify(cacheHit)}`);
+      assert.ok(
+        mounts[0].index < setups[0].index &&
+          setups[0].index < installs[0].index &&
+          installs[0].index < check.index,
+        `${name} sets up the store before pnpm setup before install before ${checkName}`
+      );
+    }
+  }
+});
+
+test('trpc mounts only for selected misses', t => {
+  const work = mkdtempSync(join(tmpdir(), 'trpc-plan-'));
+  t.after(() => rmSync(work, { recursive: true, force: true }));
+  const output = join(work, 'github-output');
+  const trpc = ciJobs['trpc-checks'];
+  const plan = trpc.steps.find(step => step.id === 'plan');
+  assert.ok(plan, 'trpc-checks exposes the plan step');
+  const rows = [
+    {
+      label: 'neither check selected',
+      typecheckGroups: [],
+      lintGroups: [],
+      typecheckCache: 'miss',
+      lintCache: 'miss',
+      expected: { typecheck: 'false', lint: 'false', any: 'false', pnpm: 0, store: 0, install: 0 },
+    },
+    {
+      label: 'typecheck selected and hit',
+      typecheckGroups: ['trpc'],
+      lintGroups: [],
+      typecheckCache: 'hit',
+      lintCache: 'miss',
+      expected: { typecheck: 'false', lint: 'false', any: 'false', pnpm: 0, store: 0, install: 0 },
+    },
+    {
+      label: 'typecheck selected and miss',
+      typecheckGroups: ['trpc'],
+      lintGroups: [],
+      typecheckCache: 'miss',
+      lintCache: 'miss',
+      expected: { typecheck: 'true', lint: 'false', any: 'true', pnpm: 1, store: 1, install: 1 },
+    },
+    {
+      label: 'typecheck selected with cache-hit false',
+      typecheckGroups: ['trpc'],
+      lintGroups: [],
+      typecheckCache: 'false',
+      lintCache: 'miss',
+      expected: { typecheck: 'true', lint: 'false', any: 'true', pnpm: 1, store: 1, install: 1 },
+    },
+    {
+      label: 'typecheck selected but cache-hit output missing',
+      typecheckGroups: ['trpc'],
+      lintGroups: [],
+      typecheckCache: 'missing',
+      lintCache: 'miss',
+      expected: { typecheck: 'true', lint: 'false', any: 'true', pnpm: 1, store: 1, install: 1 },
+    },
+    {
+      label: 'lint selected and hit',
+      typecheckGroups: [],
+      lintGroups: ['trpc'],
+      typecheckCache: 'miss',
+      lintCache: 'hit',
+      expected: { typecheck: 'false', lint: 'false', any: 'false', pnpm: 0, store: 0, install: 0 },
+    },
+    {
+      label: 'lint selected and miss',
+      typecheckGroups: [],
+      lintGroups: ['trpc'],
+      typecheckCache: 'miss',
+      lintCache: 'miss',
+      expected: { typecheck: 'false', lint: 'true', any: 'true', pnpm: 1, store: 1, install: 1 },
+    },
+    {
+      label: 'lint selected with cache-hit false',
+      typecheckGroups: [],
+      lintGroups: ['trpc'],
+      typecheckCache: 'miss',
+      lintCache: 'false',
+      expected: { typecheck: 'false', lint: 'true', any: 'true', pnpm: 1, store: 1, install: 1 },
+    },
+    {
+      label: 'lint selected but cache-hit output missing',
+      typecheckGroups: [],
+      lintGroups: ['trpc'],
+      typecheckCache: 'miss',
+      lintCache: 'missing',
+      expected: { typecheck: 'false', lint: 'true', any: 'true', pnpm: 1, store: 1, install: 1 },
+    },
+    {
+      label: 'both selected and hit',
+      typecheckGroups: ['trpc'],
+      lintGroups: ['trpc'],
+      typecheckCache: 'hit',
+      lintCache: 'hit',
+      expected: { typecheck: 'false', lint: 'false', any: 'false', pnpm: 0, store: 0, install: 0 },
+    },
+    {
+      label: 'both selected, typecheck miss and lint hit',
+      typecheckGroups: ['trpc'],
+      lintGroups: ['trpc'],
+      typecheckCache: 'miss',
+      lintCache: 'hit',
+      expected: { typecheck: 'true', lint: 'false', any: 'true', pnpm: 1, store: 1, install: 1 },
+    },
+    {
+      label: 'both selected, typecheck hit and lint miss',
+      typecheckGroups: ['trpc'],
+      lintGroups: ['trpc'],
+      typecheckCache: 'hit',
+      lintCache: 'miss',
+      expected: { typecheck: 'false', lint: 'true', any: 'true', pnpm: 1, store: 1, install: 1 },
+    },
+    {
+      label: 'both selected and miss',
+      typecheckGroups: ['trpc'],
+      lintGroups: ['trpc'],
+      typecheckCache: 'miss',
+      lintCache: 'miss',
+      expected: { typecheck: 'true', lint: 'true', any: 'true', pnpm: 1, store: 1, install: 1 },
+    },
+    {
+      label: 'both selected but cache-hit outputs missing',
+      typecheckGroups: ['trpc'],
+      lintGroups: ['trpc'],
+      typecheckCache: 'missing',
+      lintCache: 'missing',
+      expected: { typecheck: 'true', lint: 'true', any: 'true', pnpm: 1, store: 1, install: 1 },
+    },
+    {
+      label: 'typecheck ["web","trpc"] hit',
+      typecheckGroups: ['web', 'trpc'],
+      lintGroups: [],
+      typecheckCache: 'hit',
+      lintCache: 'miss',
+      expected: { typecheck: 'false', lint: 'false', any: 'false', pnpm: 0, store: 0, install: 0 },
+    },
+    {
+      label: 'typecheck ["web","trpc"] miss',
+      typecheckGroups: ['web', 'trpc'],
+      lintGroups: [],
+      typecheckCache: 'miss',
+      lintCache: 'miss',
+      expected: { typecheck: 'true', lint: 'false', any: 'true', pnpm: 1, store: 1, install: 1 },
+    },
+    {
+      label: 'typecheck ["web","storybook","trpc","packages-1"] miss',
+      typecheckGroups: ['web', 'storybook', 'trpc', 'packages-1'],
+      lintGroups: [],
+      typecheckCache: 'miss',
+      lintCache: 'miss',
+      expected: { typecheck: 'true', lint: 'false', any: 'true', pnpm: 1, store: 1, install: 1 },
+    },
+    {
+      label: 'typecheck ["trpc","web"] hit',
+      typecheckGroups: ['trpc', 'web'],
+      lintGroups: [],
+      typecheckCache: 'hit',
+      lintCache: 'miss',
+      expected: { typecheck: 'false', lint: 'false', any: 'false', pnpm: 0, store: 0, install: 0 },
+    },
+    {
+      label: 'typecheck ["trpc","web"] miss',
+      typecheckGroups: ['trpc', 'web'],
+      lintGroups: [],
+      typecheckCache: 'miss',
+      lintCache: 'miss',
+      expected: { typecheck: 'true', lint: 'false', any: 'true', pnpm: 1, store: 1, install: 1 },
+    },
+    {
+      label: 'typecheck ["web"] hit',
+      typecheckGroups: ['web'],
+      lintGroups: [],
+      typecheckCache: 'hit',
+      lintCache: 'miss',
+      expected: { typecheck: 'false', lint: 'false', any: 'false', pnpm: 0, store: 0, install: 0 },
+    },
+    {
+      label: 'typecheck ["web"] miss',
+      typecheckGroups: ['web'],
+      lintGroups: [],
+      typecheckCache: 'miss',
+      lintCache: 'miss',
+      expected: { typecheck: 'false', lint: 'false', any: 'false', pnpm: 0, store: 0, install: 0 },
+    },
+    {
+      label: 'typecheck ["web","packages-1"] hit',
+      typecheckGroups: ['web', 'packages-1'],
+      lintGroups: [],
+      typecheckCache: 'hit',
+      lintCache: 'miss',
+      expected: { typecheck: 'false', lint: 'false', any: 'false', pnpm: 0, store: 0, install: 0 },
+    },
+    {
+      label: 'typecheck ["web","packages-1"] miss',
+      typecheckGroups: ['web', 'packages-1'],
+      lintGroups: [],
+      typecheckCache: 'miss',
+      lintCache: 'miss',
+      expected: { typecheck: 'false', lint: 'false', any: 'false', pnpm: 0, store: 0, install: 0 },
+    },
+    {
+      label: 'lint ["web","trpc"] hit',
+      typecheckGroups: [],
+      lintGroups: ['web', 'trpc'],
+      typecheckCache: 'miss',
+      lintCache: 'hit',
+      expected: { typecheck: 'false', lint: 'false', any: 'false', pnpm: 0, store: 0, install: 0 },
+    },
+    {
+      label: 'lint ["web","trpc"] miss',
+      typecheckGroups: [],
+      lintGroups: ['web', 'trpc'],
+      typecheckCache: 'miss',
+      lintCache: 'miss',
+      expected: { typecheck: 'false', lint: 'true', any: 'true', pnpm: 1, store: 1, install: 1 },
+    },
+    {
+      label: 'lint ["trpc","web"] hit',
+      typecheckGroups: [],
+      lintGroups: ['trpc', 'web'],
+      typecheckCache: 'miss',
+      lintCache: 'hit',
+      expected: { typecheck: 'false', lint: 'false', any: 'false', pnpm: 0, store: 0, install: 0 },
+    },
+    {
+      label: 'lint ["trpc","web"] miss',
+      typecheckGroups: [],
+      lintGroups: ['trpc', 'web'],
+      typecheckCache: 'miss',
+      lintCache: 'miss',
+      expected: { typecheck: 'false', lint: 'true', any: 'true', pnpm: 1, store: 1, install: 1 },
+    },
+    {
+      label: 'lint ["web"] hit',
+      typecheckGroups: [],
+      lintGroups: ['web'],
+      typecheckCache: 'miss',
+      lintCache: 'hit',
+      expected: { typecheck: 'false', lint: 'false', any: 'false', pnpm: 0, store: 0, install: 0 },
+    },
+    {
+      label: 'lint ["web"] miss',
+      typecheckGroups: [],
+      lintGroups: ['web'],
+      typecheckCache: 'miss',
+      lintCache: 'miss',
+      expected: { typecheck: 'false', lint: 'false', any: 'false', pnpm: 0, store: 0, install: 0 },
+    },
+    {
+      label: 'lint ["web","packages-1"] hit',
+      typecheckGroups: [],
+      lintGroups: ['web', 'packages-1'],
+      typecheckCache: 'miss',
+      lintCache: 'hit',
+      expected: { typecheck: 'false', lint: 'false', any: 'false', pnpm: 0, store: 0, install: 0 },
+    },
+    {
+      label: 'lint ["web","packages-1"] miss',
+      typecheckGroups: [],
+      lintGroups: ['web', 'packages-1'],
+      typecheckCache: 'miss',
+      lintCache: 'miss',
+      expected: { typecheck: 'false', lint: 'false', any: 'false', pnpm: 0, store: 0, install: 0 },
+    },
+  ];
+  const cacheStep = cache => {
+    if (cache === 'missing') return { outputs: {} };
+    if (cache === 'hit') return { outputs: { 'cache-hit': 'true' } };
+    return { outputs: { 'cache-hit': cache === 'false' ? 'false' : '' } };
+  };
+  const readOutputs = file =>
+    Object.fromEntries(
+      readFileSync(file, 'utf8')
+        .trim()
+        .split('\n')
+        .filter(Boolean)
+        .map(line => {
+          const separator = line.indexOf('=');
+          return [line.slice(0, separator), line.slice(separator + 1)];
+        })
+    );
+  for (const row of rows) {
+    const context = ciJobContext({
+      runner: 'kwf-spot-7',
+      event: 'pull_request',
+      needsChanges: {
+        typecheck_groups: JSON.stringify(row.typecheckGroups),
+        lint_groups: JSON.stringify(row.lintGroups),
+      },
+      steps: {
+        typecheck_key: { outputs: { cacheable: 'true', key: 'tc' } },
+        lint_key: { outputs: { cacheable: 'true', key: 'lint' } },
+        typecheck_cache: cacheStep(row.typecheckCache),
+        lint_cache: cacheStep(row.lintCache),
+      },
+    });
+    const env = Object.fromEntries(
+      Object.entries(plan.env).map(([key, value]) => [key, renderGha(value, context)])
+    );
+    writeFileSync(output, '');
+    const result = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', plan.run], {
+      cwd: work,
+      encoding: 'utf8',
+      env: { ...process.env, ...env, GITHUB_OUTPUT: output },
+    });
+    assert.equal(result.status, 0, `${row.label}: ${result.stderr}`);
+    const planOutputs = readOutputs(output);
+    const stepContext = {
+      ...context,
+      steps: { ...context.steps, plan: { outputs: planOutputs } },
+    };
+    const setups = pnpmActionSetups(trpc, stepContext);
+    const mounts = pnpmStoreMounts(trpc, stepContext);
+    const installs = dependencyInstalls(trpc, stepContext);
+    assert.deepEqual(
+      {
+        typecheck: planOutputs.typecheck,
+        lint: planOutputs.lint,
+        any: planOutputs.any,
+        pnpm: setups.length,
+        store: mounts.length,
+        install: installs.length,
+      },
+      row.expected,
+      row.label
+    );
+    if (row.expected.install === 1) {
+      assert.ok(
+        setups[0].index < mounts[0].index && mounts[0].index < installs[0].index,
+        `${row.label}: trpc sets up pnpm before the store before install`
+      );
+    }
+  }
+});
+
+test('delegated extension row avoids dependency setup', () => {
+  const job = ciJobs['workspace-tests'];
+  const workspace = { name: 'kilo-extension', suite: 'shard-1' };
+  const sleepSteps = {
+    check_key: { outputs: { cacheable: 'true', key: 'ext' } },
+    check_cache: { outputs: { 'cache-hit': '' } },
+  };
+  const pullRequest = ciJobContext({
+    runner: 'kwf-spot-7',
+    event: 'pull_request',
+    workspace,
+    steps: sleepSteps,
+  });
+  assert.equal(
+    pnpmStoreMounts(job, pullRequest).length,
+    0,
+    'the delegated extension pull_request row sets up no store'
+  );
+  assert.equal(
+    dependencyInstalls(job, pullRequest).length,
+    0,
+    'the delegated extension pull_request row installs nothing'
+  );
+  assert.equal(
+    pnpmActionSetups(job, pullRequest).length,
+    0,
+    'the delegated extension pull_request row sets up no pnpm'
+  );
+
+  const mergeGroup = ciJobContext({
+    runner: 'kwf-spot-7',
+    event: 'merge_group',
+    workspace,
+    steps: sleepSteps,
+  });
+  const mounts = pnpmStoreMounts(job, mergeGroup);
+  const installs = dependencyInstalls(job, mergeGroup);
+  const check = stepNamed(job, mergeGroup, 'Run kilo-extension tests');
+  assert.equal(mounts.length, 1, 'the merge_group extension miss mounts one store');
+  assert.equal(installs.length, 1, 'the merge_group extension miss installs once');
+  assert.ok(check, 'the merge_group extension miss runs its tests');
+  assert.equal(
+    pnpmActionSetups(job, mergeGroup).length,
+    1,
+    'the merge_group extension miss sets up pnpm'
+  );
+  assert.ok(
+    mounts[0].index < installs[0].index && installs[0].index < check.index,
+    'the merge_group extension miss sets up the store before install before its test'
+  );
+});
+
+test('Blacksmith keeps its Node cache before setup', () => {
+  const action = load(
+    readFileSync(new URL('../.github/actions/pnpm-store/action.yml', import.meta.url), 'utf8')
+  );
+  const steps = action.runs.steps;
+  const nodeCacheIndex = steps.findIndex(
+    step => step.uses === './.github/actions/pnpm-store/node-cache'
+  );
+  const configureIndex = steps.findIndex(step => step.name === 'Configure pnpm store');
+  assert.ok(
+    nodeCacheIndex >= 0 && nodeCacheIndex < configureIndex,
+    'the action restores the Node toolcache before configuring the pnpm store'
+  );
+
+  for (const [name, context, checkName] of [
+    [
+      'workspace-tests',
+      ciJobContext({
+        runner: 'blacksmith-4vcpu-ubuntu-2404',
+        event: 'pull_request',
+        workspace: { name: 'cloudflare-sts', suite: 'mint' },
+        steps: {
+          check_key: { outputs: { cacheable: 'true', key: 'miss' } },
+          check_cache: { outputs: { 'cache-hit': '' } },
+        },
+      }),
+      'Run STS mint tests',
+    ],
+    [
+      'typecheck-groups',
+      ciJobContext({
+        runner: 'blacksmith-8vcpu-ubuntu-2404',
+        event: 'pull_request',
+        group: 'packages',
+        steps: {
+          check_key: { outputs: { cacheable: 'true', key: 'miss' } },
+          check_cache: { outputs: { 'cache-hit': '' } },
+        },
+      }),
+      'Typecheck',
+    ],
+    [
+      'lint-groups',
+      ciJobContext({
+        runner: 'blacksmith-4vcpu-ubuntu-2404',
+        event: 'pull_request',
+        group: 'packages',
+        steps: {
+          check_key: { outputs: { cacheable: 'true', key: 'miss' } },
+          check_cache: { outputs: { 'cache-hit': '' } },
+        },
+      }),
+      'Lint',
+    ],
+    [
+      'trpc-checks',
+      ciJobContext({
+        runner: 'blacksmith-8vcpu-ubuntu-2404',
+        event: 'pull_request',
+        needsChanges: { typecheck_groups: '["trpc"]', lint_groups: '["trpc"]' },
+        steps: {
+          typecheck_key: { outputs: { cacheable: 'true', key: 'tc' } },
+          lint_key: { outputs: { cacheable: 'true', key: 'lint' } },
+          typecheck_cache: { outputs: { 'cache-hit': '' } },
+          lint_cache: { outputs: { 'cache-hit': '' } },
+          plan: { outputs: { typecheck: 'true', lint: 'true', any: 'true' } },
+        },
+      }),
+      'Typecheck and lint (trpc)',
+    ],
+  ]) {
+    const job = ciJobs[name];
+    const mounts = pnpmStoreMounts(job, context);
+    const installs = dependencyInstalls(job, context);
+    const setupNode = stepNamed(job, context, 'Setup Node');
+    const check = stepNamed(job, context, checkName);
+    assert.equal(mounts.length, 1, `${name} mounts one store on a Blacksmith miss`);
+    assert.equal(installs.length, 1, `${name} installs once on a Blacksmith miss`);
+    assert.ok(setupNode, `${name} sets up Node on a Blacksmith miss`);
+    assert.ok(check, `${name} runs ${checkName} on a Blacksmith miss`);
+    assert.ok(
+      mounts[0].index < setupNode.index,
+      `${name} mounts the store (and restores the Node cache) before setup-node`
+    );
+    assert.ok(
+      mounts[0].index < installs[0].index && installs[0].index < check.index,
+      `${name} keeps the Blacksmith store-before-install-before-check order`
+    );
+    if (name === 'trpc-checks') {
+      const setupPnpm = pnpmActionSetups(job, context);
+      assert.equal(setupPnpm.length, 1, 'Blacksmith miss sets up pnpm once');
+      assert.ok(
+        setupPnpm[0].index < mounts[0].index,
+        'Blacksmith trpc keeps pnpm setup before the store mount'
+      );
+    }
+  }
+});
+
+test('Blacksmith keeps the pnpm setup for the delegated extension row', () => {
+  const job = ciJobs['workspace-tests'];
+  const context = ciJobContext({
+    runner: 'blacksmith-4vcpu-ubuntu-2404',
+    event: 'pull_request',
+    workspace: { name: 'kilo-extension', suite: 'shard-1' },
+    steps: { check_cache: { outputs: { 'cache-hit': '' } } },
+  });
+  assert.deepEqual(
+    executedStepNames(job, context),
+    [blacksmithCheckout, 'Mount pnpm store (Blacksmith)', 'Setup Node', 'Setup pnpm'],
+    'the delegated extension PR row keeps its base workflow steps on Blacksmith'
+  );
+  assert.equal(pnpmActionSetups(job, context).length, 1);
+  assert.equal(pnpmStoreMounts(job, context).length, 1);
+  assert.equal(dependencyInstalls(job, context).length, 0);
+});
+
+test('Blacksmith executes the base step order for every job on hit and miss', () => {
+  const runner = 'blacksmith-8vcpu-ubuntu-2404';
+  const trpcNeeds = { typecheck_groups: '["trpc"]', lint_groups: '["trpc"]' };
+  const cases = [
+    {
+      name: 'trpc-checks',
+      miss: ciJobContext({
+        runner,
+        event: 'push',
+        needsChanges: trpcNeeds,
+        steps: {
+          typecheck_key: { outputs: { cacheable: 'true', key: 'tc' } },
+          lint_key: { outputs: { cacheable: 'true', key: 'lint' } },
+          typecheck_cache: { outputs: { 'cache-hit': '' } },
+          lint_cache: { outputs: { 'cache-hit': '' } },
+          plan: { outputs: { typecheck: 'true', lint: 'true', any: 'true' } },
+          trpc_run: { outputs: { typecheck: 'success', lint: 'success' } },
+        },
+      }),
+      hit: ciJobContext({
+        runner,
+        event: 'push',
+        needsChanges: trpcNeeds,
+        steps: {
+          typecheck_key: { outputs: { cacheable: 'true', key: 'tc' } },
+          lint_key: { outputs: { cacheable: 'true', key: 'lint' } },
+          typecheck_cache: { outputs: { 'cache-hit': 'true' } },
+          lint_cache: { outputs: { 'cache-hit': 'true' } },
+          plan: { outputs: { typecheck: 'false', lint: 'false', any: 'false' } },
+        },
+      }),
+      expectedMiss: [
+        blacksmithCheckout,
+        'Setup pnpm (Blacksmith)',
+        'Mount pnpm store (Blacksmith)',
+        'Setup Node',
+        'Compute typecheck check cache key',
+        'Compute lint check cache key',
+        'Restore typecheck check cache',
+        'Restore lint check cache',
+        'Plan tRPC checks',
+        'Install dependencies',
+        'Restore compiler plugins',
+        'Restore or build tRPC declarations',
+        'Typecheck and lint (trpc)',
+        'Write typecheck check cache marker',
+        'Save typecheck check cache',
+        'Write lint check cache marker',
+        'Save lint check cache',
+      ],
+      expectedHit: [
+        blacksmithCheckout,
+        'Setup pnpm (Blacksmith)',
+        'Mount pnpm store (Blacksmith)',
+        'Setup Node',
+        'Compute typecheck check cache key',
+        'Compute lint check cache key',
+        'Restore typecheck check cache',
+        'Restore lint check cache',
+        'Plan tRPC checks',
+      ],
+    },
+    {
+      name: 'typecheck-groups',
+      miss: ciJobContext({
+        runner,
+        event: 'push',
+        group: 'packages',
+        steps: {
+          check_key: { outputs: { cacheable: 'true', key: 'tc' } },
+          check_cache: { outputs: { 'cache-hit': '' } },
+        },
+      }),
+      hit: ciJobContext({
+        runner,
+        event: 'push',
+        group: 'packages',
+        steps: {
+          check_key: { outputs: { cacheable: 'true', key: 'tc' } },
+          check_cache: { outputs: { 'cache-hit': 'true' } },
+        },
+      }),
+      expectedMiss: [
+        blacksmithCheckout,
+        'Mount pnpm store (Blacksmith)',
+        'Setup Node',
+        'Compute check cache key',
+        'Restore check cache',
+        'Setup pnpm',
+        'Install dependencies',
+        'Restore compiler plugins',
+        'Typecheck',
+        'Write check cache marker',
+        'Save check cache',
+      ],
+      expectedHit: [
+        blacksmithCheckout,
+        'Mount pnpm store (Blacksmith)',
+        'Setup Node',
+        'Compute check cache key',
+        'Restore check cache',
+      ],
+    },
+    {
+      name: 'lint-groups',
+      miss: ciJobContext({
+        runner,
+        event: 'push',
+        group: 'packages',
+        steps: {
+          check_key: { outputs: { cacheable: 'true', key: 'lint' } },
+          check_cache: { outputs: { 'cache-hit': '' } },
+        },
+      }),
+      hit: ciJobContext({
+        runner,
+        event: 'push',
+        group: 'packages',
+        steps: {
+          check_key: { outputs: { cacheable: 'true', key: 'lint' } },
+          check_cache: { outputs: { 'cache-hit': 'true' } },
+        },
+      }),
+      expectedMiss: [
+        blacksmithCheckout,
+        'Mount pnpm store (Blacksmith)',
+        'Setup Node',
+        'Compute check cache key',
+        'Restore check cache',
+        'Setup pnpm',
+        'Install dependencies',
+        'Lint',
+        'Write check cache marker',
+        'Save check cache',
+      ],
+      expectedHit: [
+        blacksmithCheckout,
+        'Mount pnpm store (Blacksmith)',
+        'Setup Node',
+        'Compute check cache key',
+        'Restore check cache',
+      ],
+    },
+    {
+      name: 'workspace-tests',
+      miss: ciJobContext({
+        runner,
+        event: 'push',
+        workspace: { name: 'cloudflare-sts', suite: 'mint' },
+        steps: {
+          check_key: { outputs: { cacheable: 'true', key: 'ws' } },
+          check_cache: { outputs: { 'cache-hit': '' } },
+        },
+      }),
+      hit: ciJobContext({
+        runner,
+        event: 'push',
+        workspace: { name: 'cloudflare-sts', suite: 'mint' },
+        steps: {
+          check_key: { outputs: { cacheable: 'true', key: 'ws' } },
+          check_cache: { outputs: { 'cache-hit': 'true' } },
+        },
+      }),
+      expectedMiss: [
+        blacksmithCheckout,
+        'Mount pnpm store (Blacksmith)',
+        'Setup Node',
+        'Compute check cache key',
+        'Restore check cache',
+        'Setup pnpm',
+        'Install dependencies',
+        'Run STS mint tests',
+        'Write check cache marker',
+        'Save check cache',
+      ],
+      expectedHit: [
+        blacksmithCheckout,
+        'Mount pnpm store (Blacksmith)',
+        'Setup Node',
+        'Compute check cache key',
+        'Restore check cache',
+      ],
+    },
+  ];
+  for (const { name, miss, hit, expectedMiss, expectedHit } of cases) {
+    const job = ciJobs[name];
+    assert.deepEqual(
+      executedStepNames(job, miss),
+      expectedMiss,
+      `${name} Blacksmith miss executes the base workflow steps in order`
+    );
+    assert.deepEqual(
+      executedStepNames(job, hit),
+      expectedHit,
+      `${name} Blacksmith hit executes the base workflow steps in order`
+    );
+  }
+});
+
 // A selection document from scripts/affected-workspaces.mjs, as the root script
 // reads it. `base_valid` is true for a normal run: the detector read the base and
 // attributed the change.
@@ -3589,6 +4621,10 @@ if (name === 'git') {
   }
   const log = join(dir, 'commands.log');
   writeFileSync(log, '');
+  // The suite asserts the script's default parallelism, so an inherited
+  // override must not leak into the child process.
+  const env = { ...process.env };
+  delete env.TSGO_CHECKERS;
   const result = spawnSync(
     root ? 'bash' : 'sh',
     root
@@ -3598,7 +4634,7 @@ if (name === 'git') {
       cwd: dir,
       encoding: 'utf8',
       env: {
-        ...process.env,
+        ...env,
         PATH: `${bin}:${process.env.PATH}`,
         GITHUB_EVENT_NAME: event,
         KILO_TYPECHECK_TRPC_BUILT: built,

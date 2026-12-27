@@ -172,6 +172,7 @@ import {
 } from '@/lib/user';
 import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
 import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-session-cache';
+import { invalidateOpenAiChatGptConnectorCache } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/connector-cache';
 import { revokeUserSessions } from '@/lib/user/session-revocation';
 import { blockUser, isReservedDeletionBlockReason } from '@/lib/user/block';
 import {
@@ -1443,14 +1444,9 @@ export const adminRouter = createTRPCRouter({
                 message: 'Cannot block a superadmin account',
               });
             }
-            didTransition = await blockUser({
-              kiloUserId: input.userId,
-              reason: input.blocked_reason,
-              blockedByKiloUserId: ctx.user.id,
-              dbOrTx: tx,
-            });
           } else {
-            didTransition = Boolean(current?.blocked_reason);
+            const wasBlocked = Boolean(current && isBlockedAccount(current));
+            didTransition = wasBlocked;
             if (isGoneOrDeletingBlockedReason(current?.blocked_reason ?? null)) {
               throw new TRPCError({
                 code: 'FORBIDDEN',
@@ -1477,7 +1473,7 @@ export const adminRouter = createTRPCRouter({
                 blocked_by_kilo_user_id: null,
               })
               .where(eq(kilocode_users.id, input.userId));
-            if (current && isBlockedAccount(current)) {
+            if (wasBlocked) {
               await enqueueUserAuthority(tx, input.userId, {
                 kind: 'unblock',
                 body: { actor: `admin:${ctx.user.id}`, reason: 'access_unblock' },
@@ -1488,8 +1484,14 @@ export const adminRouter = createTRPCRouter({
           return current;
         });
 
-        if (didTransition && isBlocking) {
-          await scheduleDeviceSessionRealtimeClose({ kiloUserId: input.userId });
+        if (input.blocked_reason) {
+          didTransition = await blockUser({
+            kiloUserId: input.userId,
+            reason: input.blocked_reason,
+            blockedByKiloUserId: ctx.user.id,
+          });
+        } else if (didTransition) {
+          invalidateOpenAiChatGptConnectorCache(input.userId);
         }
 
         if (isBlocking) {

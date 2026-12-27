@@ -8,13 +8,13 @@ import {
   benchmarkPairKey,
   taxonomyRouteKey,
 } from '@kilocode/auto-routing-contracts';
+import { createSystemOneClient } from '@kilocode/auto-routing-contracts/classifier';
 import type { DeciderCase } from '../datasets/decider-cases';
-import { promptText } from '../decider-prompt';
 import { materializeLongContext } from '../datasets/long-context';
+import { ContainerRunResponseSchema, containerRunBody } from '../cli-runner';
 import { parseKiloRunEvents } from '../kilo-events';
 import { createDeciderJudge } from '../decider-judge';
 import { gradeDeciderOutput } from '../grading';
-import { OPENROUTER_APP_TITLE, OPENROUTER_HTTP_REFERER } from '../openrouter';
 import { BenchmarkModelCatalogSchema, fetchBenchmarkModelCatalog } from '../platform-models';
 import { OfflineSweepSchema, type OfflineSweep } from './schema';
 import { createScreenCheckpoint } from './screen-runtime';
@@ -26,13 +26,6 @@ import {
   selectSweepCases,
   summarizeSweep,
 } from './sweep';
-
-const containerResponseSchema = z.object({
-  exitCode: z.number().int(),
-  durationMs: z.number().nonnegative(),
-  stdoutLines: z.array(z.string()),
-  timedOut: z.boolean().optional(),
-});
 
 export type OfflineSweepRun = {
   sweep: OfflineSweep;
@@ -106,10 +99,7 @@ export async function runOfflineSweep(
   const maxUsd = z.coerce.number().nonnegative().parse(values['max-usd']);
   const apiKey = env.OPENROUTER_API_KEY;
   if (!apiKey) throw new Error('OPENROUTER_API_KEY is required');
-  const attributionHeaders = {
-    'HTTP-Referer': OPENROUTER_HTTP_REFERER,
-    'X-Title': OPENROUTER_APP_TITLE,
-  };
+  const openRouterClient = createSystemOneClient(apiKey);
   const pairs = z
     .array(BenchmarkPairSchema)
     .min(1)
@@ -191,7 +181,7 @@ export async function runOfflineSweep(
     sweep.truncated = true;
     return false;
   };
-  const baseJudge = createDeciderJudge({ apiKey, attributionHeaders });
+  const baseJudge = createDeciderJudge(openRouterClient);
   const judge: typeof baseJudge = async input => {
     if (!budgetAvailable()) throw new Error('Sweep budget exhausted before grading');
     const result = await baseJudge(input);
@@ -222,17 +212,9 @@ export async function runOfflineSweep(
       let output: string | null = null;
       const prompts = benchCase.longContext ? materializeLongContext(benchCase) : benchCase;
       const agentic = benchCase.taskType === 'agentic_execution';
-      const body = agentic
-        ? JSON.stringify({
-            model: pair.model,
-            prompt: promptText(prompts),
-            kiloToken,
-            kiloApiUrl: cliApiUrl,
-            orgId: env.KILO_ORG_ID ?? null,
-            timeoutMs: 180_000,
-            variant: pair.variant,
-          })
-        : null;
+      const promptCase = benchCase.longContext
+        ? { ...benchCase, ...prompts, longContext: undefined }
+        : benchCase;
       const started = performance.now();
       const startedWall = Date.now();
       if (!agentic) {
@@ -242,7 +224,7 @@ export async function runOfflineSweep(
           systemPrompt: prompts.systemPrompt,
           userPrompt: prompts.userPrompt,
           apiKey,
-          attributionHeaders,
+          attributionHeaders: openRouterClient.attributionHeaders,
           budgetAvailable,
         });
         modelCostUsd = result.costUsd;
@@ -261,11 +243,21 @@ export async function runOfflineSweep(
           error = SWEEP_ERRORS.budgetExhaustedBeforeRequest;
         } else {
           try {
-            if (!containerUrl || !controlToken) {
+            if (!containerUrl || !controlToken || !cliApiUrl || !kiloToken) {
               throw new Error(
-                'Agentic cases require a container URL and KILO_BENCHMARK_CONTROL_TOKEN'
+                'Agentic cases require a container URL, KILO_CLI_API_URL, KILO_TOKEN, and KILO_BENCHMARK_CONTROL_TOKEN'
               );
             }
+            const body = JSON.stringify(
+              containerRunBody({
+                model: pair.model,
+                benchCase: promptCase,
+                kiloToken,
+                kiloApiUrl: cliApiUrl,
+                orgId: env.KILO_ORG_ID ?? null,
+                variant: pair.variant,
+              })
+            );
             const response = await fetch(new URL('/run', containerUrl), {
               method: 'POST',
               headers: {
@@ -280,7 +272,7 @@ export async function runOfflineSweep(
               await response.body?.cancel();
               error = `Container returned HTTP ${response.status}`;
             } else {
-              const result = containerResponseSchema.parse(await response.json());
+              const result = ContainerRunResponseSchema.parse(await response.json());
               const parsed = parseKiloRunEvents(result.stdoutLines);
               modelCostUsd = parsed.costUsd;
               ttftMs = containerTtftMs(result.stdoutLines, startedWall);

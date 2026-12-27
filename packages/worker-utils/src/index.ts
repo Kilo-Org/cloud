@@ -191,10 +191,14 @@ export {
 export type { KiloTokenPayload, SignKiloTokenExtra } from './kilo-token.js';
 export {
   KILO_TOKEN_PURPOSES,
+  KILO_EXCHANGE_SAFE_CLAIM_NAMES,
+  KILO_LEGACY_CREDENTIAL_CLAIM_NAMES,
+  KILO_DEVICE_ACCESS_CLAIM_NAMES,
   LEGACY_API_TOKEN_LIFETIMES_SECONDS,
   LEGACY_DEVICE_SESSION_LIFETIMES_SECONDS,
   buildModernKiloTokenPayload,
   signModernKiloToken,
+  classifyKiloDelegationCredential,
   isKiloCredentialExchangeEligible,
   isKiloResourceAudienceAllowed,
   readVerifiedControlTokenSsoOrganizationId,
@@ -204,6 +208,9 @@ export {
 } from './kilo-token-policy.js';
 export type {
   KiloCredentialExchangeEligibilityPolicy,
+  KiloDelegationCredentialClassification,
+  KiloDelegationCredentialFailureReason,
+  KiloDelegationCredentialKind,
   KiloResourceAudiencePolicy,
   KiloTokenPolicyClaims,
   ModernKiloTokenClaims,
@@ -422,3 +429,5 @@ export {
   validateFeatureHeader,
 } from '@kilocode/app-shared/platforms';
 export type { FeatureValue } from '@kilocode/app-shared/platforms';
+
+export { KILO_WEB_ORIGIN } from '@kilocode/app-shared/universal-links';

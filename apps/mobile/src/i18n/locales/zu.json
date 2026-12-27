@@ -4974,7 +4974,8 @@
       "unassignedMember": "Ongabelwe",
       "page": "Ikhasi {{page}} · Kuze kube yimigqa engu-100",
       "previous": "Edlule",
-      "next": "Okulandelayo"
+      "next": "Okulandelayo",
+      "selectOneOrg": "Khetha inhlangano eyodwa ukuze uhlole izindleko zayo zekhompyutha."
     },
     "filters": {
       "title": "Hlunga ukusetshenziswa",
@@ -5013,6 +5014,15 @@
       "csvCost": "Izindleko (USD)",
       "rowSummary": "{{requests}} izicelo · {{tokens}}",
       "emptyTitle": "Ayikho idatha yokusetshenziswa"
+    },
+    "scope": {
+      "title": "Ububanzi",
+      "allUsage": "Konke ukusetshenziswa",
+      "myUsage": "Ukusetshenziswa kwami",
+      "allOrganizations": "Zonke izinhlangano",
+      "myUsageNotice": "Ubona ukusetshenziswa kwami ku-{{organization}}.",
+      "thisOrganization": "le nhlangano",
+      "viewOrgWide": "Buka ukusetshenziswa kwenhlangano yonke"
     }
   },
   "integrations": {

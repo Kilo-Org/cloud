@@ -131,7 +131,13 @@ export async function run(): Promise<ScriptOutcome | void> {
     return;
   }
 
-  await cliConfirm(`Do you want to enable code indexing for ${uniqueOrgs.length} organizations?`);
+  if (
+    !(await cliConfirm(
+      `Do you want to enable code indexing for ${uniqueOrgs.length} organizations?`
+    ))
+  ) {
+    return;
+  }
   console.log('');
 
   console.log('🔧 Enabling code indexing...');

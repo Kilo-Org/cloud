@@ -9,44 +9,37 @@ export type ExportRecord = {
   id?: string;
 };
 
-/**
- * Sources that describe an individual and have no organization reading at all, so an
- * organization export never asks for them.
- *
- * `kilocode_users` is the identity section, which is a person's own profile. It was
- * excluded by a name check in `partitionSources` long before this set existed.
- *
- * `enrichment_data`, `audiences` and `user_auth_provider` have no organization column in
- * the warehouse whatsoever: what third parties assembled about a person, the marketing
- * view's copy of their address, and which identity providers they signed in with.
- * `orb_customer` has none either — it is a billing record from Orb, which has no notion of
- * a Kilo organization and reaches a person only through a derived user id.
- * `impact_advocate_participants` likewise scopes only to a Kilo user, carrying the
- * referral and contact details that person supplied to the advocate program.
- * `user_feedback` likewise scopes only to a Kilo user: the feedback they submitted, with
- * no organization column.
- *
- * The three contributor-champion tables likewise describe an individual only: contributor
- * profiles, pull requests and program memberships, joined to the requester by an explicit
- * account link or a case-insensitive email match. They have no organization reading, so
- * organization exports never ask for them.
- *
- * All are declared here rather than left to the probe, which would report their tables as
- * unavailable on every organization export and make an inapplicable source look like a
- * missing one.
- */
-export const USER_ONLY_SOURCES: ReadonlySet<string> = new Set([
-  'kilocode_users',
-  'enrichment_data',
-  'audiences',
-  'user_auth_provider',
-  'orb_customer',
-  'impact_advocate_participants',
-  'user_feedback',
-  'contributor_champion_contributors',
-  'contributor_champion_events',
-  'contributor_champion_memberships',
-]);
+type ExportFieldValue = string | number | boolean | null;
+type FieldReaderMap = Record<string, (value: unknown) => ExportFieldValue>;
+type FieldValues<Fields extends FieldReaderMap> = {
+  [Key in keyof Fields]: ReturnType<Fields[Key]>;
+};
+
+/** Parse every field a source exports from its single reader map. */
+function readFields<Fields extends FieldReaderMap>(
+  fields: Fields,
+  row: Record<string, unknown>
+): FieldValues<Fields> {
+  return Object.fromEntries(
+    Object.entries(fields).map(([field, read]) => [field, read(row[field])])
+  ) as FieldValues<Fields>;
+}
+
+/** Emit one record per field in the source's reader map, in declaration order. */
+function fieldRecords<Fields extends FieldReaderMap, Row extends FieldValues<Fields>>(input: {
+  source: string;
+  fields: Fields;
+  row: Row;
+  id?: string;
+}): ExportRecord[] {
+  const values = input.row as Record<string, ExportFieldValue>;
+  return Object.keys(input.fields).map(field => ({
+    source: input.source,
+    ...(input.id === undefined ? {} : { id: input.id }),
+    field,
+    value: values[field],
+  }));
+}
 
 /**
  * Contributor-champion rows are associated with a person through the membership's
@@ -59,9 +52,15 @@ export const USER_ONLY_SOURCES: ReadonlySet<string> = new Set([
  * below so the query guard can pin each one to its table.
  */
 const CONTRIBUTOR_CHAMPION_USER_EMAIL = '(SELECT lower(email) FROM users WHERE user_id = $1)';
-export const CONTRIBUTOR_CHAMPION_MEMBERSHIP_SCOPE = `(linked_kilo_user_id = $1 OR contributor_id IN (SELECT id FROM contributor_champion_contributors WHERE lower(manual_email) = ${CONTRIBUTOR_CHAMPION_USER_EMAIL}) OR contributor_id IN (SELECT contributor_id FROM contributor_champion_events WHERE lower(github_author_email) = ${CONTRIBUTOR_CHAMPION_USER_EMAIL}))`;
-export const CONTRIBUTOR_CHAMPION_CONTRIBUTOR_SCOPE = `(id IN (SELECT contributor_id FROM contributor_champion_memberships WHERE linked_kilo_user_id = $1) OR lower(manual_email) = ${CONTRIBUTOR_CHAMPION_USER_EMAIL} OR id IN (SELECT contributor_id FROM contributor_champion_events WHERE lower(github_author_email) = ${CONTRIBUTOR_CHAMPION_USER_EMAIL}))`;
-export const CONTRIBUTOR_CHAMPION_EVENT_SCOPE = `(contributor_id IN (SELECT contributor_id FROM contributor_champion_memberships WHERE linked_kilo_user_id = $1) OR lower(github_author_email) = ${CONTRIBUTOR_CHAMPION_USER_EMAIL})`;
+const CONTRIBUTOR_CHAMPION_MEMBERSHIP_LINK =
+  'SELECT contributor_id FROM contributor_champion_memberships WHERE linked_kilo_user_id = $1';
+const CONTRIBUTOR_CHAMPION_MANUAL_EMAIL_MATCH = `lower(manual_email) = ${CONTRIBUTOR_CHAMPION_USER_EMAIL}`;
+const CONTRIBUTOR_CHAMPION_EVENT_EMAIL_MATCH = `lower(github_author_email) = ${CONTRIBUTOR_CHAMPION_USER_EMAIL}`;
+const CONTRIBUTOR_CHAMPION_EVENT_LINK = `SELECT contributor_id FROM contributor_champion_events WHERE ${CONTRIBUTOR_CHAMPION_EVENT_EMAIL_MATCH}`;
+
+export const CONTRIBUTOR_CHAMPION_MEMBERSHIP_SCOPE = `(linked_kilo_user_id = $1 OR contributor_id IN (SELECT id FROM contributor_champion_contributors WHERE ${CONTRIBUTOR_CHAMPION_MANUAL_EMAIL_MATCH}) OR contributor_id IN (${CONTRIBUTOR_CHAMPION_EVENT_LINK}))`;
+export const CONTRIBUTOR_CHAMPION_CONTRIBUTOR_SCOPE = `(id IN (${CONTRIBUTOR_CHAMPION_MEMBERSHIP_LINK}) OR ${CONTRIBUTOR_CHAMPION_MANUAL_EMAIL_MATCH} OR id IN (${CONTRIBUTOR_CHAMPION_EVENT_LINK}))`;
+export const CONTRIBUTOR_CHAMPION_EVENT_SCOPE = `(contributor_id IN (${CONTRIBUTOR_CHAMPION_MEMBERSHIP_LINK}) OR ${CONTRIBUTOR_CHAMPION_EVENT_EMAIL_MATCH})`;
 
 export type SourcePage = { records: ExportRecord[]; nextCursor: ExportCursor | null };
 
@@ -421,24 +420,43 @@ function compositeTextQueries(input: {
 }
 
 /** No sync metadata in the projection, by request. See `messageQueries` below. */
+const APP_BUILDER_PROJECT_FIELDS = {
+  title: value => nullableString(value, 'title'),
+} satisfies FieldReaderMap;
+
+const APP_BUILDER_PROJECT_COLUMNS = ['id', ...Object.keys(APP_BUILDER_PROJECT_FIELDS)];
+
 const projectQueries = subjectPageQueries({
   table: 'app_builder_projects',
-  columns: ['id', 'title'],
+  columns: APP_BUILDER_PROJECT_COLUMNS,
 });
 
 /**
  * Retained API request log metadata. The bodies live in R2 under a key derived from
  * `created_at` and `id`; see `apiRequestLogBlobKey` and the adapter below.
  */
+const API_REQUEST_LOG_FIELDS = {
+  created_at: value => isoTimestamp(value, 'created_at'),
+  generation_id: value => nullableString(value, 'generation_id'),
+  session_id: value => nullableString(value, 'session_id'),
+  requested_model: value => requiredString(value, 'requested_model'),
+} satisfies FieldReaderMap;
+
+const API_REQUEST_LOG_COLUMNS = ['id', ...Object.keys(API_REQUEST_LOG_FIELDS)];
+
 const apiRequestLogQueries = subjectPageQueries({
   table: 'api_request_log_2',
-  columns: ['id', 'created_at', 'generation_id', 'session_id', 'requested_model'],
+  columns: API_REQUEST_LOG_COLUMNS,
 });
 
 /** No sync metadata in the projection, by request. */
+const MESSAGE_FIELDS = { data: jsonValue } satisfies FieldReaderMap;
+
+const MESSAGE_COLUMNS = ['id', ...Object.keys(MESSAGE_FIELDS)];
+
 const messageQueries = subjectPageQueries({
   table: 'app_builder_messages',
-  columns: ['id', 'data'],
+  columns: MESSAGE_COLUMNS,
 });
 
 /**
@@ -456,9 +474,20 @@ const messageQueries = subjectPageQueries({
  *
  * The shared builder keeps the ORDER BY table-qualified; see `compositePositionPageQuery`.
  */
+/**
+ * Every exported field of a session journal row, paired with its column reader. The
+ * position pair is the cursor and is read separately below.
+ */
+const CLI_SESSIONS_FIELDS = {
+  session_id: value => nullableString(value, 'session_id'),
+  title: value => nullableString(value, 'title'),
+  git_url: value => nullableString(value, 'git_url'),
+  git_branch: value => nullableString(value, 'git_branch'),
+} satisfies FieldReaderMap;
+
 const cliSessionQueries = compositePositionQueries({
   table: 'cli_sessions',
-  columns: ['session_id', 'title', 'git_url', 'git_branch'],
+  columns: Object.keys(CLI_SESSIONS_FIELDS),
 });
 
 /** A PostgreSQL text array as JSON text, or a plain string when already flattened. */
@@ -583,16 +612,18 @@ const sessionClosedTurnsQueries = compositeTextQueries({
  * since neither matches NULL. It reaches nobody, and no filter stands in for the column
  * that was dropped.
  */
+const CLOUD_AGENT_CODE_REVIEW_FIELDS = {
+  payload_id: warehouseText,
+  repo_full_name: warehouseText,
+  pr_url: warehouseText,
+  pr_title: warehouseText,
+  base_ref: warehouseText,
+  previous_summary_body: warehouseText,
+} satisfies FieldReaderMap;
+
 const cloudAgentCodeReviewQueries = compositePositionQueries({
   table: 'cloud_agent_code_reviews',
-  columns: [
-    'payload_id',
-    'repo_full_name',
-    'pr_url',
-    'pr_title',
-    'base_ref',
-    'previous_summary_body',
-  ],
+  columns: Object.keys(CLOUD_AGENT_CODE_REVIEW_FIELDS),
 });
 
 /**
@@ -833,13 +864,17 @@ function cursorKeyOrSentinel(value: string | null): string {
   return value ?? NULL_CURSOR_SENTINEL;
 }
 
+const SYSTEM_PROMPT_FIELDS = {
+  system_prompt_prefix: value => nullableString(value, 'system_prompt_prefix'),
+} satisfies FieldReaderMap;
+
 function systemPromptPageQuery(scope: keyof typeof SCOPE_COLUMNS): SourceQueryDefinition {
   const cursorOwner = oppositeScopeColumn(scope);
   const cursorSecondary = coalescedCursorExpression(cursorOwner);
   return {
     query: `SELECT system_prompt_prefix_id::text AS system_prompt_prefix_id,
   ${cursorSecondary} AS cursor_secondary,
-  system_prompt_prefix
+  ${Object.keys(SYSTEM_PROMPT_FIELDS).join(', ')}
 FROM system_prompt_prefix
 WHERE ${SCOPE_COLUMNS[scope]} = $1
   AND ($2::bigint IS NULL
@@ -848,7 +883,7 @@ ORDER BY system_prompt_prefix.system_prompt_prefix_id, ${cursorSecondary}
 LIMIT $4`,
     scope: ownerScopePredicate(scope),
     table: 'system_prompt_prefix',
-    columns: ['system_prompt_prefix_id', 'system_prompt_prefix', cursorOwner],
+    columns: ['system_prompt_prefix_id', ...Object.keys(SYSTEM_PROMPT_FIELDS), cursorOwner],
   };
 }
 
@@ -857,9 +892,15 @@ const systemPromptQueries: Record<ExportSubject['type'], SourceQueryDefinition> 
   organization: systemPromptPageQuery('organization'),
 };
 
+const USER_PROMPT_FIELDS = {
+  user_prompt_prefix: value => nullableString(value, 'user_prompt_prefix'),
+} satisfies FieldReaderMap;
+
+const USER_PROMPT_COLUMNS = ['id', ...Object.keys(USER_PROMPT_FIELDS)];
+
 const userPromptQueries = subjectPageQueries({
   table: 'microdollar_usage_metadata',
-  columns: ['id', 'user_prompt_prefix'],
+  columns: USER_PROMPT_COLUMNS,
 });
 
 /**
@@ -886,9 +927,17 @@ const userPromptQueries = subjectPageQueries({
  * Neither predicate matches NULL, so scoping alone excludes them and they never reach the
  * file as id-only records.
  */
+const CODE_INDEXING_MANIFEST_FIELDS = {
+  project_id: warehouseText,
+  git_branch: warehouseText,
+  file_path: warehouseText,
+} satisfies FieldReaderMap;
+
+const CODE_INDEXING_MANIFEST_COLUMNS = ['id', ...Object.keys(CODE_INDEXING_MANIFEST_FIELDS)];
+
 const codeIndexingQueries = subjectPageQueries({
   table: 'code_indexing_manifest',
-  columns: ['id', 'project_id', 'git_branch', 'file_path'],
+  columns: CODE_INDEXING_MANIFEST_COLUMNS,
 });
 
 /**
@@ -909,9 +958,17 @@ const codeIndexingQueries = subjectPageQueries({
  * from the user. An organization read binds a real organization id, which no such derived
  * uuid can equal, so personal searches cannot reach an organization's export.
  */
+const CODE_INDEXING_SEARCH_FIELDS = {
+  project_id: warehouseText,
+  query: warehouseText,
+  metadata: jsonValue,
+} satisfies FieldReaderMap;
+
+const CODE_INDEXING_SEARCH_COLUMNS = ['id', ...Object.keys(CODE_INDEXING_SEARCH_FIELDS)];
+
 const codeIndexingSearchQueries = subjectPageQueries({
   table: 'code_indexing_search',
-  columns: ['id', 'project_id', 'query', 'metadata'],
+  columns: CODE_INDEXING_SEARCH_COLUMNS,
 });
 
 /**
@@ -948,9 +1005,32 @@ const codeIndexingSearchQueries = subjectPageQueries({
  * cursor can drop one copy of a pair if a page boundary falls exactly between the twins.
  * They carry no information the surviving copy does not.
  */
+/**
+ * Every exported field of a deployment event, paired with its reader. The cursor pair
+ * follows `build_id` in the projection: `build_id` is both cursor and field, while
+ * `event_id` is read strictly for the cursor and never emitted.
+ */
+const DEPLOYMENT_EVENT_FIELDS = {
+  build_id: value => requiredString(value, 'build_id'),
+  deployment_id: warehouseText,
+  payload: jsonValue,
+} satisfies FieldReaderMap;
+
+const DEPLOYMENT_EVENT_PROJECTION = [
+  'build_id',
+  'event_id::text AS event_id',
+  ...Object.keys(DEPLOYMENT_EVENT_FIELDS).filter(field => field !== 'build_id'),
+].join(', ');
+
+const DEPLOYMENT_EVENT_COLUMNS = [
+  'build_id',
+  'event_id',
+  ...Object.keys(DEPLOYMENT_EVENT_FIELDS).filter(field => field !== 'build_id'),
+];
+
 function deploymentEventPageQuery(scope: keyof typeof SCOPE_COLUMNS): SourceQueryDefinition {
   return {
-    query: `SELECT build_id, event_id::text AS event_id, deployment_id, payload
+    query: `SELECT ${DEPLOYMENT_EVENT_PROJECTION}
 FROM deployment_events
 WHERE ${SCOPE_COLUMNS[scope]} = $1
   AND ($2::text IS NULL OR (build_id, event_id) > ($2::text, $3::bigint))
@@ -958,7 +1038,7 @@ ORDER BY deployment_events.build_id, deployment_events.event_id
 LIMIT $4`,
     scope: ownerScopePredicate(scope),
     table: 'deployment_events',
-    columns: ['build_id', 'event_id', 'deployment_id', 'payload'],
+    columns: DEPLOYMENT_EVENT_COLUMNS,
   };
 }
 
@@ -989,9 +1069,22 @@ const deploymentEventQueries: Record<ExportSubject['type'], SourceQueryDefinitio
  * which is the strongest case in the whole export for returning something: it is the one
  * category a subject has no other way to see.
  */
+/**
+ * Every exported enrichment field, paired with its reader. Both columns are jsonb, so the
+ * driver hands back parsed objects; serialized whole, because third-party enrichment about
+ * someone is exactly the thing an export exists to show them, and picking fields out of
+ * it would be this service deciding which parts they get to see.
+ */
+const ENRICHMENT_FIELDS = {
+  github_enrichment_data: jsonValue,
+  clay_enrichment_data: jsonValue,
+} satisfies FieldReaderMap;
+
+const ENRICHMENT_COLUMNS = ['id', ...Object.keys(ENRICHMENT_FIELDS)];
+
 const enrichmentQuery = singleKeyPageQuery({
   table: 'enrichment_data',
-  columns: ['id', 'github_enrichment_data', 'clay_enrichment_data'],
+  columns: ENRICHMENT_COLUMNS,
   scope: 'user',
 });
 
@@ -1009,11 +1102,19 @@ const enrichmentQuery = singleKeyPageQuery({
  */
 const USER_AUTH_PROVIDER_KEY = ['provider', 'provider_account_id'] as const;
 
-/** What the export returns: the profile each provider supplied. */
-const USER_AUTH_PROVIDER_FIELDS = ['email', 'display_name', 'avatar_url', 'hosted_domain'] as const;
+/** What the export returns: the profile each provider supplied, paired with its reader. */
+const USER_AUTH_PROVIDER_FIELDS = {
+  email: warehouseText,
+  display_name: warehouseText,
+  avatar_url: warehouseText,
+  hosted_domain: warehouseText,
+} satisfies FieldReaderMap;
 
 /** Read for the key, then for the fields. Drives the SELECT and the probe alike. */
-const USER_AUTH_PROVIDER_COLUMNS = [...USER_AUTH_PROVIDER_KEY, ...USER_AUTH_PROVIDER_FIELDS];
+const USER_AUTH_PROVIDER_COLUMNS = [
+  ...USER_AUTH_PROVIDER_KEY,
+  ...Object.keys(USER_AUTH_PROVIDER_FIELDS),
+];
 
 /**
  * Which identity providers a person signed in with, and the profile each one supplied.
@@ -1119,15 +1220,19 @@ const impactAdvocateParticipantQuery = singleKeyPageQuery({
  * state at the cutoff, and the file's single `snapshotAt` does not describe it. There is
  * no column to bound on.
  */
+const AUDIENCE_FIELDS = { email: warehouseText } satisfies FieldReaderMap;
+
+const AUDIENCE_COLUMNS = Object.keys(AUDIENCE_FIELDS);
+
 const audienceQuery = {
-  query: `SELECT email
+  query: `SELECT ${AUDIENCE_COLUMNS.join(', ')}
 FROM audiences
 WHERE ${SCOPE_COLUMNS.user} = $1
-ORDER BY email
+ORDER BY ${AUDIENCE_COLUMNS.join(', ')}
 LIMIT $2`,
   scope: ownerScopePredicate('user'),
   table: 'audiences',
-  columns: ['email'],
+  columns: AUDIENCE_COLUMNS,
 } as const satisfies SourceQueryDefinition;
 
 /**
@@ -1256,9 +1361,14 @@ const orbCustomerQuery = singleKeyPageQuery({
  * Both warehouse indexes are `(owner, most_significant_position,
  * least_significant_position)`, so this ordering is the one they already cover.
  */
+const MICRODOLLAR_JOURNAL_FIELDS = {
+  payload_id: warehouseText,
+  project_id: warehouseText,
+} satisfies FieldReaderMap;
+
 const microdollarJournalQueries = compositePositionQueries({
   table: 'microdollar_usage_journal',
-  columns: ['payload_id', 'project_id'],
+  columns: Object.keys(MICRODOLLAR_JOURNAL_FIELDS),
 });
 
 /**
@@ -1357,9 +1467,17 @@ const SECURITY_FINDING_COLUMNS = ['id', ...Object.keys(SECURITY_FINDING_FIELDS)]
  * The `embedding` column is not here. The load dropped it — it was essentially all of this
  * table's size — so the vectors are unavailable to any consumer. What remains is which files were indexed, on which branch, for which project.
  */
+const SOURCE_EMBEDDING_FIELDS = {
+  project_id: warehouseText,
+  file_path: warehouseText,
+  git_branch: warehouseText,
+} satisfies FieldReaderMap;
+
+const SOURCE_EMBEDDING_COLUMNS = ['id', ...Object.keys(SOURCE_EMBEDDING_FIELDS)];
+
 const sourceEmbeddingQueries = subjectPageQueries({
   table: 'source_embeddings',
-  columns: ['id', 'project_id', 'file_path', 'git_branch'],
+  columns: SOURCE_EMBEDDING_COLUMNS,
 });
 
 /**
@@ -1383,9 +1501,19 @@ const sourceEmbeddingQueries = subjectPageQueries({
  * the connection as its owner would recognise it. The rest is integration plumbing, and
  * some of it is closer to a credential than to a fact about a person.
  */
+const PLATFORM_INTEGRATION_FIELDS = {
+  platform: warehouseText,
+  platform_account_login: warehouseText,
+  // jsonb, so the driver returns a parsed value. Serialized whole: which repositories a
+  // connection reaches is the substance of it.
+  repositories: jsonValue,
+} satisfies FieldReaderMap;
+
+const PLATFORM_INTEGRATION_COLUMNS = ['id', ...Object.keys(PLATFORM_INTEGRATION_FIELDS)];
+
 const platformIntegrationQueries = subjectPageQueries({
   table: 'platform_integrations',
-  columns: ['id', 'platform', 'platform_account_login', 'repositories'],
+  columns: PLATFORM_INTEGRATION_COLUMNS,
 });
 
 /**
@@ -1424,12 +1552,18 @@ const platformIntegrationQueries = subjectPageQueries({
  * them is read as a cursor column and deliberately not returned. Same shape on
  * `usage_daily`.
  */
+const EXTERNAL_USAGE_DAILY_FIELDS = { geoip_country_code: warehouseText } satisfies FieldReaderMap;
+
+const USAGE_DAILY_FIELDS = { country_code: warehouseText } satisfies FieldReaderMap;
+
 function usageDailyPageQuery(
   table: 'external_usage_daily' | 'usage_daily',
-  countryColumn: 'geoip_country_code' | 'country_code',
+  fields: FieldReaderMap,
   scope: keyof typeof SCOPE_COLUMNS
 ): SourceQueryDefinition {
   const cursorOwner = oppositeScopeColumn(scope);
+  const fieldColumns = Object.keys(fields);
+  const [countryColumn] = fieldColumns;
   const keyed = [coalescedCursorExpression(cursorOwner), coalescedCursorExpression(countryColumn)];
   return {
     query: `SELECT ${cursorOwner} AS cursor_owner, ${countryColumn}
@@ -1440,13 +1574,17 @@ ORDER BY ${keyed.join(', ')}
 LIMIT $4`,
     scope: ownerScopePredicate(scope),
     table,
-    columns: [cursorOwner, countryColumn],
+    columns: [cursorOwner, ...fieldColumns],
   };
 }
 
 const externalUsageDailyQueries: Record<ExportSubject['type'], SourceQueryDefinition> = {
-  user: usageDailyPageQuery('external_usage_daily', 'geoip_country_code', 'user'),
-  organization: usageDailyPageQuery('external_usage_daily', 'geoip_country_code', 'organization'),
+  user: usageDailyPageQuery('external_usage_daily', EXTERNAL_USAGE_DAILY_FIELDS, 'user'),
+  organization: usageDailyPageQuery(
+    'external_usage_daily',
+    EXTERNAL_USAGE_DAILY_FIELDS,
+    'organization'
+  ),
 };
 
 /**
@@ -1473,13 +1611,22 @@ const externalUsageDailyQueries: Record<ExportSubject['type'], SourceQueryDefini
  * `-1` rather than a text sentinel on `vercel_ip_country_id` keeps the comparison numeric,
  * so the cursor value for it travels as digits and binds as `bigint`.
  */
+const MICRODOLLAR_USAGE_HOURLY_FIELDS = {
+  project_id: warehouseText,
+  vercel_ip_country_id: warehouseIntegerText,
+  vercel_ip_country: warehouseText,
+} satisfies FieldReaderMap;
+
+const MICRODOLLAR_USAGE_HOURLY_COLUMNS = Object.keys(MICRODOLLAR_USAGE_HOURLY_FIELDS);
+
 function microdollarUsageHourlyPageQuery(scope: keyof typeof SCOPE_COLUMNS): SourceQueryDefinition {
   const cursorOwner = oppositeScopeColumn(scope);
+  const [projectColumn, ...countryColumns] = MICRODOLLAR_USAGE_HOURLY_COLUMNS;
   const keyed = [
     coalescedCursorExpression(cursorOwner),
-    coalescedCursorExpression('project_id'),
-    coalescedCursorExpression('vercel_ip_country_id', NULL_CURSOR_NUMBER),
-    coalescedCursorExpression('vercel_ip_country'),
+    coalescedCursorExpression(projectColumn),
+    coalescedCursorExpression(countryColumns[0], NULL_CURSOR_NUMBER),
+    coalescedCursorExpression(countryColumns[1]),
   ];
   // The coalesced forms are SELECTed as well as ordered on, which `SELECT DISTINCT`
   // requires: Postgres rejects an ORDER BY expression that is not in the select list of a
@@ -1489,8 +1636,8 @@ function microdollarUsageHourlyPageQuery(scope: keyof typeof SCOPE_COLUMNS): Sou
   // the coalesced value rather than recomputing it.
   const keyedSelect = keyed.map((expr, index) => `${expr} AS key_${index}`);
   return {
-    query: `SELECT DISTINCT ${cursorOwner} AS cursor_owner, project_id,
-  vercel_ip_country_id, vercel_ip_country,
+    query: `SELECT DISTINCT ${cursorOwner} AS cursor_owner, ${projectColumn},
+  ${countryColumns.join(', ')},
   ${keyedSelect.join(', ')}
 FROM microdollar_usage_hourly
 WHERE ${SCOPE_COLUMNS[scope]} = $1
@@ -1500,7 +1647,7 @@ ORDER BY ${keyed.join(', ')}
 LIMIT $6`,
     scope: ownerScopePredicate(scope),
     table: 'microdollar_usage_hourly',
-    columns: [cursorOwner, 'project_id', 'vercel_ip_country_id', 'vercel_ip_country'],
+    columns: [cursorOwner, ...MICRODOLLAR_USAGE_HOURLY_COLUMNS],
   };
 }
 
@@ -1541,8 +1688,8 @@ const microdollarUsageHourlyQueries: Record<ExportSubject['type'], SourceQueryDe
  * value, and it is not returned.
  */
 const usageDailyQueries: Record<ExportSubject['type'], SourceQueryDefinition> = {
-  user: usageDailyPageQuery('usage_daily', 'country_code', 'user'),
-  organization: usageDailyPageQuery('usage_daily', 'country_code', 'organization'),
+  user: usageDailyPageQuery('usage_daily', USAGE_DAILY_FIELDS, 'user'),
+  organization: usageDailyPageQuery('usage_daily', USAGE_DAILY_FIELDS, 'organization'),
 };
 
 const securityFindingQueries = subjectPageQueries({
@@ -1669,13 +1816,7 @@ export function apiRequestLogBlobKey(createdAt: string, id: string): string {
   return `${date}/${id}.json`;
 }
 
-type ApiRequestLogRow = {
-  id: string;
-  created_at: string;
-  generation_id: string | null;
-  session_id: string | null;
-  requested_model: string;
-};
+type ApiRequestLogRow = { id: string } & FieldValues<typeof API_REQUEST_LOG_FIELDS>;
 
 type ApiRequestLogPayload = {
   request: string | null;
@@ -1711,15 +1852,9 @@ function parseApiRequestLogPayload(text: string | null): ApiRequestLogPayload {
   }
 }
 
-type ProjectRow = { id: string; title: string | null };
-type MessageRow = { id: string; data: unknown };
-type CloudAgentCodeReviewRow = {
-  payload_id: string | null;
-  repo_full_name: string | null;
-  pr_url: string | null;
-  pr_title: string | null;
-  base_ref: string | null;
-  previous_summary_body: string | null;
+type ProjectRow = { id: string } & FieldValues<typeof APP_BUILDER_PROJECT_FIELDS>;
+type MessageRow = { id: string } & FieldValues<typeof MESSAGE_FIELDS>;
+type CloudAgentCodeReviewRow = FieldValues<typeof CLOUD_AGENT_CODE_REVIEW_FIELDS> & {
   most_significant_position: string;
   least_significant_position: string;
 };
@@ -1727,11 +1862,7 @@ type CloudAgentFeedbackRow = {
   id: string;
   fields: { field: string; value: string | number | boolean | null }[];
 };
-type CliSessionRow = {
-  session_id: string | null;
-  title: string | null;
-  git_url: string | null;
-  git_branch: string | null;
+type CliSessionRow = FieldValues<typeof CLI_SESSIONS_FIELDS> & {
   most_significant_position: string;
   least_significant_position: string;
 };
@@ -1750,58 +1881,33 @@ type SessionClosedTurnRow = {
 type SystemPromptRow = {
   system_prompt_prefix_id: string;
   cursor_secondary: string;
-  system_prompt_prefix: string | null;
-};
-type UserPromptRow = { id: string; user_prompt_prefix: string | null };
-type UsageDailyRow = { cursor_owner: string | null; country_code: string | null };
-type MicrodollarUsageHourlyRow = {
-  project_id: string | null;
-  vercel_ip_country_id: string | null;
-  vercel_ip_country: string | null;
+} & FieldValues<typeof SYSTEM_PROMPT_FIELDS>;
+type UserPromptRow = { id: string } & FieldValues<typeof USER_PROMPT_FIELDS>;
+type UsageDailyRow = { cursor_owner: string | null } & FieldValues<typeof USAGE_DAILY_FIELDS>;
+type MicrodollarUsageHourlyRow = FieldValues<typeof MICRODOLLAR_USAGE_HOURLY_FIELDS> & {
   /** The coalesced cursor values, read from the query rather than recomputed. */
   key: string[];
 };
-type ExternalUsageDailyRow = {
-  cursor_owner: string | null;
-  geoip_country_code: string | null;
-};
-type PlatformIntegrationRow = {
-  id: string;
-  platform: string | null;
-  platform_account_login: string | null;
-  repositories: string | null;
-};
-type SourceEmbeddingRow = {
-  id: string;
-  project_id: string | null;
-  file_path: string | null;
-  git_branch: string | null;
-};
+type ExternalUsageDailyRow = { cursor_owner: string | null } & FieldValues<
+  typeof EXTERNAL_USAGE_DAILY_FIELDS
+>;
+type PlatformIntegrationRow = { id: string } & FieldValues<typeof PLATFORM_INTEGRATION_FIELDS>;
+type SourceEmbeddingRow = { id: string } & FieldValues<typeof SOURCE_EMBEDDING_FIELDS>;
 type SecurityFindingRow = {
   id: string;
   fields: { field: string; value: string | number | null }[];
 };
-type MicrodollarJournalRow = {
-  payload_id: string | null;
-  project_id: string | null;
+type MicrodollarJournalRow = FieldValues<typeof MICRODOLLAR_JOURNAL_FIELDS> & {
   most_significant_position: string;
   least_significant_position: string;
 };
-type EnrichmentRow = {
-  id: string;
-  github_enrichment_data: string | null;
-  clay_enrichment_data: string | null;
-};
-type AudienceRow = { email: string | null };
+type EnrichmentRow = { id: string } & FieldValues<typeof ENRICHMENT_FIELDS>;
+type AudienceRow = FieldValues<typeof AUDIENCE_FIELDS>;
 type UsageEnrichedRow = {
   id: string;
   fields: { field: string; value: string | number | null }[];
 };
-/**
- * Keyed by the exported field list, so a field added to `USER_AUTH_PROVIDER_FIELDS`
- * without a reader below is a type error rather than an `undefined` in the file.
- */
-type UserAuthProviderRow = Record<(typeof USER_AUTH_PROVIDER_FIELDS)[number], string | null> & {
+type UserAuthProviderRow = FieldValues<typeof USER_AUTH_PROVIDER_FIELDS> & {
   provider: string;
   provider_account_id: string;
 };
@@ -1817,24 +1923,11 @@ type ContributorChampionRow = {
   id: string;
   fields: { field: string; value: string | number | boolean | null }[];
 };
-type DeploymentEventRow = {
-  build_id: string;
+type DeploymentEventRow = FieldValues<typeof DEPLOYMENT_EVENT_FIELDS> & {
   event_id: string;
-  deployment_id: string | null;
-  payload: string | null;
 };
-type CodeIndexingSearchRow = {
-  id: string;
-  project_id: string | null;
-  query: string | null;
-  metadata: string | null;
-};
-type CodeIndexingRow = {
-  id: string;
-  project_id: string | null;
-  git_branch: string | null;
-  file_path: string | null;
-};
+type CodeIndexingSearchRow = { id: string } & FieldValues<typeof CODE_INDEXING_SEARCH_FIELDS>;
+type CodeIndexingRow = { id: string } & FieldValues<typeof CODE_INDEXING_MANIFEST_FIELDS>;
 
 function requiredString(value: unknown, field: string): string {
   if (typeof value !== 'string') throw new Error(`Replica row has invalid ${field}`);
@@ -1978,14 +2071,296 @@ export type SourceAdapterQueries = {
   readSessionTranscript?: (input: SessionTranscriptRequest) => Promise<string | null>;
 };
 
+/**
+ * One manifest per export source: the adapter name, the warehouse table it reads and the
+ * queries it exposes. Everything derived from a source's metadata or applicability comes
+ * from here, so a source cannot be wired into the export while missing a query, or
+ * claimed user-only while still exposing an organization reading.
+ */
+type SourceManifestEntry = {
+  readonly warehouseTable: string;
+  readonly queries: readonly (readonly [string, SourceQueryDefinition])[];
+};
+
+export const SOURCE_MANIFEST = {
+  kilocode_users: {
+    warehouseTable: 'users',
+    queries: [['warehouseProfileQuery', warehouseProfileQuery]],
+  },
+  app_builder_projects: {
+    warehouseTable: 'app_builder_projects',
+    queries: [
+      ['projectUserQuery', projectQueries.user],
+      ['projectOrgQuery', projectQueries.organization],
+    ],
+  },
+  app_builder_messages: {
+    warehouseTable: 'app_builder_messages',
+    queries: [
+      ['messageUserQuery', messageQueries.user],
+      ['messageOrgQuery', messageQueries.organization],
+    ],
+  },
+  cli_sessions: {
+    warehouseTable: 'cli_sessions',
+    queries: [
+      ['cliSessionUserQuery', cliSessionQueries.user],
+      ['cliSessionOrgQuery', cliSessionQueries.organization],
+    ],
+  },
+  cli_sessions_v2: {
+    warehouseTable: 'cli_sessions_v2',
+    queries: [
+      ['cliSessionsV2UserQuery', cliSessionsV2Queries.user],
+      ['cliSessionsV2OrgQuery', cliSessionsV2Queries.organization],
+    ],
+  },
+  session_closed_turns: {
+    warehouseTable: 'session_closed_turns',
+    queries: [
+      ['sessionClosedTurnsUserQuery', sessionClosedTurnsQueries.user],
+      ['sessionClosedTurnsOrgQuery', sessionClosedTurnsQueries.organization],
+    ],
+  },
+  cloud_agent_code_reviews: {
+    warehouseTable: 'cloud_agent_code_reviews',
+    queries: [
+      ['cloudAgentCodeReviewUserQuery', cloudAgentCodeReviewQueries.user],
+      ['cloudAgentCodeReviewOrgQuery', cloudAgentCodeReviewQueries.organization],
+    ],
+  },
+  cloud_agent_feedback: {
+    warehouseTable: 'cloud_agent_feedback',
+    queries: [
+      ['cloudAgentFeedbackUserQuery', cloudAgentFeedbackQueries.user],
+      ['cloudAgentFeedbackOrgQuery', cloudAgentFeedbackQueries.organization],
+    ],
+  },
+  user_feedback: {
+    warehouseTable: 'user_feedback',
+    queries: [['userFeedbackUserQuery', userFeedbackQuery]],
+  },
+  system_prompt_prefix: {
+    warehouseTable: 'system_prompt_prefix',
+    queries: [
+      ['systemPromptUserQuery', systemPromptQueries.user],
+      ['systemPromptOrgQuery', systemPromptQueries.organization],
+    ],
+  },
+  microdollar_usage_metadata: {
+    warehouseTable: 'microdollar_usage_metadata',
+    queries: [
+      ['userPromptUserQuery', userPromptQueries.user],
+      ['userPromptOrgQuery', userPromptQueries.organization],
+    ],
+  },
+  code_indexing_manifest: {
+    warehouseTable: 'code_indexing_manifest',
+    queries: [
+      ['codeIndexingUserQuery', codeIndexingQueries.user],
+      ['codeIndexingOrgQuery', codeIndexingQueries.organization],
+    ],
+  },
+  code_indexing_search: {
+    warehouseTable: 'code_indexing_search',
+    queries: [
+      ['codeIndexingSearchUserQuery', codeIndexingSearchQueries.user],
+      ['codeIndexingSearchOrgQuery', codeIndexingSearchQueries.organization],
+    ],
+  },
+  deployment_events: {
+    warehouseTable: 'deployment_events',
+    queries: [
+      ['deploymentEventUserQuery', deploymentEventQueries.user],
+      ['deploymentEventOrgQuery', deploymentEventQueries.organization],
+    ],
+  },
+  source_embeddings: {
+    warehouseTable: 'source_embeddings',
+    queries: [
+      ['sourceEmbeddingUserQuery', sourceEmbeddingQueries.user],
+      ['sourceEmbeddingOrgQuery', sourceEmbeddingQueries.organization],
+    ],
+  },
+  security_findings: {
+    warehouseTable: 'security_findings',
+    queries: [
+      ['securityFindingUserQuery', securityFindingQueries.user],
+      ['securityFindingOrgQuery', securityFindingQueries.organization],
+    ],
+  },
+  usage_daily: {
+    warehouseTable: 'usage_daily',
+    queries: [
+      ['usageDailyUserQuery', usageDailyQueries.user],
+      ['usageDailyOrgQuery', usageDailyQueries.organization],
+    ],
+  },
+  microdollar_usage_hourly: {
+    warehouseTable: 'microdollar_usage_hourly',
+    queries: [
+      ['microdollarUsageHourlyUserQuery', microdollarUsageHourlyQueries.user],
+      ['microdollarUsageHourlyOrgQuery', microdollarUsageHourlyQueries.organization],
+    ],
+  },
+  external_usage_daily: {
+    warehouseTable: 'external_usage_daily',
+    queries: [
+      ['externalUsageDailyUserQuery', externalUsageDailyQueries.user],
+      ['externalUsageDailyOrgQuery', externalUsageDailyQueries.organization],
+    ],
+  },
+  platform_integrations: {
+    warehouseTable: 'platform_integrations',
+    queries: [
+      ['platformIntegrationUserQuery', platformIntegrationQueries.user],
+      ['platformIntegrationOrgQuery', platformIntegrationQueries.organization],
+    ],
+  },
+  microdollar_usage_journal: {
+    warehouseTable: 'microdollar_usage_journal',
+    queries: [
+      ['microdollarJournalUserQuery', microdollarJournalQueries.user],
+      ['microdollarJournalOrgQuery', microdollarJournalQueries.organization],
+    ],
+  },
+  impact_advocate_participants: {
+    warehouseTable: 'impact_advocate_participants',
+    queries: [['impactAdvocateParticipantUserQuery', impactAdvocateParticipantQuery]],
+  },
+  orb_customer: {
+    warehouseTable: 'orb_customer',
+    queries: [['orbCustomerUserQuery', orbCustomerQuery]],
+  },
+  int_microdollar_usage_enriched: {
+    warehouseTable: 'int_microdollar_usage_enriched',
+    queries: [
+      ['usageEnrichedUserQuery', usageEnrichedQueries.user],
+      ['usageEnrichedOrgQuery', usageEnrichedQueries.organization],
+    ],
+  },
+  audiences: { warehouseTable: 'audiences', queries: [['audienceUserQuery', audienceQuery]] },
+  enrichment_data: {
+    warehouseTable: 'enrichment_data',
+    queries: [['enrichmentUserQuery', enrichmentQuery]],
+  },
+  user_auth_provider: {
+    warehouseTable: 'user_auth_provider',
+    queries: [['userAuthProviderUserQuery', userAuthProviderQuery]],
+  },
+  contributor_champion_contributors: {
+    warehouseTable: 'contributor_champion_contributors',
+    queries: [['contributorChampionContributorUserQuery', contributorChampionContributorQuery]],
+  },
+  contributor_champion_events: {
+    warehouseTable: 'contributor_champion_events',
+    queries: [['contributorChampionEventUserQuery', contributorChampionEventQuery]],
+  },
+  contributor_champion_memberships: {
+    warehouseTable: 'contributor_champion_memberships',
+    queries: [['contributorChampionMembershipUserQuery', contributorChampionMembershipQuery]],
+  },
+  api_request_log_2: {
+    warehouseTable: 'api_request_log_2',
+    queries: [
+      ['apiRequestLogUserQuery', apiRequestLogQueries.user],
+      ['apiRequestLogOrgQuery', apiRequestLogQueries.organization],
+    ],
+  },
+} as const satisfies Record<string, SourceManifestEntry>;
+
+type SourceManifestQueryPairs<Manifest extends Record<string, SourceManifestEntry>> =
+  Manifest[keyof Manifest]['queries'][number];
+type SourceManifestQueries<Manifest extends Record<string, SourceManifestEntry>> = {
+  [Pair in SourceManifestQueryPairs<Manifest> as Pair[0]]: Pair[1];
+};
+
+function indexSourceQueries<Manifest extends Record<string, SourceManifestEntry>>(
+  manifest: Manifest
+): SourceManifestQueries<Manifest> {
+  return Object.fromEntries(
+    Object.values(manifest).flatMap(entry => entry.queries)
+  ) as SourceManifestQueries<Manifest>;
+}
+
+/**
+ * Reader maps for the legacy adapters that predate the per-field convention. One map
+ * per source drives its SELECT list, row parsing and record emission, so exported
+ * fields cannot drift between those three declarations.
+ */
+export const LEGACY_SOURCE_FIELDS = {
+  cli_sessions: CLI_SESSIONS_FIELDS,
+  cloud_agent_code_reviews: CLOUD_AGENT_CODE_REVIEW_FIELDS,
+  code_indexing_manifest: CODE_INDEXING_MANIFEST_FIELDS,
+  code_indexing_search: CODE_INDEXING_SEARCH_FIELDS,
+  deployment_events: DEPLOYMENT_EVENT_FIELDS,
+  source_embeddings: SOURCE_EMBEDDING_FIELDS,
+  platform_integrations: PLATFORM_INTEGRATION_FIELDS,
+  microdollar_usage_journal: MICRODOLLAR_JOURNAL_FIELDS,
+  enrichment_data: ENRICHMENT_FIELDS,
+  user_auth_provider: USER_AUTH_PROVIDER_FIELDS,
+} as const satisfies Record<string, FieldReaderMap>;
+
+const manifestQueries = indexSourceQueries(SOURCE_MANIFEST);
+const { warehouseProfileQuery: profileQueryDefinition, ...warehouseSourceDefinitions } =
+  manifestQueries;
+
+/**
+ * Sources that describe an individual and have no organization reading at all, so an
+ * organization export never asks for them.
+ *
+ * `kilocode_users` is the identity section, which is a person's own profile. It was
+ * excluded by a name check in `partitionSources` long before this set existed.
+ *
+ * `enrichment_data`, `audiences` and `user_auth_provider` have no organization column in
+ * the warehouse whatsoever: what third parties assembled about a person, the marketing
+ * view's copy of their address, and which identity providers they signed in with.
+ * `orb_customer` has none either — it is a billing record from Orb, which has no notion of
+ * a Kilo organization and reaches a person only through a derived user id.
+ * `impact_advocate_participants` likewise scopes only to a Kilo user, carrying the
+ * referral and contact details that person supplied to the advocate program.
+ * `user_feedback` likewise scopes only to a Kilo user: the feedback they submitted, with
+ * no organization column.
+ *
+ * The three contributor-champion tables likewise describe an individual only: contributor
+ * profiles, pull requests and program memberships, joined to the requester by an explicit
+ * account link or a case-insensitive email match. They have no organization reading, so
+ * organization exports never ask for them.
+ *
+ * All are derived from the manifest above rather than listed again: an entry is user-only
+ * exactly when it has no organization query. That keeps applicability in lockstep with the
+ * query registry instead of letting a source claim one and read the other.
+ */
+export const USER_ONLY_SOURCES: ReadonlySet<string> = new Set(
+  Object.entries(SOURCE_MANIFEST)
+    .filter(([, entry]) => !entry.queries.some(([name]) => name.endsWith('OrgQuery')))
+    .map(([name]) => name)
+);
+
+/**
+ * Every source query paired with its single-subject scoping predicate, including the
+ * profile row that is not an owned-row warehouse query.
+ */
+export const sourceQueryDefinitions = {
+  ...warehouseSourceDefinitions,
+  warehouseProfileQuery: profileQueryDefinition,
+} as const satisfies Record<string, SourceQueryDefinition>;
+
+function sourceAdapterIdentity<Name extends keyof typeof SOURCE_MANIFEST>(name: Name) {
+  return {
+    name,
+    warehouseTable: SOURCE_MANIFEST[name].warehouseTable,
+  };
+}
+
 export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapter[] {
   const { warehouseQuery, readApiRequestLogBlob, readSessionTranscript } = queries;
 
   return [
     {
-      name: 'kilocode_users',
-      // Reads the warehouse's `users`, not a table of its own name.
-      warehouseTable: 'users',
+      // Reads the warehouse's `users`, not a table of its own name; the table comes from
+      // the source manifest so adapter identity and query metadata cannot drift.
+      ...sourceAdapterIdentity('kilocode_users'),
       async readPage(input): Promise<SourcePage> {
         if (input.cursor) return { records: [], nextCursor: null };
         // Identity is a property of a person, and the warehouse holds no organization
@@ -2021,8 +2396,7 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
       },
     },
     {
-      name: 'app_builder_projects',
-      warehouseTable: 'app_builder_projects',
+      ...sourceAdapterIdentity('app_builder_projects'),
       async readPage(input): Promise<SourcePage> {
         const [after] = keyCursorValues(input.cursor, 1);
         const rows: ProjectRow[] = await warehouseQuery(projectQueries[input.subject.type].query, [
@@ -2032,23 +2406,24 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
         ]).then(result =>
           result.map(row => ({
             id: requiredString(row.id, 'id'),
-            title: nullableString(row.title, 'title'),
+            ...readFields(APP_BUILDER_PROJECT_FIELDS, row),
           }))
         );
         return {
-          records: rows.map(row => ({
-            source: 'app_builder_projects',
-            id: row.id,
-            field: 'title',
-            value: row.title,
-          })),
+          records: rows.flatMap(row =>
+            fieldRecords({
+              source: 'app_builder_projects',
+              fields: APP_BUILDER_PROJECT_FIELDS,
+              id: row.id,
+              row,
+            })
+          ),
           nextCursor: nextKeyCursor(rows, input.limit, row => [row.id]),
         };
       },
     },
     {
-      name: 'app_builder_messages',
-      warehouseTable: 'app_builder_messages',
+      ...sourceAdapterIdentity('app_builder_messages'),
       pageSize: MESSAGE_PAGE_SIZE,
       async readPage(input): Promise<SourcePage> {
         const [after] = keyCursorValues(input.cursor, 1);
@@ -2059,23 +2434,24 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
         ]).then(result =>
           result.map(row => ({
             id: requiredString(row.id, 'id'),
-            data: row.data,
+            ...readFields(MESSAGE_FIELDS, row),
           }))
         );
         return {
-          records: rows.map(row => ({
-            source: 'app_builder_messages',
-            id: row.id,
-            field: 'data',
-            value: jsonValue(row.data),
-          })),
+          records: rows.flatMap(row =>
+            fieldRecords({
+              source: 'app_builder_messages',
+              fields: MESSAGE_FIELDS,
+              id: row.id,
+              row,
+            })
+          ),
           nextCursor: nextKeyCursor(rows, input.limit, row => [row.id]),
         };
       },
     },
     {
-      name: 'cli_sessions',
-      warehouseTable: 'cli_sessions',
+      ...sourceAdapterIdentity('cli_sessions'),
       async readPage(input): Promise<SourcePage> {
         const [afterMost, afterLeast] = keyCursorValues(input.cursor, 2);
         const rows: CliSessionRow[] = await warehouseQuery(
@@ -2083,10 +2459,7 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
           [subjectScopeValue(input.subject), afterMost, afterLeast, input.limit]
         ).then(result =>
           result.map(row => ({
-            session_id: nullableString(row.session_id, 'session_id'),
-            title: nullableString(row.title, 'title'),
-            git_url: nullableString(row.git_url, 'git_url'),
-            git_branch: nullableString(row.git_branch, 'git_branch'),
+            ...readFields(CLI_SESSIONS_FIELDS, row),
             most_significant_position: digitString(
               row.most_significant_position,
               'most_significant_position'
@@ -2100,12 +2473,12 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
         return {
           records: rows.flatMap(row => {
             const id = `${row.most_significant_position}.${row.least_significant_position}`;
-            return [
-              { source: 'cli_sessions', id, field: 'session_id', value: row.session_id },
-              { source: 'cli_sessions', id, field: 'title', value: row.title },
-              { source: 'cli_sessions', id, field: 'git_url', value: row.git_url },
-              { source: 'cli_sessions', id, field: 'git_branch', value: row.git_branch },
-            ];
+            return fieldRecords({
+              source: 'cli_sessions',
+              fields: CLI_SESSIONS_FIELDS,
+              id,
+              row,
+            });
           }),
           nextCursor: nextKeyCursor(rows, input.limit, row => [
             row.most_significant_position,
@@ -2115,8 +2488,7 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
       },
     },
     {
-      name: 'cli_sessions_v2',
-      warehouseTable: 'cli_sessions_v2',
+      ...sourceAdapterIdentity('cli_sessions_v2'),
       pageSize: CLI_SESSIONS_V2_PAGE_SIZE,
       async readPage(input): Promise<SourcePage> {
         const [afterSession, afterUser] = keyCursorValues(input.cursor, 2);
@@ -2169,8 +2541,7 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
       },
     },
     {
-      name: 'session_closed_turns',
-      warehouseTable: 'session_closed_turns',
+      ...sourceAdapterIdentity('session_closed_turns'),
       async readPage(input): Promise<SourcePage> {
         const [afterUser, afterSession, afterTurn] = keyCursorValues(input.cursor, 3);
         const rows: SessionClosedTurnRow[] = await warehouseQuery(
@@ -2208,8 +2579,7 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
       },
     },
     {
-      name: 'cloud_agent_code_reviews',
-      warehouseTable: 'cloud_agent_code_reviews',
+      ...sourceAdapterIdentity('cloud_agent_code_reviews'),
       pageSize: CODE_REVIEW_PAGE_SIZE,
       async readPage(input): Promise<SourcePage> {
         const [afterMost, afterLeast] = keyCursorValues(input.cursor, 2);
@@ -2218,12 +2588,7 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
           [subjectScopeValue(input.subject), afterMost, afterLeast, input.limit]
         ).then(result =>
           result.map(row => ({
-            payload_id: warehouseText(row.payload_id),
-            repo_full_name: warehouseText(row.repo_full_name),
-            pr_url: warehouseText(row.pr_url),
-            pr_title: warehouseText(row.pr_title),
-            base_ref: warehouseText(row.base_ref),
-            previous_summary_body: warehouseText(row.previous_summary_body),
+            ...readFields(CLOUD_AGENT_CODE_REVIEW_FIELDS, row),
             // The cursor pair, read strictly: a page that could not say where it ended
             // would restart the source rather than continue it.
             most_significant_position: digitString(
@@ -2239,29 +2604,12 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
         return {
           records: rows.flatMap(row => {
             const id = `${row.most_significant_position}.${row.least_significant_position}`;
-            return [
-              {
-                source: 'cloud_agent_code_reviews',
-                id,
-                field: 'payload_id',
-                value: row.payload_id,
-              },
-              {
-                source: 'cloud_agent_code_reviews',
-                id,
-                field: 'repo_full_name',
-                value: row.repo_full_name,
-              },
-              { source: 'cloud_agent_code_reviews', id, field: 'pr_url', value: row.pr_url },
-              { source: 'cloud_agent_code_reviews', id, field: 'pr_title', value: row.pr_title },
-              { source: 'cloud_agent_code_reviews', id, field: 'base_ref', value: row.base_ref },
-              {
-                source: 'cloud_agent_code_reviews',
-                id,
-                field: 'previous_summary_body',
-                value: row.previous_summary_body,
-              },
-            ];
+            return fieldRecords({
+              source: 'cloud_agent_code_reviews',
+              fields: CLOUD_AGENT_CODE_REVIEW_FIELDS,
+              id,
+              row,
+            });
           }),
           nextCursor: nextKeyCursor(rows, input.limit, row => [
             row.most_significant_position,
@@ -2271,8 +2619,7 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
       },
     },
     {
-      name: 'cloud_agent_feedback',
-      warehouseTable: 'cloud_agent_feedback',
+      ...sourceAdapterIdentity('cloud_agent_feedback'),
       async readPage(input): Promise<SourcePage> {
         const [after] = keyCursorValues(input.cursor, 1);
         const rows: CloudAgentFeedbackRow[] = await warehouseQuery(
@@ -2301,8 +2648,7 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
       },
     },
     {
-      name: 'user_feedback',
-      warehouseTable: 'user_feedback',
+      ...sourceAdapterIdentity('user_feedback'),
       pageSize: USER_FEEDBACK_PAGE_SIZE,
       async readPage(input): Promise<SourcePage> {
         // Unreachable: `USER_ONLY_SOURCES` drops this source before an organization
@@ -2338,8 +2684,7 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
       },
     },
     {
-      name: 'system_prompt_prefix',
-      warehouseTable: 'system_prompt_prefix',
+      ...sourceAdapterIdentity('system_prompt_prefix'),
       async readPage(input): Promise<SourcePage> {
         const [afterId, afterSecondary] = keyCursorValues(input.cursor, 2);
         const rows: SystemPromptRow[] = await warehouseQuery(
@@ -2354,18 +2699,21 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
             // COALESCE in the query means this is '' rather than null on a personal row,
             // so the cursor always has a comparable value to carry forward.
             cursor_secondary: requiredString(row.cursor_secondary, 'cursor_secondary'),
-            system_prompt_prefix: nullableString(row.system_prompt_prefix, 'system_prompt_prefix'),
+            ...readFields(SYSTEM_PROMPT_FIELDS, row),
           }))
         );
         return {
-          records: rows.map(row => ({
-            source: 'system_prompt_prefix',
+          records: rows.flatMap(row => {
             // The prefix id repeats across the triple, so it cannot identify a row on
             // its own. The pair that orders the page does.
-            id: `${row.system_prompt_prefix_id}.${row.cursor_secondary}`,
-            field: 'system_prompt_prefix',
-            value: row.system_prompt_prefix,
-          })),
+            const id = `${row.system_prompt_prefix_id}.${row.cursor_secondary}`;
+            return fieldRecords({
+              source: 'system_prompt_prefix',
+              fields: SYSTEM_PROMPT_FIELDS,
+              id,
+              row,
+            });
+          }),
           nextCursor: nextKeyCursor(rows, input.limit, row => [
             row.system_prompt_prefix_id,
             row.cursor_secondary,
@@ -2374,8 +2722,7 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
       },
     },
     {
-      name: 'microdollar_usage_metadata',
-      warehouseTable: 'microdollar_usage_metadata',
+      ...sourceAdapterIdentity('microdollar_usage_metadata'),
       async readPage(input): Promise<SourcePage> {
         const [after] = keyCursorValues(input.cursor, 1);
         const rows: UserPromptRow[] = await warehouseQuery(
@@ -2384,23 +2731,24 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
         ).then(result =>
           result.map(row => ({
             id: requiredString(row.id, 'id'),
-            user_prompt_prefix: nullableString(row.user_prompt_prefix, 'user_prompt_prefix'),
+            ...readFields(USER_PROMPT_FIELDS, row),
           }))
         );
         return {
-          records: rows.map(row => ({
-            source: 'microdollar_usage_metadata',
-            id: row.id,
-            field: 'user_prompt_prefix',
-            value: row.user_prompt_prefix,
-          })),
+          records: rows.flatMap(row =>
+            fieldRecords({
+              source: 'microdollar_usage_metadata',
+              fields: USER_PROMPT_FIELDS,
+              id: row.id,
+              row,
+            })
+          ),
           nextCursor: nextKeyCursor(rows, input.limit, row => [row.id]),
         };
       },
     },
     {
-      name: 'code_indexing_manifest',
-      warehouseTable: 'code_indexing_manifest',
+      ...sourceAdapterIdentity('code_indexing_manifest'),
       async readPage(input): Promise<SourcePage> {
         const [after] = keyCursorValues(input.cursor, 1);
         const rows: CodeIndexingRow[] = await warehouseQuery(
@@ -2409,47 +2757,32 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
         ).then(result =>
           result.map(row => ({
             id: requiredString(row.id, 'id'),
-            // Nullable through `warehouseText` rather than `nullableString`, though all
-            // three are NOT NULL on the primary. The warehouse declares no constraints,
-            // and a strict mapper would spend the queue's retries on a value frozen in
-            // the snapshot. See the note on `warehouseText`.
-            project_id: warehouseText(row.project_id),
-            git_branch: warehouseText(row.git_branch),
-            file_path: warehouseText(row.file_path),
+            // The field readers are lenient through `warehouseText`, though all three are
+            // NOT NULL on the primary: the warehouse declares no constraints, and a strict
+            // mapper would spend the queue's retries on a value frozen in the snapshot. See
+            // the note on `warehouseText`.
+            ...readFields(CODE_INDEXING_MANIFEST_FIELDS, row),
           }))
         );
         return {
-          // Three records per manifest row, sharing the row's id, so a file and the
-          // branch and project it was indexed under stay groupable. `file_hash`,
-          // `chunk_count` and the line counts are deliberately not exported: they
-          // describe the index, not the person's work.
-          records: rows.flatMap(row => [
-            {
+          // Records per manifest row, sharing the row's id, so a file and the branch and
+          // project it was indexed under stay groupable. `file_hash`, `chunk_count` and
+          // the line counts are deliberately not exported: they describe the index, not
+          // the person's work.
+          records: rows.flatMap(row =>
+            fieldRecords({
               source: 'code_indexing_manifest',
+              fields: CODE_INDEXING_MANIFEST_FIELDS,
               id: row.id,
-              field: 'project_id',
-              value: row.project_id,
-            },
-            {
-              source: 'code_indexing_manifest',
-              id: row.id,
-              field: 'git_branch',
-              value: row.git_branch,
-            },
-            {
-              source: 'code_indexing_manifest',
-              id: row.id,
-              field: 'file_path',
-              value: row.file_path,
-            },
-          ]),
+              row,
+            })
+          ),
           nextCursor: nextKeyCursor(rows, input.limit, row => [row.id]),
         };
       },
     },
     {
-      name: 'code_indexing_search',
-      warehouseTable: 'code_indexing_search',
+      ...sourceAdapterIdentity('code_indexing_search'),
       pageSize: SEARCH_PAGE_SIZE,
       async readPage(input): Promise<SourcePage> {
         const [after] = keyCursorValues(input.cursor, 1);
@@ -2460,48 +2793,32 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
           result.map(row => ({
             id: requiredString(row.id, 'id'),
             // Every column here is NOT NULL on the primary, and the warehouse enforces
-            // none of that, so each mapper has to tolerate a NULL the source could never
+            // none of that, so each field reader tolerates a NULL the source could never
             // produce. What it does NOT have to tolerate is a wrong type: the loaded
             // column types still hold, so only the two text columns can carry something
-            // unexpected, and only they need the lenient reader.
-            project_id: warehouseText(row.project_id),
-            query: warehouseText(row.query),
-            // `jsonValue` rather than `warehouseText`: the column is jsonb, so the driver
-            // hands back a parsed object rather than text. Same handling as
-            // `app_builder_messages.data`, the export's other JSON payload.
-            metadata: jsonValue(row.metadata),
+            // unexpected, and only they need the lenient reader. `metadata` uses
+            // `jsonValue` because the column is jsonb, so the driver hands back a parsed
+            // object rather than text.
+            ...readFields(CODE_INDEXING_SEARCH_FIELDS, row),
           }))
         );
         return {
-          // Three records per search, sharing the row's id, so the query, the project it
-          // ran against and what it returned stay groupable as one search.
-          records: rows.flatMap(row => [
-            {
+          // Records per search, sharing the row's id, so the query, the project it ran
+          // against and what it returned stay groupable as one search.
+          records: rows.flatMap(row =>
+            fieldRecords({
               source: 'code_indexing_search',
+              fields: CODE_INDEXING_SEARCH_FIELDS,
               id: row.id,
-              field: 'project_id',
-              value: row.project_id,
-            },
-            {
-              source: 'code_indexing_search',
-              id: row.id,
-              field: 'query',
-              value: row.query,
-            },
-            {
-              source: 'code_indexing_search',
-              id: row.id,
-              field: 'metadata',
-              value: row.metadata,
-            },
-          ]),
+              row,
+            })
+          ),
           nextCursor: nextKeyCursor(rows, input.limit, row => [row.id]),
         };
       },
     },
     {
-      name: 'deployment_events',
-      warehouseTable: 'deployment_events',
+      ...sourceAdapterIdentity('deployment_events'),
       pageSize: DEPLOYMENT_EVENT_PAGE_SIZE,
       async readPage(input): Promise<SourcePage> {
         const [afterBuild, afterEvent] = keyCursorValues(input.cursor, 2);
@@ -2511,13 +2828,11 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
         ).then(result =>
           result.map(row => ({
             // The cursor pair, so both are read strictly: a page that could not say where
-            // it ended would silently restart the source rather than continue it.
-            build_id: requiredString(row.build_id, 'build_id'),
+            // it ended would silently restart the source rather than continue it. The
+            // remaining fields are LEFT JOIN results or unconstrained warehouse columns,
+            // so their readers are lenient. See the note on `warehouseText`.
+            ...readFields(DEPLOYMENT_EVENT_FIELDS, row),
             event_id: digitString(row.event_id, 'event_id'),
-            // Everything below is a LEFT JOIN result or an unconstrained warehouse
-            // column, so each is read leniently. See the note on `warehouseText`.
-            deployment_id: warehouseText(row.deployment_id),
-            payload: jsonValue(row.payload),
           }))
         );
         return {
@@ -2525,24 +2840,19 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
             // `event_id` is unique only within a build, so the pair identifies the event.
             // The same shape `cli_sessions` uses for its journal positions.
             const id = `${row.build_id}.${row.event_id}`;
-            return [
-              { source: 'deployment_events', id, field: 'build_id', value: row.build_id },
-              {
-                source: 'deployment_events',
-                id,
-                field: 'deployment_id',
-                value: row.deployment_id,
-              },
-              { source: 'deployment_events', id, field: 'payload', value: row.payload },
-            ];
+            return fieldRecords({
+              source: 'deployment_events',
+              fields: DEPLOYMENT_EVENT_FIELDS,
+              id,
+              row,
+            });
           }),
           nextCursor: nextKeyCursor(rows, input.limit, row => [row.build_id, row.event_id]),
         };
       },
     },
     {
-      name: 'source_embeddings',
-      warehouseTable: 'source_embeddings',
+      ...sourceAdapterIdentity('source_embeddings'),
       async readPage(input): Promise<SourcePage> {
         const [after] = keyCursorValues(input.cursor, 1);
         const rows: SourceEmbeddingRow[] = await warehouseQuery(
@@ -2551,39 +2861,24 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
         ).then(result =>
           result.map(row => ({
             id: requiredString(row.id, 'id'),
-            project_id: warehouseText(row.project_id),
-            file_path: warehouseText(row.file_path),
-            git_branch: warehouseText(row.git_branch),
+            ...readFields(SOURCE_EMBEDDING_FIELDS, row),
           }))
         );
         return {
-          records: rows.flatMap(row => [
-            {
+          records: rows.flatMap(row =>
+            fieldRecords({
               source: 'source_embeddings',
+              fields: SOURCE_EMBEDDING_FIELDS,
               id: row.id,
-              field: 'project_id',
-              value: row.project_id,
-            },
-            {
-              source: 'source_embeddings',
-              id: row.id,
-              field: 'file_path',
-              value: row.file_path,
-            },
-            {
-              source: 'source_embeddings',
-              id: row.id,
-              field: 'git_branch',
-              value: row.git_branch,
-            },
-          ]),
+              row,
+            })
+          ),
           nextCursor: nextKeyCursor(rows, input.limit, row => [row.id]),
         };
       },
     },
     {
-      name: 'security_findings',
-      warehouseTable: 'security_findings',
+      ...sourceAdapterIdentity('security_findings'),
       pageSize: SECURITY_FINDING_PAGE_SIZE,
       async readPage(input): Promise<SourcePage> {
         const [after] = keyCursorValues(input.cursor, 1);
@@ -2613,8 +2908,7 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
       },
     },
     {
-      name: 'usage_daily',
-      warehouseTable: 'usage_daily',
+      ...sourceAdapterIdentity('usage_daily'),
       async readPage(input): Promise<SourcePage> {
         const [afterOwner, afterCountry] = keyCursorValues(input.cursor, 2);
         const rows: UsageDailyRow[] = await warehouseQuery(
@@ -2623,16 +2917,18 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
         ).then(result =>
           result.map(row => ({
             cursor_owner: warehouseText(row.cursor_owner),
-            country_code: warehouseText(row.country_code),
+            ...readFields(USAGE_DAILY_FIELDS, row),
           }))
         );
         return {
-          records: rows.map(row => ({
-            source: 'usage_daily',
-            id: cursorKeyOrSentinel(row.country_code),
-            field: 'country_code',
-            value: row.country_code,
-          })),
+          records: rows.flatMap(row =>
+            fieldRecords({
+              source: 'usage_daily',
+              fields: USAGE_DAILY_FIELDS,
+              id: cursorKeyOrSentinel(row.country_code),
+              row,
+            })
+          ),
           nextCursor: nextKeyCursor(rows, input.limit, row => [
             cursorKeyOrSentinel(row.cursor_owner),
             cursorKeyOrSentinel(row.country_code),
@@ -2641,8 +2937,7 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
       },
     },
     {
-      name: 'microdollar_usage_hourly',
-      warehouseTable: 'microdollar_usage_hourly',
+      ...sourceAdapterIdentity('microdollar_usage_hourly'),
       async readPage(input): Promise<SourcePage> {
         const [afterOwner, afterProject, afterCountryId, afterCountry] = keyCursorValues(
           input.cursor,
@@ -2660,43 +2955,26 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
           ]
         ).then(result =>
           result.map(row => ({
-            project_id: warehouseText(row.project_id),
-            vercel_ip_country_id: warehouseIntegerText(row.vercel_ip_country_id),
-            vercel_ip_country: warehouseText(row.vercel_ip_country),
+            ...readFields(MICRODOLLAR_USAGE_HOURLY_FIELDS, row),
             key: [0, 1, 2, 3].map(index => requiredCursorValue(row[`key_${index}`])),
           }))
         );
         return {
           records: rows.flatMap(row => {
             const id = row.key.slice(1).join('|');
-            return [
-              {
-                source: 'microdollar_usage_hourly',
-                id,
-                field: 'project_id',
-                value: row.project_id,
-              },
-              {
-                source: 'microdollar_usage_hourly',
-                id,
-                field: 'vercel_ip_country_id',
-                value: row.vercel_ip_country_id,
-              },
-              {
-                source: 'microdollar_usage_hourly',
-                id,
-                field: 'vercel_ip_country',
-                value: row.vercel_ip_country,
-              },
-            ];
+            return fieldRecords({
+              source: 'microdollar_usage_hourly',
+              fields: MICRODOLLAR_USAGE_HOURLY_FIELDS,
+              id,
+              row,
+            });
           }),
           nextCursor: nextKeyCursor(rows, input.limit, row => row.key),
         };
       },
     },
     {
-      name: 'external_usage_daily',
-      warehouseTable: 'external_usage_daily',
+      ...sourceAdapterIdentity('external_usage_daily'),
       async readPage(input): Promise<SourcePage> {
         const [afterOwner, afterCountry] = keyCursorValues(input.cursor, 2);
         const rows: ExternalUsageDailyRow[] = await warehouseQuery(
@@ -2705,16 +2983,18 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
         ).then(result =>
           result.map(row => ({
             cursor_owner: warehouseText(row.cursor_owner),
-            geoip_country_code: warehouseText(row.geoip_country_code),
+            ...readFields(EXTERNAL_USAGE_DAILY_FIELDS, row),
           }))
         );
         return {
-          records: rows.map(row => ({
-            source: 'external_usage_daily',
-            id: cursorKeyOrSentinel(row.geoip_country_code),
-            field: 'geoip_country_code',
-            value: row.geoip_country_code,
-          })),
+          records: rows.flatMap(row =>
+            fieldRecords({
+              source: 'external_usage_daily',
+              fields: EXTERNAL_USAGE_DAILY_FIELDS,
+              id: cursorKeyOrSentinel(row.geoip_country_code),
+              row,
+            })
+          ),
           nextCursor: nextKeyCursor(rows, input.limit, row => [
             cursorKeyOrSentinel(row.cursor_owner),
             cursorKeyOrSentinel(row.geoip_country_code),
@@ -2723,8 +3003,7 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
       },
     },
     {
-      name: 'platform_integrations',
-      warehouseTable: 'platform_integrations',
+      ...sourceAdapterIdentity('platform_integrations'),
       async readPage(input): Promise<SourcePage> {
         const [after] = keyCursorValues(input.cursor, 1);
         const rows: PlatformIntegrationRow[] = await warehouseQuery(
@@ -2733,41 +3012,24 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
         ).then(result =>
           result.map(row => ({
             id: requiredString(row.id, 'id'),
-            platform: warehouseText(row.platform),
-            platform_account_login: warehouseText(row.platform_account_login),
-            // jsonb, so the driver returns a parsed value. Serialized whole: which
-            // repositories a connection reaches is the substance of it.
-            repositories: jsonValue(row.repositories),
+            ...readFields(PLATFORM_INTEGRATION_FIELDS, row),
           }))
         );
         return {
-          records: rows.flatMap(row => [
-            {
+          records: rows.flatMap(row =>
+            fieldRecords({
               source: 'platform_integrations',
+              fields: PLATFORM_INTEGRATION_FIELDS,
               id: row.id,
-              field: 'platform',
-              value: row.platform,
-            },
-            {
-              source: 'platform_integrations',
-              id: row.id,
-              field: 'platform_account_login',
-              value: row.platform_account_login,
-            },
-            {
-              source: 'platform_integrations',
-              id: row.id,
-              field: 'repositories',
-              value: row.repositories,
-            },
-          ]),
+              row,
+            })
+          ),
           nextCursor: nextKeyCursor(rows, input.limit, row => [row.id]),
         };
       },
     },
     {
-      name: 'microdollar_usage_journal',
-      warehouseTable: 'microdollar_usage_journal',
+      ...sourceAdapterIdentity('microdollar_usage_journal'),
       pageSize: MICRODOLLAR_JOURNAL_PAGE_SIZE,
       async readPage(input): Promise<SourcePage> {
         const [afterMost, afterLeast] = keyCursorValues(input.cursor, 2);
@@ -2776,8 +3038,7 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
           [subjectScopeValue(input.subject), afterMost, afterLeast, input.limit]
         ).then(result =>
           result.map(row => ({
-            payload_id: warehouseText(row.payload_id),
-            project_id: warehouseText(row.project_id),
+            ...readFields(MICRODOLLAR_JOURNAL_FIELDS, row),
             // The cursor pair, read strictly: a page that could not say where it ended
             // would restart the source rather than continue it.
             most_significant_position: digitString(
@@ -2795,20 +3056,12 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
             // The position pair identifies the event, not `payload_id`. Same shape as
             // `cli_sessions`, and for the reason set out on the query above.
             const id = `${row.most_significant_position}.${row.least_significant_position}`;
-            return [
-              {
-                source: 'microdollar_usage_journal',
-                id,
-                field: 'payload_id',
-                value: row.payload_id,
-              },
-              {
-                source: 'microdollar_usage_journal',
-                id,
-                field: 'project_id',
-                value: row.project_id,
-              },
-            ];
+            return fieldRecords({
+              source: 'microdollar_usage_journal',
+              fields: MICRODOLLAR_JOURNAL_FIELDS,
+              id,
+              row,
+            });
           }),
           nextCursor: nextKeyCursor(rows, input.limit, row => [
             row.most_significant_position,
@@ -2818,8 +3071,7 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
       },
     },
     {
-      name: 'impact_advocate_participants',
-      warehouseTable: 'impact_advocate_participants',
+      ...sourceAdapterIdentity('impact_advocate_participants'),
       async readPage(input): Promise<SourcePage> {
         // Unreachable: `USER_ONLY_SOURCES` drops this source before an organization
         // export reaches a read. A throw rather than an empty page, as with the other
@@ -2854,8 +3106,7 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
       },
     },
     {
-      name: 'orb_customer',
-      warehouseTable: 'orb_customer',
+      ...sourceAdapterIdentity('orb_customer'),
       async readPage(input): Promise<SourcePage> {
         // Unreachable: `USER_ONLY_SOURCES` drops this before an organization export
         // reaches a read. Orb has no notion of a Kilo organization.
@@ -2890,8 +3141,7 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
       },
     },
     {
-      name: 'int_microdollar_usage_enriched',
-      warehouseTable: 'int_microdollar_usage_enriched',
+      ...sourceAdapterIdentity('int_microdollar_usage_enriched'),
       async readPage(input): Promise<SourcePage> {
         const [after] = keyCursorValues(input.cursor, 1);
         const rows: UsageEnrichedRow[] = await warehouseQuery(
@@ -2920,8 +3170,7 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
       },
     },
     {
-      name: 'audiences',
-      warehouseTable: 'audiences',
+      ...sourceAdapterIdentity('audiences'),
       async readPage(input): Promise<SourcePage> {
         // Unreachable, on the same basis as `enrichment_data` below: no organization
         // reading of this table exists, so an empty page would answer a question the
@@ -2932,13 +3181,15 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
         const rows: AudienceRow[] = await warehouseQuery(audienceQuery.query, [
           subjectScopeValue(input.subject),
           input.limit,
-        ]).then(result => result.map(row => ({ email: warehouseText(row.email) })));
+        ]).then(result => result.map(row => readFields(AUDIENCE_FIELDS, row)));
         return {
-          records: rows.map(row => ({
-            source: 'audiences',
-            field: 'email',
-            value: row.email,
-          })),
+          records: rows.flatMap(row =>
+            fieldRecords({
+              source: 'audiences',
+              fields: AUDIENCE_FIELDS,
+              row,
+            })
+          ),
           // Always null: `kilo_user_id` is unique, so the scope predicate has already
           // returned everything this source holds for the subject. There is no second
           // page and no key left to page on.
@@ -2947,8 +3198,7 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
       },
     },
     {
-      name: 'enrichment_data',
-      warehouseTable: 'enrichment_data',
+      ...sourceAdapterIdentity('enrichment_data'),
       async readPage(input): Promise<SourcePage> {
         // Unreachable: `USER_ONLY_SOURCES` drops this source before an organization
         // export reaches a read. Kept as a throw rather than an empty page because the
@@ -2965,36 +3215,24 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
         ]).then(result =>
           result.map(row => ({
             id: requiredString(row.id, 'id'),
-            // Both are jsonb, so the driver hands back parsed objects. Serialized whole:
-            // a payload assembled about someone by a third party is exactly the thing an
-            // export exists to show them, and picking fields out of it would be this
-            // service deciding which parts they get to see.
-            github_enrichment_data: jsonValue(row.github_enrichment_data),
-            clay_enrichment_data: jsonValue(row.clay_enrichment_data),
+            ...readFields(ENRICHMENT_FIELDS, row),
           }))
         );
         return {
-          records: rows.flatMap(row => [
-            {
+          records: rows.flatMap(row =>
+            fieldRecords({
               source: 'enrichment_data',
+              fields: ENRICHMENT_FIELDS,
               id: row.id,
-              field: 'github_enrichment_data',
-              value: row.github_enrichment_data,
-            },
-            {
-              source: 'enrichment_data',
-              id: row.id,
-              field: 'clay_enrichment_data',
-              value: row.clay_enrichment_data,
-            },
-          ]),
+              row,
+            })
+          ),
           nextCursor: nextKeyCursor(rows, input.limit, row => [row.id]),
         };
       },
     },
     {
-      name: 'user_auth_provider',
-      warehouseTable: 'user_auth_provider',
+      ...sourceAdapterIdentity('user_auth_provider'),
       async readPage(input): Promise<SourcePage> {
         // Unreachable: `USER_ONLY_SOURCES` drops this source before an organization
         // export reaches a read. A throw rather than an empty page, for the same reason
@@ -3017,13 +3255,10 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
             // pairs on the two journals.
             provider: requiredString(row.provider, 'provider'),
             provider_account_id: requiredString(row.provider_account_id, 'provider_account_id'),
-            // Everything else takes the lenient warehouse reader: these columns are
-            // nullable and unconstrained here, and one odd cell is not worth failing an
-            // export against a frozen snapshot. See `warehouseText`.
-            email: warehouseText(row.email),
-            display_name: warehouseText(row.display_name),
-            avatar_url: warehouseText(row.avatar_url),
-            hosted_domain: warehouseText(row.hosted_domain),
+            // Every field takes its lenient warehouse reader from the map: these columns
+            // are nullable and unconstrained here, and one odd cell is not worth failing
+            // an export against a frozen snapshot. See `warehouseText`.
+            ...readFields(USER_AUTH_PROVIDER_FIELDS, row),
           }))
         );
         return {
@@ -3031,11 +3266,11 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
             // No record key: the pair that could serve as one was dropped from the
             // returned set, so two linked accounts supplying the same profile produce
             // indistinguishable records. The pair is still read, for the cursor.
-            return USER_AUTH_PROVIDER_FIELDS.map(field => ({
+            return fieldRecords({
               source: 'user_auth_provider',
-              field,
-              value: row[field],
-            }));
+              fields: USER_AUTH_PROVIDER_FIELDS,
+              row,
+            });
           }),
           nextCursor: nextKeyCursor(rows, input.limit, row => [
             row.provider,
@@ -3045,8 +3280,7 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
       },
     },
     {
-      name: 'contributor_champion_contributors',
-      warehouseTable: 'contributor_champion_contributors',
+      ...sourceAdapterIdentity('contributor_champion_contributors'),
       async readPage(input): Promise<SourcePage> {
         // Unreachable: `USER_ONLY_SOURCES` drops this source before an organization
         // export reaches a read. It has no organization column to answer with.
@@ -3079,8 +3313,7 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
       },
     },
     {
-      name: 'contributor_champion_events',
-      warehouseTable: 'contributor_champion_events',
+      ...sourceAdapterIdentity('contributor_champion_events'),
       async readPage(input): Promise<SourcePage> {
         if (input.subject.type !== 'user') {
           throw new Error('contributor_champion_events has no organization scope');
@@ -3112,8 +3345,7 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
       },
     },
     {
-      name: 'contributor_champion_memberships',
-      warehouseTable: 'contributor_champion_memberships',
+      ...sourceAdapterIdentity('contributor_champion_memberships'),
       async readPage(input): Promise<SourcePage> {
         if (input.subject.type !== 'user') {
           throw new Error('contributor_champion_memberships has no organization scope');
@@ -3145,8 +3377,7 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
       },
     },
     {
-      name: 'api_request_log_2',
-      warehouseTable: 'api_request_log_2',
+      ...sourceAdapterIdentity('api_request_log_2'),
       pageSize: API_REQUEST_LOG_PAGE_SIZE,
       async readPage(input): Promise<SourcePage> {
         const [after] = keyCursorValues(input.cursor, 1);
@@ -3156,10 +3387,7 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
         ).then(result =>
           result.map(row => ({
             id: requiredString(row.id, 'id'),
-            created_at: isoTimestamp(row.created_at, 'created_at'),
-            generation_id: nullableString(row.generation_id, 'generation_id'),
-            session_id: nullableString(row.session_id, 'session_id'),
-            requested_model: requiredString(row.requested_model, 'requested_model'),
+            ...readFields(API_REQUEST_LOG_FIELDS, row),
           }))
         );
         const payloads: ApiRequestLogPayload[] = [];
@@ -3172,30 +3400,12 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
           records: rows.flatMap((row, index) => {
             const payload = payloads[index] ?? EMPTY_API_REQUEST_LOG_PAYLOAD;
             return [
-              {
+              ...fieldRecords({
                 source: 'api_request_log_2',
+                fields: API_REQUEST_LOG_FIELDS,
                 id: row.id,
-                field: 'created_at',
-                value: row.created_at,
-              },
-              {
-                source: 'api_request_log_2',
-                id: row.id,
-                field: 'generation_id',
-                value: row.generation_id,
-              },
-              {
-                source: 'api_request_log_2',
-                id: row.id,
-                field: 'session_id',
-                value: row.session_id,
-              },
-              {
-                source: 'api_request_log_2',
-                id: row.id,
-                field: 'requested_model',
-                value: row.requested_model,
-              },
+                row,
+              }),
               {
                 source: 'api_request_log_2',
                 id: row.id,
@@ -3281,87 +3491,12 @@ export type SourceQueryDefinition = {
 };
 
 /**
- * Every owned-row warehouse source paired with its single-subject scoping predicate,
- * target table and read columns. All four fields come from the same query builder, so the
- * availability probe follows the query rather than a second hand-maintained list.
- *
  * The closed `ScopePredicate` type rejects a predicate outside `SCOPE_PREDICATES`.
  *
  * Each source appears twice, once per subject, and the two must not agree: a query
  * named `*OrgQuery` scoped on `kilo_user_id` would export the wrong rows to the wrong
  * requester, which is the failure these definitions are here to make visible.
  */
-const warehouseSourceDefinitions = {
-  projectUserQuery: projectQueries.user,
-  projectOrgQuery: projectQueries.organization,
-  messageUserQuery: messageQueries.user,
-  messageOrgQuery: messageQueries.organization,
-  cliSessionUserQuery: cliSessionQueries.user,
-  cliSessionOrgQuery: cliSessionQueries.organization,
-  cliSessionsV2UserQuery: cliSessionsV2Queries.user,
-  cliSessionsV2OrgQuery: cliSessionsV2Queries.organization,
-  sessionClosedTurnsUserQuery: sessionClosedTurnsQueries.user,
-  sessionClosedTurnsOrgQuery: sessionClosedTurnsQueries.organization,
-  cloudAgentCodeReviewUserQuery: cloudAgentCodeReviewQueries.user,
-  cloudAgentCodeReviewOrgQuery: cloudAgentCodeReviewQueries.organization,
-  cloudAgentFeedbackUserQuery: cloudAgentFeedbackQueries.user,
-  // No org counterpart, deliberately. See `USER_ONLY_SOURCES`.
-  userFeedbackUserQuery: userFeedbackQuery,
-  cloudAgentFeedbackOrgQuery: cloudAgentFeedbackQueries.organization,
-  systemPromptUserQuery: systemPromptQueries.user,
-  systemPromptOrgQuery: systemPromptQueries.organization,
-  userPromptUserQuery: userPromptQueries.user,
-  userPromptOrgQuery: userPromptQueries.organization,
-  codeIndexingUserQuery: codeIndexingQueries.user,
-  codeIndexingOrgQuery: codeIndexingQueries.organization,
-  codeIndexingSearchUserQuery: codeIndexingSearchQueries.user,
-  codeIndexingSearchOrgQuery: codeIndexingSearchQueries.organization,
-  deploymentEventUserQuery: deploymentEventQueries.user,
-  deploymentEventOrgQuery: deploymentEventQueries.organization,
-  // No org counterpart, deliberately. See `enrichmentQuery` and `USER_ONLY_SOURCES`.
-  enrichmentUserQuery: enrichmentQuery,
-  // No org counterpart either. See `audienceQuery` and `USER_ONLY_SOURCES`.
-  audienceUserQuery: audienceQuery,
-  usageEnrichedUserQuery: usageEnrichedQueries.user,
-  usageEnrichedOrgQuery: usageEnrichedQueries.organization,
-  // No org counterpart: Orb has no notion of a Kilo organization.
-  orbCustomerUserQuery: orbCustomerQuery,
-  // No org counterpart, deliberately. See `impactAdvocateParticipantQuery` and
-  // `USER_ONLY_SOURCES`.
-  impactAdvocateParticipantUserQuery: impactAdvocateParticipantQuery,
-  microdollarJournalUserQuery: microdollarJournalQueries.user,
-  microdollarJournalOrgQuery: microdollarJournalQueries.organization,
-  securityFindingUserQuery: securityFindingQueries.user,
-  securityFindingOrgQuery: securityFindingQueries.organization,
-  sourceEmbeddingUserQuery: sourceEmbeddingQueries.user,
-  sourceEmbeddingOrgQuery: sourceEmbeddingQueries.organization,
-  platformIntegrationUserQuery: platformIntegrationQueries.user,
-  platformIntegrationOrgQuery: platformIntegrationQueries.organization,
-  externalUsageDailyUserQuery: externalUsageDailyQueries.user,
-  externalUsageDailyOrgQuery: externalUsageDailyQueries.organization,
-  microdollarUsageHourlyUserQuery: microdollarUsageHourlyQueries.user,
-  microdollarUsageHourlyOrgQuery: microdollarUsageHourlyQueries.organization,
-  usageDailyUserQuery: usageDailyQueries.user,
-  usageDailyOrgQuery: usageDailyQueries.organization,
-  // No org counterpart, deliberately. See `userAuthProviderQuery` and `USER_ONLY_SOURCES`.
-  userAuthProviderUserQuery: userAuthProviderQuery,
-  // No org counterparts, deliberately. See USER_ONLY_SOURCES.
-  contributorChampionContributorUserQuery: contributorChampionContributorQuery,
-  contributorChampionEventUserQuery: contributorChampionEventQuery,
-  contributorChampionMembershipUserQuery: contributorChampionMembershipQuery,
-  apiRequestLogUserQuery: apiRequestLogQueries.user,
-  apiRequestLogOrgQuery: apiRequestLogQueries.organization,
-} as const satisfies Record<string, SourceQueryDefinition>;
-
-/**
- * Every source query paired with its single-subject scoping predicate, including the
- * profile row that is not an owned-row warehouse query.
- */
-export const sourceQueryDefinitions = {
-  ...warehouseSourceDefinitions,
-  warehouseProfileQuery,
-} as const satisfies Record<string, SourceQueryDefinition>;
-
 function pickDefinitionField<
   Definitions extends Record<string, SourceQueryDefinition>,
   Field extends keyof SourceQueryDefinition,

@@ -1,0 +1,7 @@
+{
+  "jsPlugins": [{ "name": "unique-constraint-cause-chain", "specifier": "../index.ts" }],
+  "categories": { "correctness": "off" },
+  "rules": {
+    "unique-constraint-cause-chain/require-cause-chain-inspection": "error"
+  }
+}

@@ -6,6 +6,7 @@ import { GitHubApiError, redactedRepoRef } from './log-redaction.js';
 import {
   MAX_DEPENDABOT_ALERT_PAGES,
   MAX_DEPENDABOT_ALERTS_PER_REPO,
+  SECURITY_SYNC_OWNER_BUDGET_MS,
   fetchAllDependabotAlerts,
   getOwnerConfig,
   isFindingEligibleForAutoAnalysis,
@@ -1772,6 +1773,39 @@ describe('Worker GitHub auth-invalid sync', () => {
       title: 'Contact [redacted-email] or [redacted-email] about lodash',
     });
     expect(auditRows[0]?.finding_snapshot).not.toHaveProperty('dependabot_html_url');
+  });
+
+  it('chunks three slow repositories under the owner budget after two completions', async () => {
+    const { db, sets } = createFakeDb({
+      repositories: ['acme/widgets', 'acme/api', 'acme/web'],
+    });
+    const gitTokenService = createGitTokenService();
+    let now = 1_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const fetchStub = stubFetch(() => {
+      now += 70_000;
+      return new Response(JSON.stringify([]), { status: 200 });
+    });
+
+    await expect(
+      syncOwner({
+        db: db as never,
+        gitTokenService,
+        owner: { userId: 'user-1' },
+        runId: 'run-owner-budget',
+        budgetMs: SECURITY_SYNC_OWNER_BUDGET_MS,
+      })
+    ).resolves.toMatchObject({
+      exhaustedBudget: true,
+      remainingRepoCount: 1,
+    });
+
+    expect(fetchStub).toHaveBeenCalledTimes(2);
+    const writeIndex = sets.findIndex(entry => runtimeStateSqlText(entry).includes('jsonb_agg'));
+    expect(writeIndex).toBeGreaterThanOrEqual(0);
+    const writeSql = runtimeStateSqlText(sets[writeIndex] ?? {});
+    expect(writeSql).toContain('"completedRepos":["acme/widgets","acme/api"]');
+    expect(writeSql).not.toContain('last_synced_at');
   });
 
   it('stops after the first repository when the owner budget is already exhausted', async () => {

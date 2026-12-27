@@ -7,10 +7,15 @@ import { LIVE_ACTIVITY_RELEVANCE } from './push-presentation';
 import {
   aggregateLiveActivityRelevance,
   buildSessionLiveActivityContentState,
+  sessionCardStaleAtMs,
+  sessionCardStaleAtSeconds,
   sessionLiveActivityRelevance,
   sessionLiveActivityTitle,
 } from './session-live-activity';
-import { sessionLiveActivityContentStateSchema } from './session-live-content';
+import {
+  SESSION_CARD_QUIET_AFTER_MS,
+  sessionLiveActivityContentStateSchema,
+} from './session-live-content';
 
 const options = {
   approvalKey: 'a'.repeat(64),
@@ -477,6 +482,55 @@ describe('buildSessionLiveActivityContentState', () => {
     } finally {
       parse.mockRestore();
     }
+  });
+});
+
+describe('sessionCardStaleAtMs', () => {
+  const defaultStaleAtMs = Date.parse('2026-10-12T10:30:00.000Z');
+
+  it('keeps the default window for non-running cards', () => {
+    expect(
+      sessionCardStaleAtMs(
+        { statusKind: 'idle', lastActivityAt: '2026-10-12T09:59:00.000Z' },
+        defaultStaleAtMs
+      )
+    ).toBe(defaultStaleAtMs);
+  });
+
+  it('keeps the default window when last activity is missing or invalid', () => {
+    expect(sessionCardStaleAtMs({ statusKind: 'running' }, defaultStaleAtMs)).toBe(
+      defaultStaleAtMs
+    );
+    expect(
+      sessionCardStaleAtMs(
+        { statusKind: 'running', lastActivityAt: 'not a date' },
+        defaultStaleAtMs
+      )
+    ).toBe(defaultStaleAtMs);
+  });
+
+  it('ends a running card at the quiet deadline after its last activity', () => {
+    const lastActivityAt = '2026-10-12T09:59:00.000Z';
+    expect(sessionCardStaleAtMs({ statusKind: 'running', lastActivityAt }, defaultStaleAtMs)).toBe(
+      Date.parse(lastActivityAt) + SESSION_CARD_QUIET_AFTER_MS
+    );
+  });
+
+  it('caps a running card at the default stale window', () => {
+    const lastActivityAt = '2026-10-12T10:28:00.000Z';
+    expect(sessionCardStaleAtMs({ statusKind: 'running', lastActivityAt }, defaultStaleAtMs)).toBe(
+      defaultStaleAtMs
+    );
+  });
+
+  it('converts the shared deadline to Unix seconds for server pushes', () => {
+    const lastActivityAt = '2026-10-12T09:59:00.000Z';
+    expect(
+      sessionCardStaleAtSeconds({ statusKind: 'running', lastActivityAt }, defaultStaleAtMs / 1000)
+    ).toBe(Math.floor((Date.parse(lastActivityAt) + SESSION_CARD_QUIET_AFTER_MS) / 1000));
+    expect(sessionCardStaleAtSeconds({ statusKind: 'idle' }, defaultStaleAtMs / 1000)).toBe(
+      defaultStaleAtMs / 1000
+    );
   });
 });
 

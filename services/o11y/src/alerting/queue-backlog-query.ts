@@ -1,11 +1,6 @@
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { z } from 'zod';
-import {
-  MONITORED_QUEUE_ID,
-  MONITORED_QUEUE_NAME,
-  MONITORED_QUEUE_RUNBOOK,
-  type QueueBacklogMetrics,
-} from './queue-backlog';
+import type { QueueBacklogMetrics } from './queue-backlog';
 import { readO11ySecret, type O11ySecretsEnv } from '../secrets';
 
 type QueryEnv = O11ySecretsEnv & {
@@ -33,8 +28,8 @@ const CF_API_BASE = 'https://api.cloudflare.com/client/v4';
 
 export async function queryQueueBacklog(
   env: QueryEnv,
-  fetchFn: FetchFn = fetch,
-  queueId: string = MONITORED_QUEUE_ID,
+  fetchFn: FetchFn,
+  queueId: string,
   ctx?: SecretsExecutionContext
 ): Promise<QueueBacklogMetrics> {
   const token = await readO11ySecret(env, 'O11Y_CF_CONTAINERS_API_TOKEN', ctx);
@@ -64,13 +59,6 @@ export async function queryQueueBacklog(
 
   return {
     queueId,
-    ...(queueId === MONITORED_QUEUE_ID
-      ? {
-          queueName: MONITORED_QUEUE_NAME,
-          runbookUrl: MONITORED_QUEUE_RUNBOOK,
-          pageOnlyMetadata: true,
-        }
-      : {}),
     backlogCount: parsed.result.backlog_count,
     backlogBytes: parsed.result.backlog_bytes,
     oldestMessageTimestamp,

@@ -1,11 +1,10 @@
 import 'server-only';
-import { and, eq, isNull, sql } from 'drizzle-orm';
+import { and, eq, isNull } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { NextResponse } from 'next/server';
 import {
   kilocode_users,
   organization_memberships,
-  organization_service_accounts,
   organization_user_limits,
   organization_user_usage,
   organizations,
@@ -15,6 +14,11 @@ import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { withGatewayOAuthChallenge } from '@kilocode/web-shared/lib/ai-gateway/oauth-discovery';
 import {
   accountBalanceMicrodollars,
+  dailyAllowanceLimitJoinCondition,
+  dailyAllowanceUsageJoinCondition,
+  isMemberBalanceEligibleRole,
+  monthlyAllowanceLimitJoinCondition,
+  monthlyAllowanceUsageJoinCondition,
   organizationMemberBalance,
 } from '@kilocode/worker-utils/account-access';
 import {
@@ -81,9 +85,6 @@ export async function handleGatewayProfileRequest(
           directRole: organization_memberships.role,
           inheritedRole: parentOrganizationMembershipsTable.role,
           isBot: kilocode_users.is_bot,
-          serviceAccountId: organization_service_accounts.id,
-          serviceAccountStatus: organization_service_accounts.status,
-          serviceAccountDeletedAt: organization_service_accounts.deleted_at,
           microdollar_limit: dailyMemberLimit.microdollar_limit,
           microdollar_usage: dailyMemberUsage.microdollar_usage,
           monthly_microdollar_limit: monthlyMemberLimit.microdollar_limit,
@@ -98,49 +99,15 @@ export async function handleGatewayProfileRequest(
           })
         )
         .leftJoin(kilocode_users, eq(kilocode_users.id, user.id))
-        .leftJoin(
-          organization_service_accounts,
-          and(
-            eq(organization_service_accounts.kilo_user_id, user.id),
-            eq(organization_service_accounts.organization_id, organizations.id)
-          )
-        )
-        .leftJoin(
-          dailyMemberLimit,
-          and(
-            eq(dailyMemberLimit.organization_id, organizations.id),
-            eq(dailyMemberLimit.kilo_user_id, user.id),
-            eq(dailyMemberLimit.limit_type, 'daily')
-          )
-        )
-        .leftJoin(
-          dailyMemberUsage,
-          and(
-            eq(dailyMemberUsage.organization_id, organizations.id),
-            eq(dailyMemberUsage.kilo_user_id, user.id),
-            eq(dailyMemberUsage.limit_type, 'daily'),
-            eq(dailyMemberUsage.usage_date, sql`(now() AT TIME ZONE 'UTC')::date`)
-          )
-        )
+        .leftJoin(dailyMemberLimit, dailyAllowanceLimitJoinCondition(dailyMemberLimit, user.id))
+        .leftJoin(dailyMemberUsage, dailyAllowanceUsageJoinCondition(dailyMemberUsage, user.id))
         .leftJoin(
           monthlyMemberLimit,
-          and(
-            eq(monthlyMemberLimit.organization_id, organizations.id),
-            eq(monthlyMemberLimit.kilo_user_id, user.id),
-            eq(monthlyMemberLimit.limit_type, 'monthly')
-          )
+          monthlyAllowanceLimitJoinCondition(monthlyMemberLimit, user.id)
         )
         .leftJoin(
           monthlyMemberUsage,
-          and(
-            eq(monthlyMemberUsage.organization_id, organizations.id),
-            eq(monthlyMemberUsage.kilo_user_id, user.id),
-            eq(monthlyMemberUsage.limit_type, 'monthly'),
-            eq(
-              monthlyMemberUsage.usage_date,
-              sql`date_trunc('month', now() AT TIME ZONE 'UTC')::date`
-            )
-          )
+          monthlyAllowanceUsageJoinCondition(monthlyMemberUsage, user.id)
         )
         .leftJoin(parentOrganizationsTable, parentOrganizationJoinCondition())
         .leftJoin(
@@ -157,13 +124,9 @@ export async function handleGatewayProfileRequest(
       }
       // An active direct non-billing_manager member (or active service account) spends within
       // their member allowance; billing_manager and inherited parent members read the full
-      // organization ledger balance.
-      const hasDirectMemberBalance =
-        row.directRole !== null &&
-        row.directRole !== 'billing_manager' &&
-        (row.serviceAccountId === null ||
-          (row.serviceAccountStatus === 'active' && row.serviceAccountDeletedAt === null));
-      if (hasDirectMemberBalance) {
+      // organization ledger balance. The membership join already excludes inactive and
+      // soft-deleted service accounts.
+      if (isMemberBalanceEligibleRole(row.directRole)) {
         balanceMicrodollars = organizationMemberBalance({
           total_microdollars_acquired: row.total_microdollars_acquired,
           microdollars_used: row.microdollars_used,

@@ -46,6 +46,7 @@ import {
   useSecurityAgentSettingsRedirect,
   useSettingsBackGuard,
 } from '@/lib/hooks/use-settings-back-guard';
+import { useInvalidateSecurityAgentRepositoryCount } from '@/lib/hooks/use-invalidate-security-agent-repository-count';
 import {
   useRetrySecurityAgentConfig,
   useRetrySecurityAgentRepositories,
@@ -240,6 +241,7 @@ export function RepositorySettingsScreen({ scope }: Readonly<{ scope: string }>)
   const settingsRecovery = useRetrySecurityAgentSettings(scope);
   const config = useSecurityAgentConfig(scope);
   const repositories = useSecurityAgentRepositories(scope);
+  const invalidateRepositoryCount = useInvalidateSecurityAgentRepositoryCount(scope);
   // Independent of the config read: starting it here rather than inside the
   // card below lets it run in parallel with config and repositories instead of
   // waiting for the config gate to open.
@@ -425,7 +427,7 @@ export function RepositorySettingsScreen({ scope }: Readonly<{ scope: string }>)
       { page: 'github-app', ...(orgId ? { organizationId: orgId } : {}) },
       { label: t('securityAgent.repositories.githubAppSettings') }
     );
-    await repositories.refetch();
+    await Promise.all([repositories.refetch(), invalidateRepositoryCount()]);
   };
 
   // Everything above the rows (permission note, mode choice, and — in selected

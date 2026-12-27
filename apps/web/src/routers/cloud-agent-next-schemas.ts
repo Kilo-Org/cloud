@@ -1,6 +1,10 @@
 import { setupCommandsSchema } from '@kilocode/cloud-agent-profile/setup-script';
 import * as z from 'zod';
-import { permissionResponseSchema } from '@kilocode/app-shared/cloud-agent';
+import {
+  permissionResponseSchema,
+  pullRequestSummaryStateSchema,
+  workspaceReviewDecisionSchema,
+} from '@kilocode/app-shared/cloud-agent';
 import { egressPolicySchema } from '@kilocode/worker-utils/egress-allowlist';
 import { createEncryptedEnvelopeSchema } from '@kilocode/encryption/gcp-kms';
 import { MAX_SESSION_ENV_VAR_VALUE_LENGTH } from '@kilocode/app-shared/agent-profile';
@@ -23,7 +27,24 @@ import {
   cloudToolPartDetailInputSchema,
   cloudToolPartDetailWireSchema,
 } from '@kilocode/cloud-agent-sdk/tool-part-detail';
-import { SandboxStatusSessionIdSchema } from '@cloud-agent-shared/sandbox-status';
+import {
+  SandboxLifecycleStatusSchema,
+  SandboxProviderLabelSchema,
+  SandboxStatusDetailCodeSchema,
+  SandboxStatusSessionIdSchema,
+} from '@cloud-agent-shared/sandbox-status';
+import {
+  getHostedWorkspaceChangeFileInput,
+  getHostedWorkspaceChangeFileOutput as baseGetHostedWorkspaceChangeFileNextOutputSchema,
+  getHostedWorkspaceChangesInput,
+  getHostedWorkspaceChangesOutput as baseGetHostedWorkspaceChangesNextOutputSchema,
+  getHostedWorkspacePullRequestFileInput,
+  getHostedWorkspacePullRequestFileOutput as baseGetHostedWorkspacePullRequestFileNextOutputSchema,
+  getHostedWorkspacePullRequestInput,
+  getHostedWorkspacePullRequestOutput as baseGetHostedWorkspacePullRequestNextOutputSchema,
+  refreshHostedWorkspaceChangesOutput as baseRefreshHostedWorkspaceChangesNextOutputSchema,
+} from '@cloud-agent-shared/hosted-workspace-changes';
+import { canonicalOrganizationUuidSchema } from '@cloud-agent-shared/organization-id';
 import { SESSION_ID_RE } from '@cloud-agent-shared/protocol';
 import {
   terminalPtyIdSchema,
@@ -56,8 +77,11 @@ import { selectableSandboxAllocationInputSchema } from '@kilocode/worker-utils/s
 import {
   clientKiloSessionIdSchema,
   cloudAgentWorktreeIdSchema,
+  hostedWorkspacePullRequestRefreshStatusSchema,
   MESSAGE_ID_PATTERN,
   sessionIdSchema as kiloSessionIdSchema,
+  validateCloudAgentRootSessionsCursor,
+  validateCloudAgentWorkspacesCursor,
 } from '@kilocode/session-ingest-contracts';
 import { worktreeFileQuerySchema } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
 import { worktreeBranchOperationResultSchema } from '@kilocode/worker-utils/cloud-agent-worktree-operations';
@@ -897,3 +921,408 @@ export const baseInitiateSessionNextOutputSchema = z.object({
   messageId: messageIdNextSchema,
   delivery: z.enum(['sent', 'queued']),
 });
+
+// ── Hosted workspace and turn procedures ────────────────────────────────────
+
+export {
+  baseGetHostedWorkspaceChangesNextOutputSchema,
+  baseRefreshHostedWorkspaceChangesNextOutputSchema,
+  baseGetHostedWorkspaceChangeFileNextOutputSchema,
+  baseGetHostedWorkspacePullRequestNextOutputSchema,
+  baseGetHostedWorkspacePullRequestFileNextOutputSchema,
+};
+
+const hostedWorkspaceOrganizationField = {
+  organizationId: canonicalOrganizationUuidSchema,
+};
+
+const hostedWorkspaceGitHubRepositorySchema = z
+  .string()
+  .regex(/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/, 'Invalid repository format');
+
+const hostedWorkspacePullRequestCountSchema = z.number().int().nonnegative();
+
+export const hostedSessionSummarySchema = z
+  .object({
+    kiloSessionId: kiloSessionIdSchema,
+    cloudAgentSessionId: z.string().min(1),
+    workspaceId: cloudAgentWorktreeIdSchema.nullable(),
+    userId: z.string().min(1),
+    organizationId: z.string().nullable(),
+    title: z.string().max(512).nullable(),
+    gitUrl: z.string().max(2048).nullable(),
+    gitBranch: z.string().max(512).nullable(),
+    profileId: z.string().nullable(),
+    createdOnPlatform: z.string().min(1),
+    created: z.number().int().nonnegative(),
+    updated: z.number().int().nonnegative(),
+  })
+  .strict();
+
+const hostedWorkspaceSessionSummarySchema = hostedSessionSummarySchema.extend({
+  workspaceId: cloudAgentWorktreeIdSchema,
+});
+
+const workspacePullRequestChecksSchema = z
+  .object({
+    total: hostedWorkspacePullRequestCountSchema,
+    passed: hostedWorkspacePullRequestCountSchema,
+    failed: hostedWorkspacePullRequestCountSchema,
+    pending: hostedWorkspacePullRequestCountSchema,
+    skipped: hostedWorkspacePullRequestCountSchema,
+    unknown: hostedWorkspacePullRequestCountSchema,
+    complete: z.boolean(),
+    available: z.boolean(),
+  })
+  .strict();
+
+const workspacePullRequestSummarySchema = z
+  .object({
+    url: z.string().min(1).max(2048),
+    number: z.number().int().positive(),
+    state: pullRequestSummaryStateSchema,
+    title: z.string().max(1024).nullable(),
+    headSha: z
+      .string()
+      .regex(/^[a-f\d]{40}$/i)
+      .nullable(),
+    lastSyncedAt: z.string().min(1),
+    review: z
+      .object({
+        decision: workspaceReviewDecisionSchema.nullable(),
+        available: z.boolean(),
+        pending: z.boolean(),
+      })
+      .strict(),
+    checks: workspacePullRequestChecksSchema,
+    conversations: z
+      .object({
+        unresolved: hostedWorkspacePullRequestCountSchema.nullable(),
+        complete: z.boolean(),
+      })
+      .strict(),
+    mergeability: z
+      .object({
+        mergeable: z.boolean().nullable(),
+        state: z.string().max(100).nullable(),
+        complete: z.boolean(),
+      })
+      .strict(),
+    partial: z.boolean(),
+    unavailable: z.array(z.enum(['checks', 'statuses', 'reviews'])),
+  })
+  .strict();
+
+export const hostedWorkspaceSummarySchema = z
+  .object({
+    workspaceId: cloudAgentWorktreeIdSchema,
+    userId: z.string().min(1),
+    organizationId: z.string().nullable(),
+    name: z.string().nullable(),
+    repositoryProvider: z.enum(['github', 'gitlab', 'bitbucket', 'git']).nullable(),
+    gitUrl: z.string().max(2048).nullable(),
+    gitBranch: z.string().max(512).nullable(),
+    profileId: z.string().nullable(),
+    pullRequest: workspacePullRequestSummarySchema.nullable(),
+    deletionState: z.enum(['active', 'deleting', 'deleted']),
+    created: z.number().int().nonnegative(),
+    updated: z.number().int().nonnegative(),
+    lastActivity: z.number().int().nonnegative(),
+    sessions: z.array(hostedWorkspaceSessionSummarySchema),
+    nextSessionCursor: z
+      .string()
+      .min(1)
+      .max(256)
+      .refine(validateCloudAgentRootSessionsCursor)
+      .nullable(),
+  })
+  .strict();
+
+export const baseListHostedWorkspacesNextSchema = z
+  .object({
+    limit: z.number().int().min(1).max(50).default(50),
+    sessionLimit: z.number().int().min(1).max(100).default(10),
+    cursor: z
+      .string()
+      .min(1)
+      .max(256)
+      .refine(validateCloudAgentWorkspacesCursor, 'Invalid hosted workspaces cursor')
+      .optional(),
+    repositoryUrl: z.string().min(1).max(2048).optional(),
+  })
+  .strict();
+
+export const organizationListHostedWorkspacesNextSchema = baseListHostedWorkspacesNextSchema
+  .extend(hostedWorkspaceOrganizationField)
+  .strict();
+
+export const baseListHostedWorkspacesNextOutputSchema = z
+  .object({
+    items: z.array(hostedWorkspaceSummarySchema),
+    nextCursor: z.string().min(1).max(256).refine(validateCloudAgentWorkspacesCursor).nullable(),
+  })
+  .strict();
+
+export const baseGetHostedWorkspaceNextSchema = z
+  .object({
+    workspaceId: cloudAgentWorktreeIdSchema,
+    sessionLimit: z.number().int().min(1).max(100).default(100),
+    sessionCursor: z
+      .string()
+      .min(1)
+      .max(256)
+      .refine(validateCloudAgentRootSessionsCursor, 'Invalid hosted sessions cursor')
+      .optional(),
+  })
+  .strict();
+
+export const organizationGetHostedWorkspaceNextSchema = baseGetHostedWorkspaceNextSchema
+  .extend(hostedWorkspaceOrganizationField)
+  .strict();
+
+export const baseGetHostedWorkspaceNextOutputSchema = hostedWorkspaceSummarySchema.nullable();
+
+const hostedWorkspaceBillingSubjectSchema = z
+  .object({ type: z.enum(['user', 'org']), id: z.string().min(1).max(256) })
+  .strict();
+
+const hostedWorkspaceBillingActorSchema = z
+  .object({ type: z.enum(['user', 'bot']), id: z.string().min(1).max(256) })
+  .strict();
+
+export const baseGetHostedWorkspaceStatusNextSchema = z
+  .object({ workspaceId: cloudAgentWorktreeIdSchema })
+  .strict();
+
+export const organizationGetHostedWorkspaceStatusNextSchema = baseGetHostedWorkspaceStatusNextSchema
+  .extend(hostedWorkspaceOrganizationField)
+  .strict();
+
+export const baseGetHostedWorkspaceStatusNextOutputSchema = z
+  .object({
+    workspaceId: cloudAgentWorktreeIdSchema,
+    userId: z.string().min(1),
+    organizationId: z.string().nullable(),
+    deletionState: z.enum(['active', 'deleting', 'deleted']),
+    observedAt: z.number().int().nonnegative(),
+    compute: z
+      .object({
+        status: SandboxLifecycleStatusSchema,
+        detailCode: SandboxStatusDetailCodeSchema,
+        provider: SandboxProviderLabelSchema,
+        observedAt: z.number().int().nonnegative(),
+        estimatedSleepAt: z.number().int().nonnegative().nullable(),
+      })
+      .strict(),
+    activity: z
+      .object({
+        activeSessionCount: z.number().int().nonnegative(),
+        hasActiveTurn: z.boolean(),
+      })
+      .strict(),
+    wakeOnInput: z
+      .object({
+        available: z.boolean(),
+        blockedReason: z
+          .enum(['deleting', 'deleted', 'billing_blocked', 'billing_status_unavailable'])
+          .nullable(),
+      })
+      .strict(),
+    billing: z
+      .object({
+        payer: hostedWorkspaceBillingSubjectSchema.nullable(),
+        actor: hostedWorkspaceBillingActorSchema.nullable(),
+        onBehalfOf: hostedWorkspaceBillingSubjectSchema.nullable(),
+        sku: z.string().min(1).max(128).nullable(),
+        blocked: z.boolean().nullable(),
+        enforcementRequested: z.boolean(),
+        intervalStartedAt: z.number().int().nonnegative().nullable(),
+        rate: z
+          .object({
+            rateCentsPerSecond: z.string().min(1).max(32),
+            estimatedHourlyMicrodollars: z.number().int().nonnegative(),
+          })
+          .strict()
+          .nullable(),
+      })
+      .strict(),
+    deletion: z
+      .object({
+        started: z.boolean(),
+        completed: z.boolean(),
+        startedAt: z.number().int().nonnegative().nullable(),
+        phase: z.enum(['not_started', 'runtime_cleanup', 'finalizing', 'completed']),
+        sessionCount: z.number().int().nonnegative(),
+        runtimeLocationCount: z.number().int().nonnegative(),
+        completedRuntimeLocationCount: z.number().int().nonnegative(),
+        remainingRuntimeLocationCount: z.number().int().nonnegative(),
+        deletedSessionIds: z.array(z.string().min(1)),
+      })
+      .strict(),
+  })
+  .strict();
+
+export const baseGetHostedWorkspaceChangesNextSchema = getHostedWorkspaceChangesInput
+  .omit({ kilocodeOrganizationId: true })
+  .strict();
+
+export const organizationGetHostedWorkspaceChangesNextSchema =
+  baseGetHostedWorkspaceChangesNextSchema.extend(hostedWorkspaceOrganizationField).strict();
+
+export const baseRefreshHostedWorkspaceChangesNextSchema = baseGetHostedWorkspaceChangesNextSchema;
+
+export const organizationRefreshHostedWorkspaceChangesNextSchema =
+  organizationGetHostedWorkspaceChangesNextSchema;
+
+export const baseGetHostedWorkspaceChangeFileNextSchema = getHostedWorkspaceChangeFileInput
+  .omit({ kilocodeOrganizationId: true })
+  .strict();
+
+export const organizationGetHostedWorkspaceChangeFileNextSchema =
+  baseGetHostedWorkspaceChangeFileNextSchema.extend(hostedWorkspaceOrganizationField).strict();
+
+export const baseGetHostedWorkspacePullRequestNextSchema = getHostedWorkspacePullRequestInput
+  .omit({ kilocodeOrganizationId: true })
+  .strict();
+
+export const organizationGetHostedWorkspacePullRequestNextSchema =
+  baseGetHostedWorkspacePullRequestNextSchema.extend(hostedWorkspaceOrganizationField).strict();
+
+export const baseRefreshHostedWorkspacePullRequestNextSchema = z
+  .object({ workspaceId: cloudAgentWorktreeIdSchema })
+  .strict();
+
+export const organizationRefreshHostedWorkspacePullRequestNextSchema =
+  baseRefreshHostedWorkspacePullRequestNextSchema.extend(hostedWorkspaceOrganizationField).strict();
+
+export const baseRefreshHostedWorkspacePullRequestNextOutputSchema = z
+  .object({
+    workspaceId: cloudAgentWorktreeIdSchema,
+    pullRequest: workspacePullRequestSummarySchema.nullable(),
+    refresh: z
+      .object({
+        status: hostedWorkspacePullRequestRefreshStatusSchema,
+        retryAt: z.string().nullable(),
+      })
+      .strict(),
+  })
+  .strict();
+
+export const baseGetHostedWorkspacePullRequestFileNextSchema =
+  getHostedWorkspacePullRequestFileInput.omit({ kilocodeOrganizationId: true }).strict();
+
+export const organizationGetHostedWorkspacePullRequestFileNextSchema =
+  baseGetHostedWorkspacePullRequestFileNextSchema.extend(hostedWorkspaceOrganizationField).strict();
+
+export const baseListHostedSessionsNextSchema = z
+  .object({
+    limit: z.number().int().min(1).max(100).default(100),
+    cursor: z
+      .string()
+      .min(1)
+      .max(256)
+      .refine(validateCloudAgentRootSessionsCursor, 'Invalid hosted sessions cursor')
+      .optional(),
+  })
+  .strict();
+
+export const organizationListHostedSessionsNextSchema = baseListHostedSessionsNextSchema
+  .extend(hostedWorkspaceOrganizationField)
+  .strict();
+
+export const baseListHostedSessionsNextOutputSchema = z
+  .object({
+    items: z.array(hostedSessionSummarySchema),
+    nextCursor: z.string().min(1).max(256).refine(validateCloudAgentRootSessionsCursor).nullable(),
+  })
+  .strict();
+
+export const baseGetHostedTurnResultNextSchema = z
+  .object({
+    sessionId: z.union([kiloSessionIdSchema, controlPlaneSessionIdSchema()]),
+    messageId: messageIdNextSchema.optional(),
+  })
+  .strict();
+
+export const baseGetHostedTurnResultNextOutputSchema = z
+  .object({
+    cloudAgentSessionId: controlPlaneSessionIdNextSchema,
+    turn: baseGetMessageResultNextOutputSchema.nullable(),
+  })
+  .strict();
+
+export const baseListHostedWorkspaceRepositoriesNextSchema = z
+  .object({
+    organizationId: canonicalOrganizationUuidSchema,
+    integrationId: z.uuid(),
+    primaryRepo: hostedWorkspaceGitHubRepositorySchema,
+    page: z.int().min(1).max(100).optional(),
+  })
+  .strict();
+
+export const baseListHostedWorkspaceRepositoriesNextOutputSchema = z
+  .object({
+    hostedAdditionalRepositoriesVersion: z.literal(1),
+    repositories: z
+      .array(
+        z
+          .object({
+            id: z.int().positive(),
+            fullName: hostedWorkspaceGitHubRepositorySchema,
+            private: z.boolean(),
+          })
+          .strict()
+      )
+      .max(100),
+    nextPage: z.int().min(1).max(100).optional(),
+  })
+  .strict();
+
+export type ListHostedWorkspacesInput = z.input<typeof baseListHostedWorkspacesNextSchema>;
+export type ListHostedWorkspacesOutput = z.infer<typeof baseListHostedWorkspacesNextOutputSchema>;
+export type ListHostedWorkspaceRepositoriesInput = z.input<
+  typeof baseListHostedWorkspaceRepositoriesNextSchema
+>;
+export type ListHostedWorkspaceRepositoriesOutput = z.infer<
+  typeof baseListHostedWorkspaceRepositoriesNextOutputSchema
+>;
+export type GetHostedWorkspaceInput = z.input<typeof baseGetHostedWorkspaceNextSchema>;
+export type GetHostedWorkspaceOutput = z.infer<typeof baseGetHostedWorkspaceNextOutputSchema>;
+export type GetHostedWorkspaceStatusInput = z.input<
+  typeof baseGetHostedWorkspaceStatusNextSchema
+> & { kilocodeOrganizationId?: string };
+export type GetHostedWorkspaceStatusOutput = z.infer<
+  typeof baseGetHostedWorkspaceStatusNextOutputSchema
+>;
+export type GetHostedWorkspaceChangesInput = z.input<typeof getHostedWorkspaceChangesInput>;
+export type GetHostedWorkspaceChangesOutput = z.infer<
+  typeof baseGetHostedWorkspaceChangesNextOutputSchema
+>;
+export type RefreshHostedWorkspaceChangesInput = GetHostedWorkspaceChangesInput;
+export type RefreshHostedWorkspaceChangesOutput = z.infer<
+  typeof baseRefreshHostedWorkspaceChangesNextOutputSchema
+>;
+export type GetHostedWorkspaceChangeFileInput = z.input<typeof getHostedWorkspaceChangeFileInput>;
+export type GetHostedWorkspaceChangeFileOutput = z.infer<
+  typeof baseGetHostedWorkspaceChangeFileNextOutputSchema
+>;
+export type GetHostedWorkspacePullRequestInput = z.input<typeof getHostedWorkspacePullRequestInput>;
+export type GetHostedWorkspacePullRequestOutput = z.infer<
+  typeof baseGetHostedWorkspacePullRequestNextOutputSchema
+>;
+export type RefreshHostedWorkspacePullRequestInput = z.input<
+  typeof baseRefreshHostedWorkspacePullRequestNextSchema
+>;
+export type RefreshHostedWorkspacePullRequestOutput = z.infer<
+  typeof baseRefreshHostedWorkspacePullRequestNextOutputSchema
+>;
+export type GetHostedWorkspacePullRequestFileInput = z.input<
+  typeof getHostedWorkspacePullRequestFileInput
+>;
+export type GetHostedWorkspacePullRequestFileOutput = z.infer<
+  typeof baseGetHostedWorkspacePullRequestFileNextOutputSchema
+>;
+export type ListHostedSessionsInput = z.input<typeof baseListHostedSessionsNextSchema>;
+export type ListHostedSessionsOutput = z.infer<typeof baseListHostedSessionsNextOutputSchema>;
+export type GetHostedTurnResultInput = z.input<typeof baseGetHostedTurnResultNextSchema>;
+export type GetHostedTurnResultOutput = z.infer<typeof baseGetHostedTurnResultNextOutputSchema>;

@@ -345,9 +345,13 @@ beforeEach(() => {
 function extractBinderCookie(response: Response): string {
   const cookie = response.headers
     .getSetCookie()
-    .find(c => c.startsWith('__Host-kilo-openai-connect='));
+    .find(c => c.startsWith('__Host-kilo-openai-connect'));
   if (!cookie) throw new Error('Expected __Host-kilo-openai-connect Set-Cookie');
   return cookie.split(';')[0];
+}
+
+function binderCookieName(binderCookie: string): string {
+  return binderCookie.split('=')[0];
 }
 
 async function authorizeConnect(
@@ -389,6 +393,7 @@ describe('standalone OpenAI BYOK connect flow', () => {
     const state = authUrl.searchParams.get('state')!;
     const codeChallenge = authUrl.searchParams.get('code_challenge')!;
     const binder = extractBinderCookie(startRes);
+    const binderName = binderCookieName(binder);
 
     const callbackRes = await callbackRoute(
       new NextRequest(`${APP_ORIGIN}/auth/openai/callback?code=auth-code-1&state=${state}`, {
@@ -399,7 +404,7 @@ describe('standalone OpenAI BYOK connect flow', () => {
 
     expect(callbackRes.status).toBe(302);
     expect(callbackRes.headers.get('location')).toBe(`${APP_ORIGIN}/byok`);
-    expect(callbackRes.headers.get('set-cookie')).toContain('__Host-kilo-openai-connect=;');
+    expect(callbackRes.headers.get('set-cookie')).toContain(`${binderName}=;`);
     expect(callbackRes.headers.get('set-cookie')).toContain('Max-Age=0');
 
     // Verify PKCE verifier sent to token endpoint matches the authorization challenge.
@@ -422,6 +427,95 @@ describe('standalone OpenAI BYOK connect flow', () => {
     expect(replayRes.status).toBe(302);
     expect(replayRes.headers.get('location')).toContain('openai_error=');
     expect(accounts.linkAccountToExistingUser).toHaveBeenCalledTimes(1);
+  });
+
+  it('isolates binder cookies across concurrent connect attempts and clears only the matching attempt', async () => {
+    await authorizeConnect();
+    const startA = await startRoute(
+      new NextRequest(`${APP_ORIGIN}/api/auth/openai/connect/start`, {
+        method: 'POST',
+        headers: { origin: APP_ORIGIN, host: 'app.kilo.ai', cookie: BINDING_COOKIE },
+      })
+    );
+    expect(startA.status).toBe(200);
+    const stateA = new URL(((await startA.json()) as { url: string }).url).searchParams.get(
+      'state'
+    )!;
+    const binderA = extractBinderCookie(startA);
+    const binderNameA = binderCookieName(binderA);
+    expect(binderNameA).toMatch(/^__Host-kilo-openai-connect-[A-Za-z0-9_-]{16}$/);
+    expect(binderNameA).not.toContain(stateA);
+
+    await authorizeConnect();
+    const startB = await startRoute(
+      new NextRequest(`${APP_ORIGIN}/api/auth/openai/connect/start`, {
+        method: 'POST',
+        headers: { origin: APP_ORIGIN, host: 'app.kilo.ai', cookie: BINDING_COOKIE },
+      })
+    );
+    expect(startB.status).toBe(200);
+    const stateB = new URL(((await startB.json()) as { url: string }).url).searchParams.get(
+      'state'
+    )!;
+    const binderB = extractBinderCookie(startB);
+    const binderNameB = binderCookieName(binderB);
+    expect(binderNameB).not.toBe(binderNameA);
+
+    // Both attempts coexist in the browser cookie jar. Each callback must match its
+    // own binder cookie and clear only that cookie.
+    const cookieJar = `${BINDING_COOKIE}; ${binderA}; ${binderB}`;
+    const declinedA = await callbackRoute(
+      new NextRequest(`${APP_ORIGIN}/auth/openai/callback?error=access_denied&state=${stateA}`, {
+        headers: { cookie: cookieJar },
+      }),
+      {}
+    );
+    expect(declinedA.status).toBe(302);
+    expect(declinedA.headers.get('location')).toBe(`${APP_ORIGIN}/byok?openai_error=access_denied`);
+    const clearedA = declinedA.headers.get('set-cookie') ?? '';
+    expect(clearedA).toContain(`${binderNameA}=;`);
+    expect(clearedA).toContain('Max-Age=0');
+    expect(clearedA).not.toContain(binderNameB);
+
+    const declinedB = await callbackRoute(
+      new NextRequest(`${APP_ORIGIN}/auth/openai/callback?error=access_denied&state=${stateB}`, {
+        headers: { cookie: cookieJar },
+      }),
+      {}
+    );
+    expect(declinedB.status).toBe(302);
+    expect(declinedB.headers.get('location')).toBe(`${APP_ORIGIN}/byok?openai_error=access_denied`);
+    const clearedB = declinedB.headers.get('set-cookie') ?? '';
+    expect(clearedB).toContain(`${binderNameB}=;`);
+    expect(clearedB).not.toContain(binderNameA);
+  });
+
+  it('accepts and clears the legacy unscoped binder cookie for pre-deployment in-flight attempts', async () => {
+    await authorizeConnect();
+    const startRes = await startRoute(
+      new NextRequest(`${APP_ORIGIN}/api/auth/openai/connect/start`, {
+        method: 'POST',
+        headers: { origin: APP_ORIGIN, host: 'app.kilo.ai', cookie: BINDING_COOKIE },
+      })
+    );
+    expect(startRes.status).toBe(200);
+    const state = new URL(((await startRes.json()) as { url: string }).url).searchParams.get(
+      'state'
+    )!;
+
+    const callbackRes = await callbackRoute(
+      new NextRequest(`${APP_ORIGIN}/auth/openai/callback?code=legacy-code&state=${state}`, {
+        headers: {
+          cookie: `${BINDING_COOKIE}; __Host-kilo-openai-connect=${state}`,
+        },
+      }),
+      {}
+    );
+    expect(callbackRes.status).toBe(302);
+    expect(callbackRes.headers.get('location')).toBe(`${APP_ORIGIN}/byok`);
+    const cleared = callbackRes.headers.get('set-cookie') ?? '';
+    expect(cleared).toContain('__Host-kilo-openai-connect=;');
+    expect(cleared).toContain('Max-Age=0');
   });
 
   it('completes an organization shared_services BYOK connect atomically', async () => {
@@ -503,6 +597,7 @@ describe('standalone OpenAI BYOK connect flow', () => {
       'state'
     )!;
     const binder = extractBinderCookie(startRes);
+    const binderName = binderCookieName(binder);
 
     // 1. Mismatched state cookie vs query falls through to legacy handler without clearing binder
     const badState = await callbackRoute(
@@ -511,7 +606,7 @@ describe('standalone OpenAI BYOK connect flow', () => {
       }),
       {}
     );
-    expect(badState.headers.get('set-cookie') ?? '').not.toContain('__Host-kilo-openai-connect=;');
+    expect(badState.headers.get('set-cookie') ?? '').not.toContain(`${binderName}=;`);
 
     // 2. Provider error returns to the organization BYOK page with the provider error code
     const declined = await callbackRoute(
@@ -668,6 +763,7 @@ describe('standalone OpenAI BYOK connect flow', () => {
       'state'
     )!;
     const binder = extractBinderCookie(startRes);
+    const binderName = binderCookieName(binder);
 
     mockIsEmailBlacklisted.mockResolvedValueOnce(true);
     const blacklistedRes = await callbackRoute(
@@ -706,7 +802,7 @@ describe('standalone OpenAI BYOK connect flow', () => {
     expect(errorRes.headers.get('location')).toBe(
       `${APP_ORIGIN}/organizations/${ORG_ID}/byok?openai_error=OAuthCallback`
     );
-    expect(errorRes.headers.get('set-cookie')).toContain('__Host-kilo-openai-connect=;');
+    expect(errorRes.headers.get('set-cookie')).toContain(`${binderName}=;`);
   });
 
   it('forwards verifiedExpiresAt on an initial browser authority and falls through when no standalone binder cookie is present', async () => {
@@ -760,9 +856,7 @@ describe('standalone OpenAI BYOK connect flow', () => {
       {}
     );
     expect(browser.consumeOpenAiConnectIntent).not.toHaveBeenCalled();
-    expect(noCookieRes.headers.get('set-cookie') ?? '').not.toContain(
-      '__Host-kilo-openai-connect=;'
-    );
+    expect(noCookieRes.headers.get('set-cookie') ?? '').not.toContain('kilo-openai-connect');
   });
 
   it('returns 503 START_UNAVAILABLE when storeBrowserContinuation throws', async () => {

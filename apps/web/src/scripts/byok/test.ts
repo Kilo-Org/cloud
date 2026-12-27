@@ -3,6 +3,7 @@ import OpenAI from 'openai';
 import { VERCEL_AI_GATEWAY } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/vercel';
 import { resolveProviderApiKey } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/gateway-provider';
 import type { ChatCompletionCreateParamsStreaming } from 'openai/resources/chat/completions';
+import type { ScriptOutcome } from '@/scripts/lib/script-outcome';
 
 type GatewayChatCompletionCreateParamsStreaming = ChatCompletionCreateParamsStreaming & {
   providerOptions: {
@@ -15,7 +16,7 @@ type GatewayChatCompletionCreateParamsStreaming = ChatCompletionCreateParamsStre
   };
 };
 
-async function main() {
+async function main(): Promise<ScriptOutcome | void> {
   // Get API key from command-line argument or environment variable
   const anthropicApiKey = process.argv[2];
 
@@ -25,7 +26,7 @@ async function main() {
         'Provide it as a command-line argument or set ANTHROPIC_API_KEY environment variable.\n' +
         'Usage: npx tsx src/scripts/byok/test.ts <api-key>'
     );
-    process.exit(1);
+    return { exitCode: 1 };
   }
 
   const openai = new OpenAI({
@@ -68,6 +69,6 @@ async function main() {
   }
 }
 
-export async function run() {
-  await main();
+export async function run(): Promise<ScriptOutcome | void> {
+  return main();
 }

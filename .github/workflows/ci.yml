@@ -236,8 +236,8 @@ jobs:
 
       # Resolve the exact diff base SHA once for both path filters and the
       # affected-workspace detector: HEAD^1 on PR merge commits (preventing
-      # stale base.sha drift), merge_group.base_sha on merge_group, and
-      # event.before on main push.
+      # stale base.sha drift), the cumulative merge base since the target
+      # branch tip on merge_group, and event.before on main push.
       - name: Resolve diff base SHA
         id: base
         if: steps.main_reuse.outputs.reused != 'true' && steps.kwf_receipt.outputs.reused != 'true'
@@ -245,6 +245,7 @@ jobs:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          MERGE_GROUP_BASE_REF: ${{ github.event.merge_group.base_ref }}
           PUSH_BEFORE_SHA: ${{ github.event.before }}
         run: |
           set -euo pipefail
@@ -254,7 +255,7 @@ jobs:
               git fetch --no-tags --filter=blob:none --unshallow 2>/dev/null || true
             fi
           else
-            candidate="${MERGE_GROUP_BASE_SHA:-${PUSH_BEFORE_SHA:-}}"
+            candidate="${PUSH_BEFORE_SHA:-}"
             if [ -n "$candidate" ] && [ "$candidate" != "0000000000000000000000000000000000000000" ] && ! git cat-file -e "${candidate}^{commit}" 2>/dev/null; then
               git fetch --no-tags --filter=blob:none --depth=1 origin "$candidate" 2>/dev/null || true
             fi
@@ -387,6 +388,7 @@ jobs:
       - name: Detect changed workspaces with tests
         id: workspaces
         env:
+          BASE_SHA: ${{ steps.base.outputs.base_sha }}
           AFFECTED: ${{ steps.affected.outputs.affected }}
           SKIP_HEAVY: ${{ steps.main_reuse.outputs.reused == 'true' || steps.kwf_receipt.outputs.reused == 'true' }}
           HARNESS_SDK: ${{ steps.filters.outputs.harness_sdk == 'true' || (github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.ttsc_probe.outputs.cache-matched-key == '') }}

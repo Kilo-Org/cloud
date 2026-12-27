@@ -10,6 +10,13 @@ import { runOfflineSweep } from './offline-sweep';
 import { OfflineSweepSchema, type OfflineSweep } from './schema';
 import { caseSplitForId, selectSweepCases, summarizeSweep } from './sweep';
 
+function requestUrl(input: unknown): string {
+  if (typeof input === 'string') return input;
+  if (input instanceof URL) return input.href;
+  if (input instanceof Request) return input.url;
+  return '';
+}
+
 it('requires a control token before starting agentic container cases', async () => {
   const env: NodeJS.ProcessEnv = {
     ...process.env,
@@ -469,6 +476,145 @@ it('preserves distinct variants from a pairs file and resumes their results inde
       { ...pairs[1], results: [] },
       { ...pairs[0], results: [result] },
     ]);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it('forwards full catalog variant fragments in direct completion request bodies', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'offline-sweep-fragments-'));
+  try {
+    const pairsPath = join(directory, 'pairs.json');
+    const catalogPath = join(directory, 'catalog.json');
+    const outputPath = join(directory, 'sweep.json');
+    const fragment = {
+      reasoning: { effort: 'high' },
+      temperature: 0.25,
+      provider: { order: ['fixture-provider'] },
+    };
+    await writeFile(pairsPath, JSON.stringify([{ model: 'fixture/model', variant: 'high' }]));
+    await writeFile(
+      catalogPath,
+      JSON.stringify({
+        data: [{ id: 'fixture/model', opencode: { variants: { high: fragment } } }],
+      })
+    );
+    const body = [
+      `data: ${JSON.stringify({ choices: [{ delta: { content: 'x' } }] })}`,
+      '',
+      `data: ${JSON.stringify({ usage: { cost: 1 } })}`,
+      '',
+      'data: [DONE]',
+      '',
+      '',
+    ].join('\n');
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async () => new Response(body));
+    try {
+      await runOfflineSweep(
+        [
+          '--pairs',
+          pairsPath,
+          '--catalog',
+          catalogPath,
+          '--skip-agentic',
+          '--concurrency',
+          '1',
+          '--reps',
+          '1',
+          '--max-usd',
+          '0.0001',
+          '--out',
+          outputPath,
+        ],
+        { ...process.env, OPENROUTER_API_KEY: 'fixture-key' }
+      );
+      const completionCall = fetchSpy.mock.calls.find(([url]) =>
+        requestUrl(url).includes('/chat/completions')
+      );
+      expect(completionCall).toBeDefined();
+      const completionBody = completionCall?.[1]?.body;
+      expect(typeof completionBody).toBe('string');
+      expect(JSON.parse(completionBody as string)).toMatchObject(fragment);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it('rejects malformed catalog reasoning variant values with the shared schema', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'offline-sweep-invalid-variant-'));
+  try {
+    const pairsPath = join(directory, 'pairs.json');
+    const catalogPath = join(directory, 'catalog.json');
+    await writeFile(pairsPath, JSON.stringify([{ model: 'fixture/model', variant: 'high' }]));
+    await writeFile(
+      catalogPath,
+      JSON.stringify({
+        data: [
+          {
+            id: 'fixture/model',
+            opencode: { variants: { high: { reasoning: { effort: 'bogus' } } } },
+          },
+        ],
+      })
+    );
+    await expect(
+      runOfflineSweep(
+        [
+          '--pairs',
+          pairsPath,
+          '--catalog',
+          catalogPath,
+          '--skip-agentic',
+          '--max-usd',
+          '0',
+          '--out',
+          join(directory, 'sweep.json'),
+        ],
+        { ...process.env, OPENROUTER_API_KEY: 'fixture-key' }
+      )
+    ).rejects.toThrow();
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it('loads live catalogs through the shared platform catalog fetcher', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'offline-sweep-live-catalog-'));
+  try {
+    const pairsPath = join(directory, 'pairs.json');
+    await writeFile(pairsPath, JSON.stringify([{ model: 'fixture/model', variant: null }]));
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(new Response(JSON.stringify({ data: [{ id: 'fixture/model' }] })));
+    try {
+      await runOfflineSweep(
+        [
+          '--pairs',
+          pairsPath,
+          '--catalog',
+          'live',
+          '--skip-agentic',
+          '--max-usd',
+          '0',
+          '--out',
+          join(directory, 'sweep.json'),
+        ],
+        { ...process.env, OPENROUTER_API_KEY: 'fixture-key' }
+      );
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      const [catalogInput] = fetchSpy.mock.calls[0] ?? [];
+      expect(catalogInput && requestUrl(catalogInput)).toBe(
+        'https://app.kilo.ai/api/openrouter/models'
+      );
+      expect(fetchSpy.mock.calls[0]?.[1]?.signal).toBeInstanceOf(AbortSignal);
+    } finally {
+      fetchSpy.mockRestore();
+    }
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

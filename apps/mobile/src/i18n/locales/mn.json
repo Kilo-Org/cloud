@@ -4974,7 +4974,8 @@
       "unassignedMember": "Хуваарилагдаагүй",
       "page": "Хуудас {{page}} · Хамгийн ихдээ 100 мөр",
       "previous": "Өмнөх",
-      "next": "Дараах"
+      "next": "Дараах",
+      "selectOneOrg": "Тооцооллын зардлыг шалгахын тулд нэг байгууллага сонгоно уу."
     },
     "filters": {
       "title": "Ашиглалтыг шүүх",
@@ -5013,6 +5014,15 @@
       "csvCost": "Зардал (USD)",
       "rowSummary": "{{requests}} хүсэлт · {{tokens}}",
       "emptyTitle": "Ашиглалтын өгөгдөл байхгүй"
+    },
+    "scope": {
+      "title": "Хамрах хүрээ",
+      "allUsage": "Бүх ашиглалт",
+      "myUsage": "Миний ашиглалт",
+      "allOrganizations": "Бүх байгууллага",
+      "myUsageNotice": "Та {{organization}} дахь Миний ашиглалтыг харж байна.",
+      "thisOrganization": "энэ байгууллага",
+      "viewOrgWide": "Байгууллагын хэмжээнд ашиглалтыг харах"
     }
   },
   "integrations": {

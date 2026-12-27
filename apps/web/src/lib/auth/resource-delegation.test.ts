@@ -283,17 +283,28 @@ function modernToken(
     purpose?: 'human-api' | 'device-access';
     exchange?: boolean;
     deviceSessionId?: string;
+    audience?: string | string[];
+    deviceAuthRequestCode?: string;
   }
 ) {
   const now = Math.floor(Date.now() / 1000);
+  const extra =
+    options?.deviceSessionId || options?.deviceAuthRequestCode
+      ? {
+          ...(options?.deviceSessionId ? { deviceSessionId: options.deviceSessionId } : {}),
+          ...(options?.deviceAuthRequestCode
+            ? { deviceAuthRequestCode: options.deviceAuthRequestCode }
+            : {}),
+        }
+      : undefined;
   const base = {
     userId: user.id,
     pepper: user.api_token_pepper,
     env: process.env.NODE_ENV,
-    audience: 'kilo-api',
+    audience: options?.audience ?? 'kilo-api',
     issuedAt: now,
     expiresAt: now + 1800,
-    extra: options?.deviceSessionId ? { deviceSessionId: options.deviceSessionId } : undefined,
+    extra,
   };
   const payload =
     options?.purpose === 'device-access'
@@ -407,6 +418,35 @@ describe('resource delegation authority', () => {
       credentialKind: 'human-api',
       runtimeAdmission: { source: 'user', authorizationUserId: current.id },
     });
+  });
+
+  test('accepts an exchangeable modern human API credential with a singleton audience array and device authorization request code', async () => {
+    const current = await user();
+    const authority = await getResourceDelegationAuthority(current, {
+      headers: bearer(
+        modernToken(current, {
+          audience: ['kilo-api'],
+          deviceAuthRequestCode: 'ABC123',
+        })
+      ),
+    });
+
+    expect(authority).toMatchObject({ credentialKind: 'human-api' });
+  });
+
+  test('rejects an exchangeable modern human API credential carrying a device session', async () => {
+    const current = await user();
+    const claims = jwt.decode(modernToken(current));
+    if (!claims || typeof claims === 'string') throw new Error('Expected JWT claims');
+    const token = jwt.sign(
+      { ...claims, deviceSessionId: '00000000-0000-4000-8000-000000000002' },
+      secret,
+      { algorithm: 'HS256' }
+    );
+
+    await expect(
+      getResourceDelegationAuthority(current, { headers: bearer(token) })
+    ).rejects.toMatchObject({ status: 403, delegationCode: 'FORBIDDEN' });
   });
 
   test('preserves verified legacy device sid for separately scoped widget issuance', async () => {
@@ -574,6 +614,29 @@ describe('resource delegation authority', () => {
       ),
     });
     expect(authority.credentialKind).toBe('device-access');
+  });
+
+  test('accepts a modern device credential with a singleton audience array', async () => {
+    const current = await user();
+    const [session] = await db
+      .insert(device_sessions)
+      .values({ kilo_user_id: current.id, user_agent: 'singleton-audience-test' })
+      .returning({ id: device_sessions.id });
+
+    const authority = await getResourceDelegationAuthority(current, {
+      headers: bearer(
+        modernToken(current, {
+          purpose: 'device-access',
+          exchange: false,
+          audience: ['kilo-api'],
+          deviceSessionId: session.id,
+        })
+      ),
+    });
+    expect(authority).toMatchObject({
+      credentialKind: 'device-access',
+      deviceSessionId: session.id,
+    });
   });
 
   test('rejects restricted modern principals rather than projecting away their source claim', async () => {

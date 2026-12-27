@@ -1,5 +1,6 @@
 import * as z from 'zod';
 import type { BenchmarkInferenceApi } from '@kilocode/auto-routing-contracts';
+import { OpenCodePromptSchema, type OpenCodePrompt } from '@kilocode/app-shared/model-variants';
 
 /**
  * Which captured request template answers for a model, decided the way the pinned CLI
@@ -52,7 +53,7 @@ export type ProbeModelIdentity = {
 
 // Catalog prompt names that map onto a captured prompt; `anthropic_without_todo` is the
 // default prompt.
-const CATALOG_PROMPT_IDS: Readonly<Record<string, ProbePromptId>> = {
+const CATALOG_PROMPT_IDS: Readonly<Record<OpenCodePrompt, ProbePromptId>> = {
   anthropic: 'anthropic',
   anthropic_without_todo: 'default',
   beast: 'beast',
@@ -72,11 +73,8 @@ function isLing(id: string): boolean {
 
 /** The CLI's prompt choice by model id, in the CLI's own order. */
 export function probePromptId(model: ProbeModelIdentity): ProbePromptId {
-  const catalogPrompt = model.opencode?.prompt;
-  if (catalogPrompt) {
-    const mapped = CATALOG_PROMPT_IDS[catalogPrompt];
-    if (mapped) return mapped;
-  }
+  const catalogPrompt = OpenCodePromptSchema.safeParse(model.opencode?.prompt);
+  if (catalogPrompt.success) return CATALOG_PROMPT_IDS[catalogPrompt.data];
   const id = model.id;
   if (id.includes('muse')) return 'meta';
   if (id.includes('gpt-4') || id.includes('o1') || id.includes('o3')) return 'beast';

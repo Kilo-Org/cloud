@@ -4887,7 +4887,8 @@
       "unassignedMember": "未割り当て",
       "page": "ページ {{page}} · 最大100行",
       "previous": "前へ",
-      "next": "次へ"
+      "next": "次へ",
+      "selectOneOrg": "コンピューティング料金を確認するには、組織を1つ選択してください。"
     },
     "filters": {
       "title": "使用状況をフィルタ",
@@ -4926,6 +4927,15 @@
       "csvCost": "コスト (USD)",
       "rowSummary": "{{requests}}件のリクエスト · {{tokens}}",
       "emptyTitle": "使用状況データがありません"
+    },
+    "scope": {
+      "title": "範囲",
+      "allUsage": "すべての使用状況",
+      "myUsage": "自分の使用状況",
+      "allOrganizations": "すべての組織",
+      "myUsageNotice": "{{organization}}で自分の使用状況を表示しています。",
+      "thisOrganization": "この組織",
+      "viewOrgWide": "組織全体の使用状況を表示"
     }
   },
   "integrations": {

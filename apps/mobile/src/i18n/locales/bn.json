@@ -4974,7 +4974,8 @@
       "unassignedMember": "বরাদ্দ না করা",
       "page": "পৃষ্ঠা {{page}} · সর্বোচ্চ ১০০টি সারি",
       "previous": "পূর্ববর্তী",
-      "next": "পরবর্তী"
+      "next": "পরবর্তী",
+      "selectOneOrg": "এর কম্পিউট খরচ দেখতে একটি সংস্থা নির্বাচন করুন।"
     },
     "filters": {
       "title": "ব্যবহার ফিল্টার",
@@ -5013,6 +5014,15 @@
       "csvCost": "খরচ (USD)",
       "rowSummary": "{{requests}}টি অনুরোধ · {{tokens}}",
       "emptyTitle": "কোনো ব্যবহারের ডেটা নেই"
+    },
+    "scope": {
+      "title": "পরিসর",
+      "allUsage": "সব ব্যবহার",
+      "myUsage": "আমার ব্যবহার",
+      "allOrganizations": "সব সংস্থা",
+      "myUsageNotice": "আপনি {{organization}}-এ আমার ব্যবহার দেখছেন।",
+      "thisOrganization": "এই সংস্থা",
+      "viewOrgWide": "সংস্থা-জুড়ে ব্যবহার দেখুন"
     }
   },
   "integrations": {

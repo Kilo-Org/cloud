@@ -61,6 +61,43 @@ publisher, asserts every `mobile-`-prefixed required context belongs to
 `kilo-app-ci.yml`, and asserts the mobile workflow has no bare `test`,
 `typecheck` or `lint` job.
 
+## Merge group diff base
+
+`merge_group` change detection is cumulative over the queue. The diff base is
+the merge base of the group head and the current tip of the target branch
+taken from `github.event.merge_group.base_ref`; `scripts/ci/resolve-base-sha.mjs`
+fetches both and returns it. `github.event.merge_group.base_sha` is only the
+previous queue entry's group commit, so diffing from it would skip the paths
+selected by earlier entries, and under a HEADGREEN queue a later entry could
+merge without re-running those checks.
+
+The resolved base is never newer than the event base, and an event base equal
+to the result is accepted. When the base cannot be resolved (invalid ref,
+failed fetch, HEAD already on the target, or an event base that is neither the
+candidate nor a descendant of it), the resolver returns empty and every
+consumer treats empty as "run the full set": `ci.yml` path filters select
+everything, `scripts/changed-workspaces.sh` selects every workspace with tests
+from the `BASE_SHA` the step passes, mobile detection runs its full suite, and
+the extension workspace matrix selects every workspace while its e2e output
+fails closed (its explicit path filter does not itself select everything).
+Secret scanning falls back to the full-history scan, and its step sets
+`MERGE_GROUP_FETCH_FILTER=` so the resolver fetches without a blob filter,
+because a filtered fetch turns the checkout into a partial clone that the local
+`file://` clone the scanner uses cannot lazily fetch from.
+
+An entry's selection is not guaranteed to be a superset of an earlier entry's.
+Related web-test mode obeys one rule: a changed file is ignored only when it
+alone selects no web test run. A neutral file that alone matches the web-test
+gate filter keeps full mode beside a web source, neutral files outside that
+filter stay related with the file-reading guard suites in `web_test_files`, and
+graph-verified web-disjoint workspaces remain ignored because web Jest does not
+read them. Neutral files that web Jest declares as inputs are in the web-test
+gate filter, and a test keeps the two lists in step. The cloud-agent-next
+targeted mode similarly runs only the named leaf test files beside files in its
+graph-verified disjoint workspaces; any other file fails closed to the full
+mode. Narrow test modes do not combine, so a one-component web entry followed
+by a `services/cloud-agent-next` entry runs all web shards.
+
 ## Aggregators
 
 `test` in `ci.yml` is the main CI fan-in. It needs every job whose failure would

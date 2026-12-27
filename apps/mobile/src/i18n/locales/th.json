@@ -4888,7 +4888,8 @@
       "unassignedMember": "ยังไม่ได้กำหนด",
       "page": "หน้า {{page}} · สูงสุด 100 แถว",
       "previous": "ก่อนหน้า",
-      "next": "ถัดไป"
+      "next": "ถัดไป",
+      "selectOneOrg": "เลือกหนึ่งองค์กรเพื่อตรวจสอบค่าใช้จ่ายด้านการประมวลผล"
     },
     "filters": {
       "title": "กรองการใช้งาน",
@@ -4927,6 +4928,15 @@
       "csvCost": "ค่าใช้จ่าย (USD)",
       "rowSummary": "{{requests}} คำขอ · {{tokens}}",
       "emptyTitle": "ไม่มีข้อมูลการใช้งาน"
+    },
+    "scope": {
+      "title": "ขอบเขต",
+      "allUsage": "การใช้งานทั้งหมด",
+      "myUsage": "การใช้งานของฉัน",
+      "allOrganizations": "ทุกองค์กร",
+      "myUsageNotice": "คุณกำลังดูการใช้งานของฉันใน {{organization}}",
+      "thisOrganization": "องค์กรนี้",
+      "viewOrgWide": "ดูการใช้งานทั่วทั้งองค์กร"
     }
   },
   "integrations": {

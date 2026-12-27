@@ -24,7 +24,8 @@ import {
   type DrizzleConnection,
   type DrizzleTransaction,
 } from '@kilocode/web-shared/lib/drizzle';
-import { createSecurityAgentCommand, type SecurityAgentCommandOwner } from '@kilocode/db';
+import { createSecurityAgentCommand } from '@kilocode/db';
+import { toSecurityAgentCommandOwner } from '@kilocode/worker-utils/security-auto-analysis-policy';
 import { agent_configs } from '@kilocode/db/schema';
 import type { WorkGrantRetirement } from '@kilocode/db/unattended-work-grants';
 import {
@@ -128,16 +129,6 @@ function computeMergedSecurityConfig(
   }
 
   return fullConfig;
-}
-
-function toCommandOwner(owner: SecurityReviewOwner): SecurityAgentCommandOwner {
-  if ('organizationId' in owner && owner.organizationId) {
-    return { type: 'org', id: owner.organizationId };
-  }
-  if ('userId' in owner && owner.userId) {
-    return { type: 'user', id: owner.userId };
-  }
-  throw new Error('Invalid Security Agent owner');
 }
 
 /**
@@ -351,7 +342,7 @@ export async function saveSecurityAgentConfigWithRevision(params: {
         const command = await createSecurityAgentCommand(tx, {
           commandType: 'apply_auto_remediation' satisfies SecurityCommandType,
           origin: 'settings_include_existing',
-          owner: toCommandOwner(params.enqueueRemediation.owner),
+          owner: toSecurityAgentCommandOwner(params.enqueueRemediation.owner),
           resultMetadata: { actorUserId: params.createdBy },
         });
         existingRemediationCommandId = command.id;

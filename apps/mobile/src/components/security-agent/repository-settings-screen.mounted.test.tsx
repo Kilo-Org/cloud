@@ -40,6 +40,7 @@ const repositories = vi.hoisted(() => ({
 const connectivity = vi.hoisted(() => ({ known: true }));
 const configRetry = vi.hoisted(() => ({ retry: vi.fn(), isRetrying: false }));
 const repositoriesRetry = vi.hoisted(() => ({ retry: vi.fn(), isRetrying: false }));
+const invalidateRepositoryCount = vi.hoisted(() => vi.fn<() => Promise<void>>());
 const capability = vi.hoisted(() => ({
   canManage: true,
   status: 'allowed' as 'loading' | 'error' | 'denied' | 'allowed',
@@ -118,6 +119,9 @@ vi.mock('@/lib/hooks/use-security-orphaned-findings', () => ({
     orphaned.calls.push(scope);
     return { data: orphaned.data };
   },
+}));
+vi.mock('@/lib/hooks/use-invalidate-security-agent-repository-count', () => ({
+  useInvalidateSecurityAgentRepositoryCount: () => invalidateRepositoryCount,
 }));
 vi.mock('@/lib/hooks/use-security-agent', () => ({
   useRetrySecurityAgentConfig: () => configRetry,
@@ -383,6 +387,8 @@ beforeEach(() => {
   repoRowRenders.clear();
   repositories.refetch.mockReset();
   repositories.refetch.mockResolvedValue(undefined);
+  invalidateRepositoryCount.mockReset();
+  invalidateRepositoryCount.mockResolvedValue(undefined);
   manageAccess.openAppShellHandoff.mockReset();
   manageAccess.openAppShellHandoff.mockResolvedValue(undefined);
   orphaned.data = undefined;
@@ -791,6 +797,7 @@ describe('RepositorySettingsScreen repository picker', () => {
     await vi.waitFor(() => {
       expect(repositories.refetch).toHaveBeenCalledTimes(1);
     });
+    expect(invalidateRepositoryCount).toHaveBeenCalledTimes(1);
   });
 
   it('names the organization on the hand-off target', async () => {

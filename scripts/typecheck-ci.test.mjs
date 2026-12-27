@@ -245,6 +245,13 @@ const evaluateGhaExpr = (expr, context) => {
   assert.equal(pos, tokens.length, `unparsed trailing tokens in: ${expr}`);
   return value;
 };
+
+function evaluateTemplate(template, context) {
+  const match = /^\$\{\{([\s\S]*)\}\}$/.exec(String(template).trim());
+  assert.ok(match, `expected a single expression: ${template}`);
+  return evaluateGhaExpr(match[1], context);
+}
+
 const renderGha = (template, context) =>
   String(template).replace(/\$\{\{([\s\S]*?)\}\}/g, (_, expr) =>
     String(evaluateGhaExpr(expr, context) ?? '')
@@ -437,8 +444,8 @@ test('dependency cache keeps only the content store on the mounted filesystem', 
   const mount = action.runs.steps.find(step => step.uses?.startsWith('useblacksmith/stickydisk@'));
   assert.equal(mount.with.path, './node_modules');
 
-  // Prove PR/untrusted jobs cannot share or commit to the canonical
-  // default-branch sticky disk.
+  // Evaluate GHA expressions to prove PR/untrusted jobs cannot share or commit
+  // to the canonical default-branch sticky disk.
   const runner = { os: 'Linux', arch: 'X64' };
   const cases = [
     {
@@ -2115,13 +2122,16 @@ test('the affected detector reads the resolved base SHA from the base step', () 
   assert.equal(baseStep.env.PR_BASE_SHA, '${{ github.event.pull_request.base.sha }}');
   assert.equal(baseStep.env.PR_HEAD_SHA, '${{ github.event.pull_request.head.sha }}');
   assert.equal(baseStep.env.MERGE_GROUP_BASE_SHA, '${{ github.event.merge_group.base_sha }}');
+  assert.equal(baseStep.env.MERGE_GROUP_BASE_REF, '${{ github.event.merge_group.base_ref }}');
   assert.equal(baseStep.env.PUSH_BEFORE_SHA, '${{ github.event.before }}');
-  const step = ciJobs.changes.steps.find(candidate => candidate.id === 'affected');
-  assert.equal(
-    step.env.BASE_SHA,
-    '${{ steps.base.outputs.base_sha }}',
-    'the affected detector reads the resolved base SHA'
-  );
+  for (const id of ['filters', 'affected', 'workspaces']) {
+    const step = ciJobs.changes.steps.find(candidate => candidate.id === id);
+    assert.equal(
+      step.env.BASE_SHA,
+      '${{ steps.base.outputs.base_sha }}',
+      `${id} reads the resolved base SHA`
+    );
+  }
 });
 
 // The matrix step reuses the document the detector step published: dropping the
@@ -2810,8 +2820,8 @@ test('the Chrome e2e shards start only for the inputs their bundle reads', () =>
 
   assert.equal(
     changes.outputs.extension_e2e,
-    "${{ steps.filter.outputs.extension_e2e == 'true' }}",
-    'the shard output reads the filter alone, because the detector answers for the web sources too'
+    "${{ steps.filter.outputs.extension_e2e == 'true' || (github.event_name == 'merge_group' && steps.base.outputs.base_sha == '') }}",
+    'the shard output reads the filter alone, because the detector answers for the web sources too, and fails closed to the full set when a merge group base is unresolved'
   );
   assert.equal(
     jobs['e2e-chrome-shard'].if,
@@ -2829,6 +2839,176 @@ test('the Chrome e2e shards start only for the inputs their bundle reads', () =>
     'the aggregator still publishes the required context'
   );
   assert.equal(jobs['e2e-chrome'].if, '${{ !cancelled() }}');
+});
+
+test('the Chrome e2e shards fail closed when a merge group base is unresolved', () => {
+  const changes = workflows['extension-ci.yml'].jobs.changes;
+  const expression = changes.outputs.extension_e2e;
+  const context = ({ event = 'merge_group', filterHit = 'false', base = '' } = {}) => ({
+    github: { event_name: event },
+    steps: {
+      filter: { outputs: { extension_e2e: filterHit } },
+      base: { outputs: { base_sha: base } },
+    },
+  });
+  assert.equal(evaluateTemplate(expression, context()), true);
+  assert.equal(evaluateTemplate(expression, context({ filterHit: 'true' })), true);
+  assert.equal(evaluateTemplate(expression, context({ base: 'a'.repeat(40) })), false);
+  assert.equal(evaluateTemplate(expression, context({ event: 'pull_request' })), false);
+});
+
+test('the extension explicit filter uses the resolved merge group base', () => {
+  const changes = workflows['extension-ci.yml'].jobs.changes;
+  const filter = changes.steps.find(step => step.id === 'filter');
+  const filters = load(filter.with.filters);
+  assert.ok(
+    filters.extension.includes('scripts/ci/resolve-base-sha.mjs'),
+    'a resolver edit runs the extension suite, so it cannot choose its own skip'
+  );
+  assert.equal(
+    filter.with.base,
+    "${{ github.event_name == 'merge_group' && steps.base.outputs.base_sha || '' }}"
+  );
+  const base = 'c'.repeat(40);
+  assert.equal(
+    evaluateTemplate(filter.with.base, {
+      github: { event_name: 'merge_group' },
+      steps: { base: { outputs: { base_sha: base } } },
+    }),
+    base
+  );
+  assert.equal(
+    evaluateTemplate(filter.with.base, {
+      github: { event_name: 'pull_request' },
+      steps: { base: { outputs: { base_sha: base } } },
+    }),
+    ''
+  );
+});
+
+test('the extension base step falls back to an empty base when the resolver fails', t => {
+  const changes = workflows['extension-ci.yml'].jobs.changes;
+  const baseStep = changes.steps.find(step => step.id === 'base');
+  const work = mkdtempSync(join(tmpdir(), 'extension-base-step-'));
+  t.after(() => rmSync(work, { recursive: true, force: true }));
+  const bin = join(work, 'bin');
+  mkdirSync(bin);
+  writeFileSync(
+    join(bin, 'node'),
+    ['#!/bin/sh', 'printf \'%s\\n\' "$STUB_RESOLVED_BASE"', 'exit 1', ''].join('\n'),
+    { mode: 0o755 }
+  );
+  const output = join(work, 'output');
+  writeFileSync(output, '');
+  const eventBase = 'b'.repeat(40);
+  const stepEnv = Object.fromEntries(
+    Object.entries(baseStep.env ?? {}).map(([key, value]) => [
+      key,
+      String(value).replace(/\$\{\{[^}]*\}\}/g, 'fixture'),
+    ])
+  );
+  const result = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', baseStep.run], {
+    cwd: work,
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      ...stepEnv,
+      GITHUB_EVENT_NAME: 'merge_group',
+      MERGE_GROUP_BASE_SHA: eventBase,
+      MERGE_GROUP_BASE_REF: 'refs/heads/main',
+      STUB_RESOLVED_BASE: 'a'.repeat(40),
+      GITHUB_OUTPUT: output,
+      PATH: `${bin}:${process.env.PATH}`,
+    },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(readFileSync(output, 'utf8').trim(), 'base_sha=');
+  assert.equal(
+    evaluateTemplate(changes.outputs.extension_e2e, {
+      github: { event_name: 'merge_group' },
+      steps: {
+        filter: { outputs: { extension_e2e: 'false' } },
+        base: { outputs: { base_sha: '' } },
+      },
+    }),
+    true,
+    'an empty base fails the extension e2e output closed to the full set'
+  );
+});
+
+test('the extension base step publishes the resolver base when the resolver succeeds', t => {
+  const baseStep = workflows['extension-ci.yml'].jobs.changes.steps.find(
+    step => step.id === 'base'
+  );
+  const work = mkdtempSync(join(tmpdir(), 'extension-base-step-'));
+  t.after(() => rmSync(work, { recursive: true, force: true }));
+  const bin = join(work, 'bin');
+  mkdirSync(bin);
+  writeFileSync(
+    join(bin, 'node'),
+    [
+      '#!/bin/sh',
+      'if [ "$1" = "scripts/ci/resolve-base-sha.mjs" ]; then',
+      '  printf \'%s\\n\' "$STUB_RESOLVED_BASE"',
+      '  exit 0',
+      'fi',
+      'exit 1',
+      '',
+    ].join('\n'),
+    { mode: 0o755 }
+  );
+  const output = join(work, 'output');
+  writeFileSync(output, '');
+  const eventBase = 'b'.repeat(40);
+  const resolved = 'a'.repeat(40);
+  const stepEnv = Object.fromEntries(
+    Object.entries(baseStep.env ?? {}).map(([key, value]) => [
+      key,
+      String(value).replace(/\$\{\{[^}]*\}\}/g, 'fixture'),
+    ])
+  );
+  const result = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', baseStep.run], {
+    cwd: work,
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      ...stepEnv,
+      GITHUB_EVENT_NAME: 'merge_group',
+      MERGE_GROUP_BASE_SHA: eventBase,
+      MERGE_GROUP_BASE_REF: 'refs/heads/main',
+      STUB_RESOLVED_BASE: resolved,
+      GITHUB_OUTPUT: output,
+      PATH: `${bin}:${process.env.PATH}`,
+    },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(readFileSync(output, 'utf8').trim(), `base_sha=${resolved}`);
+});
+
+test('only trufflehog disables the merge group resolver blob filter', () => {
+  const trufflehog = load(
+    readFileSync(new URL('../.github/workflows/trufflehog.yml', import.meta.url), 'utf8')
+  );
+  const step = trufflehog.jobs.trufflehog.steps.find(
+    candidate => candidate.name === 'Secret Scanning (commit range diff)'
+  );
+  assert.ok(step, 'trufflehog commit range step must exist');
+  assert.equal(step.env.MERGE_GROUP_FETCH_FILTER, '');
+  assert.match(step.run, /node scripts\/ci\/resolve-base-sha\.mjs/);
+  for (const [file, workflow] of Object.entries({
+    'ci.yml': workflows['ci.yml'],
+    'kilo-app-ci.yml': workflows['kilo-app-ci.yml'],
+    'extension-ci.yml': workflows['extension-ci.yml'],
+  })) {
+    const steps = Object.values(workflow.jobs ?? {}).flatMap(job => job?.steps ?? []);
+    for (const candidate of steps) {
+      assert.equal(
+        candidate.env?.MERGE_GROUP_FETCH_FILTER,
+        undefined,
+        `${file}: ${candidate.name ?? candidate.id ?? 'step'} must keep the default resolver fetch filter`
+      );
+    }
+  }
 });
 
 // The extension declares @kilocode/trpc and @kilocode/cloud-agent-sdk and no
@@ -3195,9 +3375,13 @@ test('main pushes reuse a verified merge-queue tree in kilo-app and extension CI
     'mobile change detection installs nothing, so it mounts no pnpm store'
   );
   const extensionChanges = workflows['extension-ci.yml'].jobs.changes;
+  const extensionBase = extensionChanges.steps.find(step => step.id === 'base');
+  assert.equal(extensionBase.env.MERGE_GROUP_BASE_SHA, '${{ github.event.merge_group.base_sha }}');
+  assert.equal(extensionBase.env.MERGE_GROUP_BASE_REF, '${{ github.event.merge_group.base_ref }}');
   assert.equal(
-    extensionChanges.steps.find(step => step.id === 'base').env.MERGE_GROUP_BASE_SHA,
-    '${{ github.event.merge_group.base_sha }}'
+    extensionChanges.steps.find(step => step.id === 'workspaces').env.BASE_SHA,
+    '${{ steps.base.outputs.base_sha }}',
+    'the extension workspace matrix reads the resolved base SHA on merge groups'
   );
 });
 

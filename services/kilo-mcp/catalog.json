@@ -346,6 +346,9 @@
           "type": "string",
           "format": "uuid",
           "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "includePersonal": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -356,9 +359,10 @@
       "agentprofiles",
       "agents",
       "profileid",
-      "organizationid"
+      "organizationid",
+      "includepersonal"
     ],
-    "searchBlob": "agentProfiles.agents List the agents that belong to a specific agent profile, optionally scoped to an organization. agentprofiles agents profileid organizationid profileId organizationId"
+    "searchBlob": "agentProfiles.agents List the agents that belong to a specific agent profile, optionally scoped to an organization. agentprofiles agents profileid organizationid includepersonal profileId organizationId includePersonal"
   },
   "agentProfiles.applyConfigImport": {
     "path": "agentProfiles.applyConfigImport",
@@ -13423,6 +13427,245 @@
     ],
     "searchBlob": "cloudAgentNext.getEgressAudit List recorded outbound HTTP requests for a cloud agent session, including destination hosts and allow or deny decisions. Use the cursor to page through up to 16,384 recent records per sandbox, shared across worktrees. Older records are pruned in chunks of 64. cloudagentnext getegressaudit cursor limit cloudagentsessionid cursor limit cloudAgentSessionId"
   },
+  "cloudAgentNext.getHostedTurnResult": {
+    "path": "cloudAgentNext.getHostedTurnResult",
+    "kind": "query",
+    "summary": "Read the latest or exact submitted turn result for a personal hosted Cloud Agent session, including queued, running, or completed status.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 30,
+              "maxLength": 30,
+              "format": "starts_with",
+              "pattern": "^ses_.*"
+            },
+            {
+              "type": "string",
+              "pattern": "^workspace_[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+            }
+          ]
+        },
+        "messageId": {
+          "type": "string",
+          "pattern": "^msg_[0-9a-f]{12}[0-9A-Za-z]{14}$"
+        }
+      },
+      "required": [
+        "sessionId"
+      ],
+      "additionalProperties": false
+    },
+    "tags": [
+      "cloudagentnext",
+      "gethostedturnresult",
+      "sessionid",
+      "messageid"
+    ],
+    "searchBlob": "cloudAgentNext.getHostedTurnResult Read the latest or exact submitted turn result for a personal hosted Cloud Agent session, including queued, running, or completed status. cloudagentnext gethostedturnresult sessionid messageid sessionId messageId"
+  },
+  "cloudAgentNext.getHostedWorkspace": {
+    "path": "cloudAgentNext.getHostedWorkspace",
+    "kind": "query",
+    "summary": "Get one hosted Cloud Agent workspace with its sessions and pull request summary. Returns null when the workspace does not exist.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "workspaceId": {
+          "type": "string",
+          "pattern": "^worktree_([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "sessionLimit": {
+          "default": 100,
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "sessionCursor": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "required": [
+        "workspaceId"
+      ],
+      "additionalProperties": false
+    },
+    "tags": [
+      "cloudagentnext",
+      "gethostedworkspace",
+      "workspaceid",
+      "sessionlimit",
+      "sessioncursor"
+    ],
+    "searchBlob": "cloudAgentNext.getHostedWorkspace Get one hosted Cloud Agent workspace with its sessions and pull request summary. Returns null when the workspace does not exist. cloudagentnext gethostedworkspace workspaceid sessionlimit sessioncursor workspaceId sessionLimit sessionCursor"
+  },
+  "cloudAgentNext.getHostedWorkspaceChangeFile": {
+    "path": "cloudAgentNext.getHostedWorkspaceChangeFile",
+    "kind": "query",
+    "summary": "Read one changed file's diff and content from a hosted Cloud Agent workspace's saved change snapshot, with a staleness check.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "workspaceId": {
+          "type": "string",
+          "pattern": "^worktree_([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "scope": {
+          "type": "string",
+          "enum": [
+            "uncommitted",
+            "against-base-branch"
+          ]
+        },
+        "expectedRevision": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "workspaceId",
+        "path",
+        "expectedRevision"
+      ],
+      "additionalProperties": false
+    },
+    "tags": [
+      "cloudagentnext",
+      "gethostedworkspacechangefile",
+      "workspaceid",
+      "path",
+      "scope",
+      "expectedrevision"
+    ],
+    "searchBlob": "cloudAgentNext.getHostedWorkspaceChangeFile Read one changed file's diff and content from a hosted Cloud Agent workspace's saved change snapshot, with a staleness check. cloudagentnext gethostedworkspacechangefile workspaceid path scope expectedrevision workspaceId path scope expectedRevision"
+  },
+  "cloudAgentNext.getHostedWorkspaceChanges": {
+    "path": "cloudAgentNext.getHostedWorkspaceChanges",
+    "kind": "query",
+    "summary": "Read the saved git change snapshot of a hosted Cloud Agent workspace, including per-repository file comparisons.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "workspaceId": {
+          "type": "string",
+          "pattern": "^worktree_([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "workspaceId"
+      ],
+      "additionalProperties": false
+    },
+    "tags": [
+      "cloudagentnext",
+      "gethostedworkspacechanges",
+      "workspaceid"
+    ],
+    "searchBlob": "cloudAgentNext.getHostedWorkspaceChanges Read the saved git change snapshot of a hosted Cloud Agent workspace, including per-repository file comparisons. cloudagentnext gethostedworkspacechanges workspaceid workspaceId"
+  },
+  "cloudAgentNext.getHostedWorkspacePullRequest": {
+    "path": "cloudAgentNext.getHostedWorkspacePullRequest",
+    "kind": "query",
+    "summary": "Read the linked GitHub pull request and its changed-file list for a hosted Cloud Agent workspace.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "workspaceId": {
+          "type": "string",
+          "pattern": "^worktree_([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "workspaceId"
+      ],
+      "additionalProperties": false
+    },
+    "tags": [
+      "cloudagentnext",
+      "gethostedworkspacepullrequest",
+      "workspaceid"
+    ],
+    "searchBlob": "cloudAgentNext.getHostedWorkspacePullRequest Read the linked GitHub pull request and its changed-file list for a hosted Cloud Agent workspace. cloudagentnext gethostedworkspacepullrequest workspaceid workspaceId"
+  },
+  "cloudAgentNext.getHostedWorkspacePullRequestFile": {
+    "path": "cloudAgentNext.getHostedWorkspacePullRequestFile",
+    "kind": "query",
+    "summary": "Read one changed file's patch from the linked pull request of a hosted Cloud Agent workspace.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "workspaceId": {
+          "type": "string",
+          "pattern": "^worktree_([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "expectedHeadSha": {
+          "type": "string",
+          "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
+        }
+      },
+      "required": [
+        "workspaceId",
+        "path",
+        "expectedHeadSha"
+      ],
+      "additionalProperties": false
+    },
+    "tags": [
+      "cloudagentnext",
+      "gethostedworkspacepullrequestfile",
+      "workspaceid",
+      "path",
+      "expectedheadsha"
+    ],
+    "searchBlob": "cloudAgentNext.getHostedWorkspacePullRequestFile Read one changed file's patch from the linked pull request of a hosted Cloud Agent workspace. cloudagentnext gethostedworkspacepullrequestfile workspaceid path expectedheadsha workspaceId path expectedHeadSha"
+  },
+  "cloudAgentNext.getHostedWorkspaceStatus": {
+    "path": "cloudAgentNext.getHostedWorkspaceStatus",
+    "kind": "query",
+    "summary": "Read the compute status, wake-on-input availability, billing state, and deletion progress of a hosted Cloud Agent workspace.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "workspaceId": {
+          "type": "string",
+          "pattern": "^worktree_([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "workspaceId"
+      ],
+      "additionalProperties": false
+    },
+    "tags": [
+      "cloudagentnext",
+      "gethostedworkspacestatus",
+      "workspaceid"
+    ],
+    "searchBlob": "cloudAgentNext.getHostedWorkspaceStatus Read the compute status, wake-on-input availability, billing state, and deletion progress of a hosted Cloud Agent workspace. cloudagentnext gethostedworkspacestatus workspaceid workspaceId"
+  },
   "cloudAgentNext.getMessageResult": {
     "path": "cloudAgentNext.getMessageResult",
     "kind": "query",
@@ -14028,6 +14271,79 @@
       "forcerefresh"
     ],
     "searchBlob": "cloudAgentNext.listGitLabRepositories List the user's GitLab repositories available for cloud agent use, with optional refresh. cloudagentnext listgitlabrepositories forcerefresh forceRefresh"
+  },
+  "cloudAgentNext.listHostedSessions": {
+    "path": "cloudAgentNext.listHostedSessions",
+    "kind": "query",
+    "summary": "List the caller's hosted Cloud Agent sessions with workspace, title, repository, and timing metadata. Use cursor pagination for older sessions.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "limit": {
+          "default": 100,
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "cursor": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    },
+    "tags": [
+      "cloudagentnext",
+      "listhostedsessions",
+      "limit",
+      "cursor"
+    ],
+    "searchBlob": "cloudAgentNext.listHostedSessions List the caller's hosted Cloud Agent sessions with workspace, title, repository, and timing metadata. Use cursor pagination for older sessions. cloudagentnext listhostedsessions limit cursor limit cursor"
+  },
+  "cloudAgentNext.listHostedWorkspaces": {
+    "path": "cloudAgentNext.listHostedWorkspaces",
+    "kind": "query",
+    "summary": "List the caller's hosted Cloud Agent workspaces with their sessions and pull request summaries. Use cursor pagination to browse older workspaces.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "limit": {
+          "default": 50,
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50
+        },
+        "sessionLimit": {
+          "default": 10,
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "cursor": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "repositoryUrl": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        }
+      },
+      "additionalProperties": false
+    },
+    "tags": [
+      "cloudagentnext",
+      "listhostedworkspaces",
+      "limit",
+      "sessionlimit",
+      "cursor",
+      "repositoryurl"
+    ],
+    "searchBlob": "cloudAgentNext.listHostedWorkspaces List the caller's hosted Cloud Agent workspaces with their sessions and pull request summaries. Use cursor pagination to browse older workspaces. cloudagentnext listhostedworkspaces limit sessionlimit cursor repositoryurl limit sessionLimit cursor repositoryUrl"
   },
   "cloudAgentNext.listPreviewServices": {
     "path": "cloudAgentNext.listPreviewServices",
@@ -15655,6 +15971,56 @@
       "devcontainer"
     ],
     "searchBlob": "cloudAgentNext.prepareSession Set up a new cloud agent session before it starts, including the repository, model, and any attached files or images. cloudagentnext preparesession egressmode egressallowlist egressaudit sandboxallocation prompt initialmessageid initialpayload autoinitiate operationkey kilosessionid clonefromkilosessionid cloneuptomessageid workspacecontinuation callbacktarget githubrepo githubintegrationid gitlabproject expectedgitlabinstanceurl bitbucketrepo publicrepourl mode model variant requestedenvironment requireenvironmentchoice profileid envvars setupcommands mcpservers runtimeskills runtimeagents upstreambranch basebranch stackonworktreeid autocommit autobranch attachments devcontainer egressMode egressAllowlist egressAudit sandboxAllocation prompt initialMessageId initialPayload autoInitiate operationKey kiloSessionId cloneFromKiloSessionId cloneUpToMessageId workspaceContinuation callbackTarget githubRepo githubIntegrationId gitlabProject expectedGitLabInstanceUrl bitbucketRepo publicRepoUrl mode model variant requestedEnvironment requireEnvironmentChoice profileId envVars setupCommands mcpServers runtimeSkills runtimeAgents upstreamBranch baseBranch stackOnWorktreeId autoCommit autoBranch attachments devcontainer"
+  },
+  "cloudAgentNext.refreshHostedWorkspaceChanges": {
+    "path": "cloudAgentNext.refreshHostedWorkspaceChanges",
+    "kind": "mutation",
+    "summary": "Capture a fresh change snapshot for a hosted Cloud Agent workspace. Keeps the existing snapshot when the refresh fails.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "workspaceId": {
+          "type": "string",
+          "pattern": "^worktree_([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "workspaceId"
+      ],
+      "additionalProperties": false
+    },
+    "tags": [
+      "cloudagentnext",
+      "refreshhostedworkspacechanges",
+      "workspaceid"
+    ],
+    "searchBlob": "cloudAgentNext.refreshHostedWorkspaceChanges Capture a fresh change snapshot for a hosted Cloud Agent workspace. Keeps the existing snapshot when the refresh fails. cloudagentnext refreshhostedworkspacechanges workspaceid workspaceId"
+  },
+  "cloudAgentNext.refreshHostedWorkspacePullRequest": {
+    "path": "cloudAgentNext.refreshHostedWorkspacePullRequest",
+    "kind": "mutation",
+    "summary": "Request a refreshed pull request summary for a hosted Cloud Agent workspace and return the current linked pull request.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "workspaceId": {
+          "type": "string",
+          "pattern": "^worktree_([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "workspaceId"
+      ],
+      "additionalProperties": false
+    },
+    "tags": [
+      "cloudagentnext",
+      "refreshhostedworkspacepullrequest",
+      "workspaceid"
+    ],
+    "searchBlob": "cloudAgentNext.refreshHostedWorkspacePullRequest Request a refreshed pull request summary for a hosted Cloud Agent workspace and return the current linked pull request. cloudagentnext refreshhostedworkspacepullrequest workspaceid workspaceId"
   },
   "cloudAgentNext.refreshTerminalTicket": {
     "path": "cloudAgentNext.refreshTerminalTicket",
@@ -27376,6 +27742,354 @@
     ],
     "searchBlob": "organizations.cloudAgentNext.getEgressAudit List recorded outbound HTTP requests for an organization cloud agent session, including destination hosts and allow or deny decisions. Use the cursor to page through up to 16,384 recent records per sandbox, shared across worktrees. Older records are pruned in chunks of 64. organizations cloudagentnext getegressaudit organizationid cursor limit cloudagentsessionid organizationId cursor limit cloudAgentSessionId"
   },
+  "organizations.cloudAgentNext.getHostedWorkspace": {
+    "path": "organizations.cloudAgentNext.getHostedWorkspace",
+    "kind": "query",
+    "summary": "Get one organization hosted Cloud Agent workspace with its sessions and pull request summary. Returns null when the workspace does not exist.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "allOf": [
+        {
+          "type": "object",
+          "properties": {
+            "organizationId": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          },
+          "required": [
+            "organizationId"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "workspaceId": {
+              "type": "string",
+              "pattern": "^worktree_([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            "sessionLimit": {
+              "default": 100,
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            },
+            "sessionCursor": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "organizationId": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          },
+          "required": [
+            "workspaceId",
+            "organizationId"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "tags": [
+      "organizations",
+      "cloudagentnext",
+      "gethostedworkspace",
+      "organizationid",
+      "workspaceid",
+      "sessionlimit",
+      "sessioncursor"
+    ],
+    "searchBlob": "organizations.cloudAgentNext.getHostedWorkspace Get one organization hosted Cloud Agent workspace with its sessions and pull request summary. Returns null when the workspace does not exist. organizations cloudagentnext gethostedworkspace organizationid workspaceid sessionlimit sessioncursor organizationId workspaceId sessionLimit sessionCursor"
+  },
+  "organizations.cloudAgentNext.getHostedWorkspaceChangeFile": {
+    "path": "organizations.cloudAgentNext.getHostedWorkspaceChangeFile",
+    "kind": "query",
+    "summary": "Read one changed file's diff and content from an organization hosted Cloud Agent workspace's saved change snapshot, with a staleness check.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "allOf": [
+        {
+          "type": "object",
+          "properties": {
+            "organizationId": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          },
+          "required": [
+            "organizationId"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "workspaceId": {
+              "type": "string",
+              "pattern": "^worktree_([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            "path": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096
+            },
+            "scope": {
+              "type": "string",
+              "enum": [
+                "uncommitted",
+                "against-base-branch"
+              ]
+            },
+            "expectedRevision": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991
+            },
+            "organizationId": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          },
+          "required": [
+            "workspaceId",
+            "path",
+            "expectedRevision",
+            "organizationId"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "tags": [
+      "organizations",
+      "cloudagentnext",
+      "gethostedworkspacechangefile",
+      "organizationid",
+      "workspaceid",
+      "path",
+      "scope",
+      "expectedrevision"
+    ],
+    "searchBlob": "organizations.cloudAgentNext.getHostedWorkspaceChangeFile Read one changed file's diff and content from an organization hosted Cloud Agent workspace's saved change snapshot, with a staleness check. organizations cloudagentnext gethostedworkspacechangefile organizationid workspaceid path scope expectedrevision organizationId workspaceId path scope expectedRevision"
+  },
+  "organizations.cloudAgentNext.getHostedWorkspaceChanges": {
+    "path": "organizations.cloudAgentNext.getHostedWorkspaceChanges",
+    "kind": "query",
+    "summary": "Read the saved git change snapshot of an organization hosted Cloud Agent workspace, including per-repository file comparisons.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "allOf": [
+        {
+          "type": "object",
+          "properties": {
+            "organizationId": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          },
+          "required": [
+            "organizationId"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "workspaceId": {
+              "type": "string",
+              "pattern": "^worktree_([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            "organizationId": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          },
+          "required": [
+            "workspaceId",
+            "organizationId"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "tags": [
+      "organizations",
+      "cloudagentnext",
+      "gethostedworkspacechanges",
+      "organizationid",
+      "workspaceid"
+    ],
+    "searchBlob": "organizations.cloudAgentNext.getHostedWorkspaceChanges Read the saved git change snapshot of an organization hosted Cloud Agent workspace, including per-repository file comparisons. organizations cloudagentnext gethostedworkspacechanges organizationid workspaceid organizationId workspaceId"
+  },
+  "organizations.cloudAgentNext.getHostedWorkspacePullRequest": {
+    "path": "organizations.cloudAgentNext.getHostedWorkspacePullRequest",
+    "kind": "query",
+    "summary": "Read the linked GitHub pull request and its changed-file list for an organization hosted Cloud Agent workspace.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "allOf": [
+        {
+          "type": "object",
+          "properties": {
+            "organizationId": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          },
+          "required": [
+            "organizationId"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "workspaceId": {
+              "type": "string",
+              "pattern": "^worktree_([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            "organizationId": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          },
+          "required": [
+            "workspaceId",
+            "organizationId"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "tags": [
+      "organizations",
+      "cloudagentnext",
+      "gethostedworkspacepullrequest",
+      "organizationid",
+      "workspaceid"
+    ],
+    "searchBlob": "organizations.cloudAgentNext.getHostedWorkspacePullRequest Read the linked GitHub pull request and its changed-file list for an organization hosted Cloud Agent workspace. organizations cloudagentnext gethostedworkspacepullrequest organizationid workspaceid organizationId workspaceId"
+  },
+  "organizations.cloudAgentNext.getHostedWorkspacePullRequestFile": {
+    "path": "organizations.cloudAgentNext.getHostedWorkspacePullRequestFile",
+    "kind": "query",
+    "summary": "Read one changed file's patch from the linked pull request of an organization hosted Cloud Agent workspace.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "allOf": [
+        {
+          "type": "object",
+          "properties": {
+            "organizationId": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          },
+          "required": [
+            "organizationId"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "workspaceId": {
+              "type": "string",
+              "pattern": "^worktree_([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            "path": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096
+            },
+            "expectedHeadSha": {
+              "type": "string",
+              "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
+            },
+            "organizationId": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          },
+          "required": [
+            "workspaceId",
+            "path",
+            "expectedHeadSha",
+            "organizationId"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "tags": [
+      "organizations",
+      "cloudagentnext",
+      "gethostedworkspacepullrequestfile",
+      "organizationid",
+      "workspaceid",
+      "path",
+      "expectedheadsha"
+    ],
+    "searchBlob": "organizations.cloudAgentNext.getHostedWorkspacePullRequestFile Read one changed file's patch from the linked pull request of an organization hosted Cloud Agent workspace. organizations cloudagentnext gethostedworkspacepullrequestfile organizationid workspaceid path expectedheadsha organizationId workspaceId path expectedHeadSha"
+  },
+  "organizations.cloudAgentNext.getHostedWorkspaceStatus": {
+    "path": "organizations.cloudAgentNext.getHostedWorkspaceStatus",
+    "kind": "query",
+    "summary": "Read the compute status, wake-on-input availability, billing state, and deletion progress of an organization hosted Cloud Agent workspace.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "allOf": [
+        {
+          "type": "object",
+          "properties": {
+            "organizationId": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          },
+          "required": [
+            "organizationId"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "workspaceId": {
+              "type": "string",
+              "pattern": "^worktree_([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            "organizationId": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          },
+          "required": [
+            "workspaceId",
+            "organizationId"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "tags": [
+      "organizations",
+      "cloudagentnext",
+      "gethostedworkspacestatus",
+      "organizationid",
+      "workspaceid"
+    ],
+    "searchBlob": "organizations.cloudAgentNext.getHostedWorkspaceStatus Read the compute status, wake-on-input availability, billing state, and deletion progress of an organization hosted Cloud Agent workspace. organizations cloudagentnext gethostedworkspacestatus organizationid workspaceid organizationId workspaceId"
+  },
   "organizations.cloudAgentNext.getMessageResult": {
     "path": "organizations.cloudAgentNext.getMessageResult",
     "kind": "query",
@@ -28247,6 +28961,196 @@
       "forcerefresh"
     ],
     "searchBlob": "organizations.cloudAgentNext.listGitLabRepositories List GitLab repositories available to the organization for Cloud Agent, ordered by recent usage. organizations cloudagentnext listgitlabrepositories organizationid forcerefresh organizationId forceRefresh"
+  },
+  "organizations.cloudAgentNext.listHostedSessions": {
+    "path": "organizations.cloudAgentNext.listHostedSessions",
+    "kind": "query",
+    "summary": "List the organization's hosted Cloud Agent sessions with workspace, title, repository, and timing metadata. Use cursor pagination for older sessions.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "allOf": [
+        {
+          "type": "object",
+          "properties": {
+            "organizationId": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          },
+          "required": [
+            "organizationId"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "limit": {
+              "default": 100,
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            },
+            "cursor": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "organizationId": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          },
+          "required": [
+            "organizationId"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "tags": [
+      "organizations",
+      "cloudagentnext",
+      "listhostedsessions",
+      "organizationid",
+      "limit",
+      "cursor"
+    ],
+    "searchBlob": "organizations.cloudAgentNext.listHostedSessions List the organization's hosted Cloud Agent sessions with workspace, title, repository, and timing metadata. Use cursor pagination for older sessions. organizations cloudagentnext listhostedsessions organizationid limit cursor organizationId limit cursor"
+  },
+  "organizations.cloudAgentNext.listHostedWorkspaceRepositories": {
+    "path": "organizations.cloudAgentNext.listHostedWorkspaceRepositories",
+    "kind": "query",
+    "summary": "List GitHub repositories available for a hosted Cloud Agent workspace in an organization, using an organization integration and a primary repository.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "allOf": [
+        {
+          "type": "object",
+          "properties": {
+            "organizationId": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          },
+          "required": [
+            "organizationId"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "organizationId": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            "integrationId": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            "primaryRepo": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9_.-]+\\/[a-zA-Z0-9_.-]+$"
+            },
+            "page": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            }
+          },
+          "required": [
+            "organizationId",
+            "integrationId",
+            "primaryRepo"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "tags": [
+      "organizations",
+      "cloudagentnext",
+      "listhostedworkspacerepositories",
+      "organizationid",
+      "integrationid",
+      "primaryrepo",
+      "page"
+    ],
+    "searchBlob": "organizations.cloudAgentNext.listHostedWorkspaceRepositories List GitHub repositories available for a hosted Cloud Agent workspace in an organization, using an organization integration and a primary repository. organizations cloudagentnext listhostedworkspacerepositories organizationid integrationid primaryrepo page organizationId integrationId primaryRepo page"
+  },
+  "organizations.cloudAgentNext.listHostedWorkspaces": {
+    "path": "organizations.cloudAgentNext.listHostedWorkspaces",
+    "kind": "query",
+    "summary": "List the organization's hosted Cloud Agent workspaces with their sessions and pull request summaries. Use cursor pagination to browse older workspaces.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "allOf": [
+        {
+          "type": "object",
+          "properties": {
+            "organizationId": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          },
+          "required": [
+            "organizationId"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "limit": {
+              "default": 50,
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 50
+            },
+            "sessionLimit": {
+              "default": 10,
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            },
+            "cursor": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "repositoryUrl": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2048
+            },
+            "organizationId": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          },
+          "required": [
+            "organizationId"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "tags": [
+      "organizations",
+      "cloudagentnext",
+      "listhostedworkspaces",
+      "organizationid",
+      "limit",
+      "sessionlimit",
+      "cursor",
+      "repositoryurl"
+    ],
+    "searchBlob": "organizations.cloudAgentNext.listHostedWorkspaces List the organization's hosted Cloud Agent workspaces with their sessions and pull request summaries. Use cursor pagination to browse older workspaces. organizations cloudagentnext listhostedworkspaces organizationid limit sessionlimit cursor repositoryurl organizationId limit sessionLimit cursor repositoryUrl"
   },
   "organizations.cloudAgentNext.listPreviewServices": {
     "path": "organizations.cloudAgentNext.listPreviewServices",
@@ -29986,6 +30890,106 @@
       "devcontainer"
     ],
     "searchBlob": "organizations.cloudAgentNext.prepareSession Prepare a new cloud agent coding session for an organization before it starts. Use to set up a session from a repository. organizations cloudagentnext preparesession organizationid egressmode egressallowlist egressaudit sandboxallocation prompt initialmessageid initialpayload autoinitiate operationkey kilosessionid clonefromkilosessionid cloneuptomessageid workspacecontinuation callbacktarget githubrepo githubintegrationid gitlabproject expectedgitlabinstanceurl bitbucketrepo publicrepourl mode model variant requestedenvironment requireenvironmentchoice profileid envvars setupcommands mcpservers runtimeskills runtimeagents upstreambranch basebranch stackonworktreeid autocommit autobranch attachments devcontainer organizationId egressMode egressAllowlist egressAudit sandboxAllocation prompt initialMessageId initialPayload autoInitiate operationKey kiloSessionId cloneFromKiloSessionId cloneUpToMessageId workspaceContinuation callbackTarget githubRepo githubIntegrationId gitlabProject expectedGitLabInstanceUrl bitbucketRepo publicRepoUrl mode model variant requestedEnvironment requireEnvironmentChoice profileId envVars setupCommands mcpServers runtimeSkills runtimeAgents upstreamBranch baseBranch stackOnWorktreeId autoCommit autoBranch attachments devcontainer"
+  },
+  "organizations.cloudAgentNext.refreshHostedWorkspaceChanges": {
+    "path": "organizations.cloudAgentNext.refreshHostedWorkspaceChanges",
+    "kind": "mutation",
+    "summary": "Capture a fresh change snapshot for an organization hosted Cloud Agent workspace. Keeps the existing snapshot when the refresh fails.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "allOf": [
+        {
+          "type": "object",
+          "properties": {
+            "organizationId": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          },
+          "required": [
+            "organizationId"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "workspaceId": {
+              "type": "string",
+              "pattern": "^worktree_([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            "organizationId": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          },
+          "required": [
+            "workspaceId",
+            "organizationId"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "tags": [
+      "organizations",
+      "cloudagentnext",
+      "refreshhostedworkspacechanges",
+      "organizationid",
+      "workspaceid"
+    ],
+    "searchBlob": "organizations.cloudAgentNext.refreshHostedWorkspaceChanges Capture a fresh change snapshot for an organization hosted Cloud Agent workspace. Keeps the existing snapshot when the refresh fails. organizations cloudagentnext refreshhostedworkspacechanges organizationid workspaceid organizationId workspaceId"
+  },
+  "organizations.cloudAgentNext.refreshHostedWorkspacePullRequest": {
+    "path": "organizations.cloudAgentNext.refreshHostedWorkspacePullRequest",
+    "kind": "mutation",
+    "summary": "Request a refreshed pull request summary for an organization hosted Cloud Agent workspace and return the current linked pull request.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "allOf": [
+        {
+          "type": "object",
+          "properties": {
+            "organizationId": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          },
+          "required": [
+            "organizationId"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "workspaceId": {
+              "type": "string",
+              "pattern": "^worktree_([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            "organizationId": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          },
+          "required": [
+            "workspaceId",
+            "organizationId"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "tags": [
+      "organizations",
+      "cloudagentnext",
+      "refreshhostedworkspacepullrequest",
+      "organizationid",
+      "workspaceid"
+    ],
+    "searchBlob": "organizations.cloudAgentNext.refreshHostedWorkspacePullRequest Request a refreshed pull request summary for an organization hosted Cloud Agent workspace and return the current linked pull request. organizations cloudagentnext refreshhostedworkspacepullrequest organizationid workspaceid organizationId workspaceId"
   },
   "organizations.cloudAgentNext.refreshTerminalTicket": {
     "path": "organizations.cloudAgentNext.refreshTerminalTicket",
@@ -41250,6 +42254,32 @@
     ],
     "searchBlob": "organizations.securityAgent.getRepositories List repositories connected to the organization's security agent. organizations securityagent getrepositories organizationid organizationId"
   },
+  "organizations.securityAgent.getRepositoryCount": {
+    "path": "organizations.securityAgent.getRepositoryCount",
+    "kind": "query",
+    "summary": "Get the count of repositories connected to the organization's security agent.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "organizationId"
+      ]
+    },
+    "tags": [
+      "organizations",
+      "securityagent",
+      "getrepositorycount",
+      "organizationid"
+    ],
+    "searchBlob": "organizations.securityAgent.getRepositoryCount Get the count of repositories connected to the organization's security agent. organizations securityagent getrepositorycount organizationid organizationId"
+  },
   "organizations.securityAgent.getStats": {
     "path": "organizations.securityAgent.getStats",
     "kind": "query",
@@ -47895,6 +48925,17 @@
       "getrepositories"
     ],
     "searchBlob": "securityAgent.getRepositories List all repositories connected to or managed by the security agent. securityagent getrepositories"
+  },
+  "securityAgent.getRepositoryCount": {
+    "path": "securityAgent.getRepositoryCount",
+    "kind": "query",
+    "summary": "Get the count of repositories connected to or managed by the security agent.",
+    "inputSchema": {},
+    "tags": [
+      "securityagent",
+      "getrepositorycount"
+    ],
+    "searchBlob": "securityAgent.getRepositoryCount Get the count of repositories connected to or managed by the security agent. securityagent getrepositorycount"
   },
   "securityAgent.getStats": {
     "path": "securityAgent.getStats",

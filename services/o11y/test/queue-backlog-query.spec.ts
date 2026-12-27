@@ -1,14 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import {
-  MONITORED_QUEUE_ID,
-  MONITORED_QUEUE_NAME,
-  MONITORED_QUEUE_RUNBOOK,
-} from '../src/alerting/queue-backlog';
 import { queryQueueBacklog } from '../src/alerting/queue-backlog-query';
 import { stsBundle } from './sts-bundle-fixture';
 
 const ACCOUNT_ID = 'test-account-123';
 const API_TOKEN = 'test-token-abc';
+const QUEUE_ID = 'b'.repeat(32);
 
 type FetchFn = (url: string, init?: RequestInit) => Promise<Response>;
 
@@ -21,7 +17,7 @@ function makeEnv(token: string | null = API_TOKEN) {
 }
 
 describe('queryQueueBacklog', () => {
-  it('fetches realtime metrics for the monitored queue', async () => {
+  it('fetches realtime metrics for the requested queue', async () => {
     let calledUrl = '';
     let calledHeaders: HeadersInit | undefined;
     const fetchFn: FetchFn = async (url, init) => {
@@ -37,17 +33,14 @@ describe('queryQueueBacklog', () => {
       });
     };
 
-    await expect(queryQueueBacklog(makeEnv(), fetchFn)).resolves.toEqual({
-      queueId: MONITORED_QUEUE_ID,
-      queueName: MONITORED_QUEUE_NAME,
-      runbookUrl: MONITORED_QUEUE_RUNBOOK,
-      pageOnlyMetadata: true,
+    await expect(queryQueueBacklog(makeEnv(), fetchFn, QUEUE_ID)).resolves.toEqual({
+      queueId: QUEUE_ID,
       backlogCount: 30_000,
       backlogBytes: 4_000_000,
       oldestMessageTimestamp: new Date(1_780_560_000_000),
     });
     expect(calledUrl).toBe(
-      `https://api.cloudflare.com/client/v4/accounts/${ACCOUNT_ID}/queues/${MONITORED_QUEUE_ID}/metrics`
+      `https://api.cloudflare.com/client/v4/accounts/${ACCOUNT_ID}/queues/${QUEUE_ID}/metrics`
     );
     expect(new Headers(calledHeaders).get('Authorization')).toBe(`Bearer ${API_TOKEN}`);
   });
@@ -63,11 +56,8 @@ describe('queryQueueBacklog', () => {
         },
       });
 
-    await expect(queryQueueBacklog(makeEnv(), fetchFn)).resolves.toEqual({
-      queueId: MONITORED_QUEUE_ID,
-      queueName: MONITORED_QUEUE_NAME,
-      runbookUrl: MONITORED_QUEUE_RUNBOOK,
-      pageOnlyMetadata: true,
+    await expect(queryQueueBacklog(makeEnv(), fetchFn, QUEUE_ID)).resolves.toEqual({
+      queueId: QUEUE_ID,
       backlogCount: 0,
       backlogBytes: 0,
       oldestMessageTimestamp: undefined,
@@ -77,7 +67,7 @@ describe('queryQueueBacklog', () => {
   it('throws when the Queue API rejects the request', async () => {
     const fetchFn: FetchFn = async () => new Response(null, { status: 403 });
 
-    await expect(queryQueueBacklog(makeEnv(), fetchFn)).rejects.toThrow(
+    await expect(queryQueueBacklog(makeEnv(), fetchFn, QUEUE_ID)).rejects.toThrow(
       'Queue metrics request failed (403)'
     );
   });
@@ -89,7 +79,7 @@ describe('queryQueueBacklog', () => {
         errors: [{ code: 10000, message: 'Authentication error' }],
       });
 
-    await expect(queryQueueBacklog(makeEnv(), fetchFn)).rejects.toThrow(
+    await expect(queryQueueBacklog(makeEnv(), fetchFn, QUEUE_ID)).rejects.toThrow(
       'Queue metrics request failed: Authentication error'
     );
   });
@@ -97,7 +87,7 @@ describe('queryQueueBacklog', () => {
   it('throws when the API token is not configured', async () => {
     const fetchFn: FetchFn = async () => Response.json({});
 
-    await expect(queryQueueBacklog(makeEnv(null), fetchFn)).rejects.toThrow(
+    await expect(queryQueueBacklog(makeEnv(null), fetchFn, QUEUE_ID)).rejects.toThrow(
       'O11Y_CF_CONTAINERS_API_TOKEN secret is not configured'
     );
   });

@@ -5068,7 +5068,8 @@
       "unassignedMember": "Nedodeljeno",
       "page": "Strana {{page}} · do 100 redova",
       "previous": "Prethodna",
-      "next": "Sledeća"
+      "next": "Sledeća",
+      "selectOneOrg": "Izaberite jednu organizaciju da biste pregledali njene troškove računanja."
     },
     "filters": {
       "title": "Filtriraj korišćenje",
@@ -5107,6 +5108,15 @@
       "csvCost": "Trošak (USD)",
       "rowSummary": "{{requests}} zahteva · {{tokens}}",
       "emptyTitle": "Nema podataka o korišćenju"
+    },
+    "scope": {
+      "title": "Obuhvat",
+      "allUsage": "Svo korišćenje",
+      "myUsage": "Moje korišćenje",
+      "allOrganizations": "Sve organizacije",
+      "myUsageNotice": "Prikazujete Moje korišćenje u organizaciji {{organization}}.",
+      "thisOrganization": "ova organizacija",
+      "viewOrgWide": "Prikaži korišćenje cele organizacije"
     }
   },
   "integrations": {

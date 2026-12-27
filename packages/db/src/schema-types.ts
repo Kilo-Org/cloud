@@ -60,7 +60,7 @@ import {
   ORG_CUSTOM_ROUTER_MODEL_PREFIX,
   RESERVED_CUSTOM_LLM_PUBLIC_ID_PREFIXES,
 } from '@kilocode/app-shared/organizations/model-access';
-import { REASONING_EFFORTS } from '@kilocode/app-shared/model-variants';
+import { OpenCodePromptSchema, REASONING_EFFORTS } from '@kilocode/app-shared/model-variants';
 import {
   KiloPassOrgAgreementState,
   KiloPassOrgProcessingCondition,
@@ -107,6 +107,8 @@ export type {
   EnkryptGuardrailDecision,
   EnkryptGuardrailDirection,
 } from '@kilocode/usage-contracts';
+export { OpenCodePromptSchema };
+export type { OpenCodePrompt } from '@kilocode/app-shared/model-variants';
 
 export const watchPrPolicySchema = z
   .object({
@@ -3695,19 +3697,6 @@ export const EnkryptSyncStateSnapshotSchema = z.object({
   last_success_counts: EnkryptSyncCountsSchema.nullable(),
   baseline_matched_count: z.number().int().nonnegative().nullable(),
 });
-
-export const OpenCodePromptSchema = z.enum([
-  'codex',
-  'gemini',
-  'beast',
-  'anthropic',
-  'trinity',
-  'anthropic_without_todo',
-  'ling',
-  'gpt55',
-]);
-
-export type OpenCodePrompt = z.infer<typeof OpenCodePromptSchema>;
 
 export const OpenCodeFamilySchema = z.enum(['claude', 'gpt', 'gemini', 'llama', 'mistral']);
 

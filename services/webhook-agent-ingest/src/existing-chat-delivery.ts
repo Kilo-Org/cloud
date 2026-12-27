@@ -5,6 +5,7 @@ import {
 } from '@kilocode/worker-utils/cloud-agent-session-access';
 import { sha256Hex } from '@kilocode/worker-utils/sha256';
 import {
+  buildDeterministicMessageId,
   triggerChatIdRequired,
   triggerChatRequiresCreator,
 } from '@kilocode/worker-utils/webhook-trigger-target';
@@ -150,7 +151,7 @@ export async function deliverExistingChatMessage(
   }
 
   const digest = await sha256Hex(`webhook-trigger:${request.id}`);
-  const messageId = `msg_${digest.slice(0, 26)}`;
+  const messageId = buildDeterministicMessageId(digest);
   const sendBody = JSON.stringify({
     cloudAgentSessionId,
     message: { id: messageId, prompt: renderPromptTemplate(config.promptTemplate, request) },

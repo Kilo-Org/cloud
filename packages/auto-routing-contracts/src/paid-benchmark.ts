@@ -18,12 +18,19 @@ export type PaidBenchmarkPauseReason = z.infer<typeof PaidBenchmarkPauseReasonSc
 export const BenchmarkMicrodollarsSchema = z.int().nonnegative();
 const count = z.int().nonnegative();
 
-const QuoteCountsSchema = z.object({
+export const PaidBenchmarkQuoteCountsSchema = z.object({
   reused: count,
   covered: count,
   shared: count,
   exclusive: count,
 });
+export type PaidBenchmarkQuoteCounts = z.infer<typeof PaidBenchmarkQuoteCountsSchema>;
+
+export const PaidBenchmarkQuoteAliasSchema = z.object({
+  model: z.string(),
+  target: z.string(),
+});
+export type PaidBenchmarkQuoteAlias = z.infer<typeof PaidBenchmarkQuoteAliasSchema>;
 
 export const PaidBenchmarkQuoteSchema = z.discriminatedUnion('status', [
   z.object({ status: z.literal('empty') }),
@@ -33,8 +40,8 @@ export const PaidBenchmarkQuoteSchema = z.discriminatedUnion('status', [
     expiresAt: z.iso.datetime(),
     estimateMicrodollars: BenchmarkMicrodollarsSchema,
     maximumMicrodollars: BenchmarkMicrodollarsSchema,
-    cases: QuoteCountsSchema,
-    aliases: z.array(z.object({ model: z.string(), target: z.string() })),
+    cases: PaidBenchmarkQuoteCountsSchema,
+    aliases: z.array(PaidBenchmarkQuoteAliasSchema),
   }),
 ]);
 export type PaidBenchmarkQuote = z.infer<typeof PaidBenchmarkQuoteSchema>;

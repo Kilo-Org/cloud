@@ -23,6 +23,7 @@ import type { TRPCContext } from '../../types.js';
 import { createDOReplayBudget } from '../../utils/do-replay-budget.js';
 import { protectedProcedure } from '../auth.js';
 import { GetMessageResultOutput, MessageIdSchema, sessionIdSchema } from '../schemas.js';
+import { assertHostedWorkspaceUser } from './hosted-workspace-repositories.js';
 
 export const GetHostedTurnResultInput = z
   .object({
@@ -88,15 +89,19 @@ export const getHostedTurnResult = protectedProcedure
   .output(GetHostedTurnResultOutput)
   .query(async ({ input, ctx, signal }) => {
     return withLogTags({ source: 'getHostedTurnResult' }, async () => {
+      assertHostedWorkspaceUser(ctx);
       const tenant = ctx.hostedTenant;
-      if (tenant === undefined) {
-        logRefusal('hosted_credential_required');
-        throw new TRPCError({ code: 'FORBIDDEN', message: 'Hosted CLI credential required' });
+      // An organization-bound legacy credential is refused; an unbound personal legacy
+      // credential keeps the personal tenant only.
+      if (ctx.legacyTokenOrganizationId !== undefined) {
+        logRefusal('personal_credential_required');
+        throw new TRPCError({ code: 'FORBIDDEN', message: 'Personal credential required' });
       }
+      const expectedOrganizationId = tenant === undefined ? null : tenant.organizationId;
       const cloudAgentSessionId = await resolveCloudAgentSessionId(
         ctx,
         input.sessionId,
-        tenant.organizationId
+        expectedOrganizationId
       );
       try {
         // Owner and verified tenant are both required before the Durable Object is read.
@@ -104,7 +109,7 @@ export const getHostedTurnResult = protectedProcedure
           env: ctx.env,
           kiloUserId: ctx.userId,
           cloudAgentSessionId,
-          expectedOrganizationId: tenant.organizationId,
+          expectedOrganizationId,
         });
       } catch (error) {
         if (error instanceof TRPCError && error.code === 'FORBIDDEN') {

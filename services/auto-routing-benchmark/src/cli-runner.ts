@@ -100,6 +100,12 @@ export function addPriorAttempt(result: CliRunResult, prior: AttemptUsage): void
 export const DECIDER_CLI_TIMEOUT_MS = 180_000;
 
 /**
+ * Paid-result delivery window shared by the worker's output wait deadline and the container
+ * Durable Object's work-recycle guard and idle-sleep timeout.
+ */
+export const CONTAINER_DELIVERY_WINDOW_MS = 420_000;
+
+/**
  * The exact text `kilo run` sends to the model for a decider case: the container writes it
  * to the CLI's stdin, which the CLI uses verbatim. Long-context cases carry their generated
  * workspace snapshot, as the offline sweep and candidate screen send them. The CLI has no

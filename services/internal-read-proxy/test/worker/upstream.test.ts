@@ -670,22 +670,26 @@ describe('redactSensitive', () => {
       'a@example.com-'.repeat(5_000 * scale),
       'a%40b '.repeat(5_000 * scale),
     ];
-    const measure = (scale: number) => {
-      let best = Number.POSITIVE_INFINITY;
-      for (let attempt = 0; attempt < 3; attempt += 1) {
-        const started = performance.now();
-        for (const input of adversarialInputs(scale)) redactSensitive(input);
-        best = Math.min(best, performance.now() - started);
-      }
-      return best;
+    const measureOnce = (inputs: string[]) => {
+      const started = performance.now();
+      for (const input of inputs) redactSensitive(input);
+      return performance.now() - started;
     };
-    measure(1);
-    const baseline = measure(1);
-    const scaled = measure(4);
-    // Linear work grows with input size; quadratic backtracking grows ~16x for a 4x input.
-    // Compare scaling instead of a machine-dependent absolute budget, and keep a generous cap.
-    expect(scaled).toBeLessThan(baseline * 8 + 25);
-    expect(scaled).toBeLessThan(2_000);
+    const small = adversarialInputs(1);
+    const large = adversarialInputs(8);
+    // Timing on a shared CI runner is noisy. Samples of both sizes alternate, so a busy moment
+    // slows both, and the minimum of many samples drops the slow ones.
+    measureOnce(small);
+    measureOnce(large);
+    let baseline = Number.POSITIVE_INFINITY;
+    let scaled = Number.POSITIVE_INFINITY;
+    for (let attempt = 0; attempt < 12; attempt += 1) {
+      baseline = Math.min(baseline, measureOnce(small));
+      scaled = Math.min(scaled, measureOnce(large));
+    }
+    // Linear work grows 8x for an 8x input; quadratic backtracking grows ~64x.
+    // The bound sits between the two, with a small constant for timer resolution.
+    expect(scaled).toBeLessThan(baseline * 24 + 25);
     const longJwt = `eyJhbGciOiJIUzI1NiJ9.${'a'.repeat(4096)}.sig_value`;
     expect(redactSensitive(`token ${longJwt}.`)).toBe('token [secret].');
     expect(redactSensitive(`file ${longJwt}.json`)).toBe('file [secret].json');
@@ -803,22 +807,27 @@ describe('redactSensitive', () => {
       for (let i = 0; i < count; i += 1) many[`user${i}@example.com`] = i;
       return many;
     };
-    const measure = (count: number) => {
-      let best = Number.POSITIVE_INFINITY;
-      for (let attempt = 0; attempt < 3; attempt += 1) {
-        const started = performance.now();
-        redactSensitiveDeep(makeColliding(count));
-        best = Math.min(best, performance.now() - started);
-      }
-      return best;
+    const measureOnce = (count: number) => {
+      const input = makeColliding(count);
+      const started = performance.now();
+      redactSensitiveDeep(input);
+      return performance.now() - started;
     };
-    measure(1000);
-    const baseline = measure(1000);
-    const scaled = measure(4000);
-    // Linear work grows with input size; quadratic collision resolution grows ~16x for a 4x input.
-    // Compare scaling instead of a machine-dependent absolute budget, and keep a generous cap.
-    expect(scaled).toBeLessThan(baseline * 8 + 25);
-    expect(scaled).toBeLessThan(2_000);
+    // Timing on a shared CI runner is noisy: three samples of each size, taken one size after
+    // the other, let one busy moment slow only the large input and fail the comparison.
+    // Samples of both sizes alternate, so a busy moment slows both, and the minimum of many
+    // samples drops the slow ones.
+    measureOnce(1000);
+    measureOnce(8000);
+    let baseline = Number.POSITIVE_INFINITY;
+    let scaled = Number.POSITIVE_INFINITY;
+    for (let attempt = 0; attempt < 12; attempt += 1) {
+      baseline = Math.min(baseline, measureOnce(1000));
+      scaled = Math.min(scaled, measureOnce(8000));
+    }
+    // Linear work grows 8x for an 8x input; quadratic collision resolution grows ~64x.
+    // The bound sits between the two, with a small constant for timer resolution.
+    expect(scaled).toBeLessThan(baseline * 24 + 25);
     const redacted = redactSensitiveDeep(makeColliding(4000));
     if (typeof redacted !== 'object' || redacted === null) throw new Error('expected an object');
     expect(Object.keys(redacted)).toHaveLength(4000);

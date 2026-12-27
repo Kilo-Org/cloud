@@ -5350,7 +5350,8 @@
       "unassignedMember": "غير معيّن",
       "page": "الصفحة {{page}} · حتى 100 صف",
       "previous": "السابق",
-      "next": "التالي"
+      "next": "التالي",
+      "selectOneOrg": "اختر مؤسسة واحدة لفحص رسوم الحوسبة الخاصة بها."
     },
     "filters": {
       "title": "تصفية الاستخدام",
@@ -5389,6 +5390,15 @@
       "csvCost": "التكلفة (USD)",
       "rowSummary": "{{requests}} طلب · {{tokens}}",
       "emptyTitle": "لا توجد بيانات استخدام"
+    },
+    "scope": {
+      "title": "النطاق",
+      "allUsage": "كل الاستخدام",
+      "myUsage": "استخدامي",
+      "allOrganizations": "جميع المؤسسات",
+      "myUsageNotice": "أنت تشاهد استخدامي في {{organization}}.",
+      "thisOrganization": "هذه المؤسسة",
+      "viewOrgWide": "عرض الاستخدام على مستوى المؤسسة"
     }
   },
   "integrations": {

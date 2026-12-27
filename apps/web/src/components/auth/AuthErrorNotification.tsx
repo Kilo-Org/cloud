@@ -7,6 +7,7 @@ import { BlockedNotification } from '@/components/auth/BlockedNotification';
 import { INLINE_LINK_TOUCH_TARGET } from '@/components/auth/touch-targets';
 import {
   SHARED_AUTH_ERRORS,
+  STANDARD_OAUTH_ERRORS,
   type AuthErrorBody,
 } from '@/components/auth/auth-error-classification';
 import { getProviderById } from '@/lib/auth/provider-metadata';
@@ -149,11 +150,15 @@ function renderSharedAuthErrorBody(
 }
 
 function authErrorCopy(error: string): ErrorCopy {
-  if (Object.hasOwn(SHARED_AUTH_ERRORS, error)) {
-    const copy = SHARED_AUTH_ERRORS[error as Exclude<AuthErrorType, 'BLOCKED'>];
+  const shared = Object.hasOwn(SHARED_AUTH_ERRORS, error)
+    ? SHARED_AUTH_ERRORS[error as Exclude<AuthErrorType, 'BLOCKED'>]
+    : Object.hasOwn(STANDARD_OAUTH_ERRORS, error)
+      ? STANDARD_OAUTH_ERRORS[error]
+      : undefined;
+  if (shared) {
     return {
-      title: copy.title,
-      body: context => renderSharedAuthErrorBody(copy.body, context),
+      title: shared.title,
+      body: context => renderSharedAuthErrorBody(shared.body, context),
     };
   }
   if (Object.hasOwn(EXTRA_ERROR_COPY, error)) {

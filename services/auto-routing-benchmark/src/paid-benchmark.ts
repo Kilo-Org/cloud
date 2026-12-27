@@ -21,12 +21,14 @@ import {
   BENCHMARK_PLATFORM_PROJECT_ID,
   BENCHMARK_USAGE_RECEIPTS_PATH,
   BenchmarkUsageReceiptResponseSchema,
+  PaidBenchmarkCaseStatusSchema,
   PaidBenchmarkWorkerRequestSchema,
   POLICY_SETTINGS,
   benchmarkProjectId,
   type BenchmarkPayerType,
   type BenchmarkUsageReceipt,
   type CustomRouterBenchmarkContext,
+  type PaidBenchmarkCaseStatus,
   type PaidBenchmarkProgress,
   type PaidBenchmarkQuote,
   type PaidBenchmarkStartResult,
@@ -1001,15 +1003,8 @@ async function describePaidBenchmarkProgress(
   if (snapshot.status !== 'active') return snapshot;
   const expectedTotal =
     current.plan_cases > 0 ? current.plan_cases : plan ? planSlotCount(plan) : 0;
-  const countsTotal = (counts: {
-    queued: number;
-    running: number;
-    reused: number;
-    done: number;
-    failed: number;
-    paused: number;
-  }) =>
-    counts.queued + counts.running + counts.reused + counts.done + counts.failed + counts.paused;
+  const countsTotal = (counts: Record<PaidBenchmarkCaseStatus, number>) =>
+    PaidBenchmarkCaseStatusSchema.options.reduce((total, status) => total + counts[status], 0);
   // A zero-slot plan cannot be proven terminally unusable from liveness probes alone,
   // and a partially staged request still owes display rows for its missing slots; leave
   // both for the launcher, matching finishPaidBenchmarkRequest's guards.

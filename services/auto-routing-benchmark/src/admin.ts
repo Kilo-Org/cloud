@@ -239,30 +239,18 @@ const RETRY_AFTER_SAVE = `The scheduled platform sync (${PLATFORM_SYNC_SCHEDULE}
  * not the table's content.
  */
 type RoutingPolicyProjection = {
-  minAccuracy: number;
-  accuracyNoiseBand: number;
-  switchCostFactor: number;
-  bestAccuracySwitchThreshold: number;
-  productionTokenProfile: string;
-  switchHorizonTurns: number | null;
-  lowConfidenceThreshold: number | null;
+  [K in keyof Omit<ReturnType<typeof routingTablePolicyKnobs>, 'router'>]: string;
 };
 
 function routingPolicyProjection(
   config: BenchmarkConfig,
   router: AutoRouter
 ): RoutingPolicyProjection {
-  const knobs = routingTablePolicyKnobs(config, router);
-  return {
-    // The table stores the router-adjusted threshold, so compare what is stored.
-    minAccuracy: knobs.minAccuracy,
-    accuracyNoiseBand: knobs.accuracyNoiseBand,
-    switchCostFactor: knobs.switchCostFactor,
-    bestAccuracySwitchThreshold: knobs.bestAccuracySwitchThreshold,
-    productionTokenProfile: JSON.stringify(knobs.productionTokenProfile ?? null),
-    switchHorizonTurns: knobs.switchHorizonTurns,
-    lowConfidenceThreshold: knobs.lowConfidenceThreshold,
-  };
+  return Object.fromEntries(
+    Object.entries(routingTablePolicyKnobs(config, router))
+      .filter(([key]) => key !== 'router')
+      .map(([key, value]) => [key, JSON.stringify(value ?? null)])
+  ) as RoutingPolicyProjection;
 }
 
 /**

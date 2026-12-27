@@ -260,8 +260,14 @@ export const WAF_DENY_ACTION_VALUES = [
 const WAF_DENY_ACTIONS: ReadonlySet<string> = new Set(WAF_DENY_ACTION_VALUES);
 
 /** Statuses that say the route or media type is unsupported for the caller, never a product failure. */
+export const NOT_FOUND_OR_METHOD_NOT_ALLOWED_STATUSES = [404, 405, 415] as const;
+export const MIXED_TRPC_BATCH_STATUS = 207;
+export const SUCCESS_STATUS_MIN = 200;
+export const SUCCESS_STATUS_MAX_EXCLUSIVE = 300;
+export const FAILURE_STATUS_MIN = 400;
+
 export function isNotFoundOrMethodNotAllowed(status: number): boolean {
-  return status === 404 || status === 405 || status === 415;
+  return (NOT_FOUND_OR_METHOD_NOT_ALLOWED_STATUSES as readonly number[]).includes(status);
 }
 
 /** Vercel's own `/.well-known/vercel` probes, keyed by a normalized route. */
@@ -301,7 +307,7 @@ export function classifyNoise(row: SignalEventRow, options: NoiseFilterOptions =
   }
   if (
     options.priorServed2xx !== undefined &&
-    row.status >= 400 &&
+    isFailureStatus(row.status) &&
     !options.priorServed2xx.has(servedKey(row.method, normalizedRoute))
   ) {
     return { noise: true, reason: 'never_served_2xx' };
@@ -334,9 +340,13 @@ export function filterSignalRows(
 
 /** 207 is a tRPC batch with mixed results: it proves no single procedure succeeded. */
 export function isSuccessStatus(status: number): boolean {
-  return status >= 200 && status < 300 && status !== 207;
+  return (
+    status >= SUCCESS_STATUS_MIN &&
+    status < SUCCESS_STATUS_MAX_EXCLUSIVE &&
+    status !== MIXED_TRPC_BATCH_STATUS
+  );
 }
 
 export function isFailureStatus(status: number): boolean {
-  return status >= 400;
+  return status >= FAILURE_STATUS_MIN;
 }

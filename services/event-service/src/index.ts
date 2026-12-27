@@ -48,7 +48,12 @@ import {
 } from './ticket-mac';
 import { configureDevLogging, logger, withLogTags } from './util/logger';
 import { type ConnectionTicketDO, type TicketMintRequest } from './do/connection-ticket-do';
-import { checkUtsSessionRevocation, setUtsSocketHeaders, type UtsSession } from './uts-session';
+import {
+  checkUtsSessionRevocation,
+  eventServiceFeedEnv,
+  setUtsSocketHeaders,
+  type UtsSession,
+} from './uts-session';
 
 export { UserSessionDO } from './do/user-session-do';
 export { ConnectionTicketDO } from './do/connection-ticket-do';
@@ -271,7 +276,7 @@ app.get('/health', c => c.json({ ok: true }));
 
 // RFC 9728 metadata that every UTS 401 challenge names; 404 while the verifier is unconfigured.
 app.get('/.well-known/oauth-protected-resource', c =>
-  eventServiceUserGate.metadata({ environment: c.env.WORKER_ENV, feed: c.env.UTS_FEED })
+  eventServiceUserGate.metadata(eventServiceFeedEnv(c.env))
 );
 
 function acceptsWebSocketProtocol(header: string | undefined): boolean {

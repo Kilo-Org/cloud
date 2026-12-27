@@ -167,6 +167,7 @@ import {
   BenchmarkCaseCancelledError,
   BenchmarkCaseStopSchema,
   BenchmarkCaseNotStartedError,
+  CONTAINER_DELIVERY_WINDOW_MS,
   CONTAINER_NOT_REACHED_PREFIX,
   DECIDER_CLI_TIMEOUT_MS,
   cancelDeciderCase,
@@ -198,6 +199,7 @@ import {
 import {
   mostSevereFailureClass,
   parseFailureClass,
+  permanentProfileFailureMatchSql,
   unsupportedRejection,
   type ProfileFailure,
 } from './profile-failure';
@@ -2304,7 +2306,6 @@ export async function deliverPaidCaseCancellations(
 // to /container/case-result. Delivery covers the container's own start (at most ~30s)
 // and its timed post attempts with backoff (at most ~5.5 minutes, so it outlasts a few
 // minutes of D1 overload), with headroom.
-const CONTAINER_DELIVERY_WINDOW_MS = 420_000;
 export const PAID_OUTPUT_WAIT_MS = DECIDER_CLI_TIMEOUT_MS + CONTAINER_DELIVERY_WINDOW_MS;
 const PAID_OUTPUT_RECHECK_MS = 30_000;
 
@@ -6280,7 +6281,7 @@ function reopenRetryableFailedPairStatements(
  */
 function unavailablePaidPairStatement(
   db: D1Database,
-  current: { router: string; engineIdentity: string; repetitions: number },
+  current: { router: string; engineIdentity: string },
   entries: readonly { model: string; variant: string | null }[]
 ): D1PreparedStatement {
   const asked = entries.map(entry => ({
@@ -6289,17 +6290,19 @@ function unavailablePaidPairStatement(
   }));
   return db
     .prepare(
-      `SELECT 1 AS unavailable FROM benchmark_profiles
-      WHERE router = ?1 AND engine_identity = ?2 AND repetitions = ?3
-        AND status = 'unavailable'
-        AND EXISTS (
-          SELECT 1 FROM json_each(?4) AS wanted
-          WHERE json_extract(wanted.value, '$.model') = benchmark_profiles.model
-            AND json_extract(wanted.value, '$.variant') = benchmark_profiles.variant
-        )
+      `SELECT 1 AS unavailable FROM benchmark_profiles AS profile
+      WHERE EXISTS (
+        SELECT 1 FROM json_each(?3) AS wanted
+        WHERE ${permanentProfileFailureMatchSql('profile', {
+          router: '?1',
+          model: "json_extract(wanted.value, '$.model')",
+          variant: "json_extract(wanted.value, '$.variant')",
+          engineIdentity: '?2',
+        })}
+      )
       LIMIT 1`
     )
-    .bind(current.router, current.engineIdentity, current.repetitions, JSON.stringify(asked));
+    .bind(current.router, current.engineIdentity, JSON.stringify(asked));
 }
 
 /** The request id a paid run id names, or null when the id is not a paid run. */

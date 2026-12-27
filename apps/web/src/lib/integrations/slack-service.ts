@@ -39,6 +39,7 @@ import {
 } from '@/lib/integrations/oauth/workspace-installation-lock';
 import { withTimeout } from '@kilocode/worker-utils/timeout';
 import { captureException } from '@sentry/nextjs';
+import { isUniqueViolationConstraint } from '@/lib/db-errors';
 
 export class SlackWorkspaceAlreadyConnectedError extends Error {
   constructor(teamName: string) {
@@ -419,21 +420,10 @@ export async function getConflictingSlackInstallation(
   return conflicting ?? null;
 }
 
+const SLACK_WORKSPACE_UNIQUE_CONSTRAINT = 'UQ_platform_integrations_slack_platform_inst';
+
 function isSlackWorkspaceUniqueViolation(error: unknown): boolean {
-  if (typeof error !== 'object' || error === null) return false;
-
-  if (
-    'constraint' in error &&
-    error.constraint === 'UQ_platform_integrations_slack_platform_inst'
-  ) {
-    return true;
-  }
-
-  return (
-    'message' in error &&
-    typeof error.message === 'string' &&
-    error.message.includes('UQ_platform_integrations_slack_platform_inst')
-  );
+  return isUniqueViolationConstraint(error, SLACK_WORKSPACE_UNIQUE_CONSTRAINT);
 }
 
 /**

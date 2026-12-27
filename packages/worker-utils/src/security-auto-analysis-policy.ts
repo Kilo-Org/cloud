@@ -42,12 +42,30 @@ export {
   ManualAnalysisStartCommandSchema,
   ManualAnalysisStartRequestSchema,
   ManualAnalysisStartSuccessResponseSchema,
+  SecurityReviewOwnerSchema,
+  isOrgSecurityOwner,
+  isUserSecurityOwner,
+  toSecurityAgentCommandOwner,
 } from './security-auto-analysis-contracts';
 export type {
   ManualAnalysisStartCommand,
   ManualAnalysisStartRequest,
   ManualAnalysisStartSuccessResponse,
+  SecurityReviewOwner,
+  SecurityReviewOwnerInput,
 } from './security-auto-analysis-contracts';
+export {
+  EXTRACTION_SERVICE_USER_AGENT,
+  EXTRACTION_SERVICE_VERSION,
+  EXTRACTION_SYSTEM_PROMPT,
+  EXTRACTION_TOOL_NAME,
+  ExtractionResultSchema,
+  SUBMIT_EXTRACTION_TOOL,
+  buildExtractionPrompt,
+  createFallbackExtraction,
+  parseExtractionResult,
+} from './security-finding-extraction';
+export type { ExtractionFindingInput, ExtractionResult } from './security-finding-extraction';
 export {
   SUBMIT_TRIAGE_TOOL,
   TRIAGE_SERVICE_USER_AGENT,

@@ -207,7 +207,9 @@ jobs:
       - name: Detect mobile-relevant changes
         id: detect
         env:
-          PR_OR_GROUP_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          MERGE_GROUP_BASE_REF: ${{ github.event.merge_group.base_ref }}
           PUSH_BEFORE_SHA: ${{ github.event.before }}
           MAIN_REUSED: ${{ steps.main_reuse.outputs.reused }}
         run: |
@@ -221,19 +223,23 @@ jobs:
           # `github.event.before`. If neither object is available, run the
           # suite rather than skip it: a false "no changes" would break the
           # required checks' promise, while a redundant run is harmless.
-          # A merge queue entry diffs against the group's base: the PRs in the
-          # group passed the suite on their own branches.
+          # A merge queue entry diffs against the cumulative merge base since
+          # the target branch tip, from scripts/ci/resolve-base-sha.mjs: the
+          # queue checks every entry's changes, and an empty result runs the
+          # full suite instead of falling back to the previous entry's base.
           # On a pull_request merge commit, HEAD^1 is the exact target commit
           # merged into HEAD, avoiding stale pull_request.base.sha drift.
           base=""
-          if [ "${GITHUB_EVENT_NAME:-}" = "pull_request" ] && git rev-parse --verify HEAD^2 > /dev/null 2>&1; then
+          if [ "${GITHUB_EVENT_NAME:-}" = "merge_group" ]; then
+            base=$(node scripts/ci/resolve-base-sha.mjs) || base=""
+          elif [ "${GITHUB_EVENT_NAME:-}" = "pull_request" ] && git rev-parse --verify HEAD^2 > /dev/null 2>&1; then
             base=$(git rev-parse HEAD^1)
           else
-            candidate="${PR_OR_GROUP_BASE_SHA:-$PUSH_BEFORE_SHA}"
+            candidate="${PR_BASE_SHA:-$PUSH_BEFORE_SHA}"
             if [ -n "$candidate" ] && [ "$candidate" != "0000000000000000000000000000000000000000" ] && ! git rev-parse --verify "${candidate}^{commit}" > /dev/null 2>&1; then
               git fetch --no-tags --filter=blob:none --depth=1 origin "$candidate" 2>/dev/null || true
             fi
-            base="$PR_OR_GROUP_BASE_SHA"
+            base="$PR_BASE_SHA"
             if ! git rev-parse --verify "${base}^{commit}" > /dev/null 2>&1; then
               base="$PUSH_BEFORE_SHA"
             fi
@@ -288,7 +294,7 @@ jobs:
           # change there runs the full suite with trpc_only=false, so an edited
           # gate cannot supply its own skip verdict.
           # Install hooks and manifest scripts run before the probe in the same job.
-          if grep -Eq '^apps/mobile/|^packages/app-shared/|^packages/event-service/|^packages/notifications/|^packages/cloud-agent-sdk/|^pnpm-lock\.yaml$|^\.github/workflows/kilo-app-ci\.yml$|^\.github/workflows/ci\.yml$|^scripts/stacked-ci\.test\.mjs$|^scripts/ci/trpc-program-probe\.mjs$|^scripts/ci/trpc-program-probe\.test\.mjs$|^scripts/trpc-declaration-key\.mjs$|^scripts/build-key-inputs\.mjs$|^scripts/affected-workspaces\.mjs$|^scripts/ci-wiring-suites\.mjs$|^scripts/validate\.mjs$|^\.github/actions/trpc-declarations/' <<< "$changed" ||
+          if grep -Eq '^apps/mobile/|^packages/app-shared/|^packages/event-service/|^packages/notifications/|^packages/cloud-agent-sdk/|^pnpm-lock\.yaml$|^\.github/workflows/kilo-app-ci\.yml$|^\.github/workflows/ci\.yml$|^scripts/stacked-ci\.test\.mjs$|^scripts/ci/resolve-base-sha\.mjs$|^scripts/ci/trpc-program-probe\.mjs$|^scripts/ci/trpc-program-probe\.test\.mjs$|^scripts/trpc-declaration-key\.mjs$|^scripts/build-key-inputs\.mjs$|^scripts/affected-workspaces\.mjs$|^scripts/ci-wiring-suites\.mjs$|^scripts/validate\.mjs$|^\.github/actions/trpc-declarations/' <<< "$changed" ||
              grep -Eq '^scripts/check-pnpm\.mjs$|^scripts/prepare\.sh$|(^|/)package\.json$|^patches/|^\.pnpmfile\.cjs$|^pnpm-workspace\.yaml$|^\.npmrc$' <<< "$changed"; then
             echo "mobile=true" >> "$GITHUB_OUTPUT"
             echo "trpc_only=false" >> "$GITHUB_OUTPUT"

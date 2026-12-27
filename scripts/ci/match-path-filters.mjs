@@ -41,6 +41,13 @@ const RELATED_WEB_ROOTS = [
   /^apps\/ai-gateway\/src\/.+\.(ts|tsx|js|jsx|mjs|cjs)$/,
 ];
 
+// Whether changing this file alone would select the web-test job through the
+// same path filter evaluation the workflow uses for that gate (kilocode_backend).
+// A neutral file that alone starts web tests must not be ignored beside a web
+// source file, or the batch would narrow to related mode and skip its readers.
+const selectsWebTestsAlone = (file, filters) =>
+  (filters.kilocode_backend ?? []).some(pattern => matchesFilterPattern(file, pattern));
+
 // Shared web roots where --findRelatedTests typically matches 50-400 suites:
 // 16 shards keeps per-shard work fast while cutting jobs/slot-seconds 2.25x vs 36 full shards.
 const SHARDED_RELATED_WEB_PATTERNS = ['apps/web/src/lib/**', 'packages/web-shared/src/**'];
@@ -282,7 +289,7 @@ export function evaluateFilters({
     changedFiles.every(
       file =>
         RELATED_WEB_ROOTS.some(pattern => pattern.test(file)) ||
-        isNeutral(file) ||
+        (isNeutral(file) && !selectsWebTestsAlone(file, filters)) ||
         isDisjointFor(file, WEB_DISJOINT_PREFIXES)
     );
 

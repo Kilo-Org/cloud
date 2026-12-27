@@ -4891,7 +4891,8 @@
       "unassignedMember": "ບໍ່ໄດ້ມອບໝາຍ",
       "page": "ໜ້າ {{page}} · ສູງສຸດ 100 ແຖວ",
       "previous": "ກ່ອນໜ້າ",
-      "next": "ຕໍ່ໄປ"
+      "next": "ຕໍ່ໄປ",
+      "selectOneOrg": "ເລືອກໜຶ່ງອົງກອນເພື່ອກວດເບິ່ງຄ່າໃຊ້ຈ່າຍການຄິດໄລ່ຂອງອົງກອນນັ້ນ."
     },
     "filters": {
       "title": "ຕົວກອງການນຳໃຊ້",
@@ -4930,6 +4931,15 @@
       "csvCost": "ຄ່າໃຊ້ຈ່າຍ (USD)",
       "rowSummary": "{{requests}} ຄຳຂໍ · {{tokens}}",
       "emptyTitle": "ບໍ່ມີຂໍ້ມູນການນຳໃຊ້"
+    },
+    "scope": {
+      "title": "ຂອບເຂດ",
+      "allUsage": "ການນຳໃຊ້ທັງໝົດ",
+      "myUsage": "ການນຳໃຊ້ຂອງທ່ານ",
+      "allOrganizations": "ອົງກອນທັງໝົດ",
+      "myUsageNotice": "ທ່ານກຳລັງເບິ່ງການນຳໃຊ້ຂອງທ່ານເອງໃນ {{organization}}.",
+      "thisOrganization": "ອົງກອນນີ້",
+      "viewOrgWide": "ເບິ່ງການນຳໃຊ້ທົ່ວອົງກອນ"
     }
   },
   "integrations": {

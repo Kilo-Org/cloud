@@ -2489,6 +2489,8 @@ const scriptSuiteInputs = [
   'tools/oxlint/anti-slop/rules/no-runtime-typeof.ts',
   'oxlint-plugin-drizzle.js',
   'apps/web/ai-gateway-rewrites.mjs',
+  'apps/web/ai-gateway-rewrites.d.mts',
+  'apps/extension/scripts/resolve-e2e-ports.mjs',
   'apps/web/next.config.mjs',
   'apps/web/next.config.test.mjs',
   'apps/web/src/app/api/gateway/route.ts',

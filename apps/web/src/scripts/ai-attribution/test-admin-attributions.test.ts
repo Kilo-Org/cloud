@@ -155,19 +155,26 @@ describe('test-admin-attributions run()', () => {
     expect(new URL(requestUrl).searchParams.has('branch')).toBe(false);
   });
 
-  test.each([
+  const missingArgumentCases: ReadonlyArray<
+    readonly [string, readonly [string?, string?, string?]]
+  > = [
     ['no arguments', []],
     ['missing organization_id', ['', 'project-1', 'src/index.ts']],
     ['missing project_id', ['org-123', '', 'src/index.ts']],
     ['missing file_path', ['org-123', 'project-1', '']],
-  ] as const)('missing required arguments (%s) exits 1 without fetching', async (_name, args) => {
-    await expect(run(...args)).resolves.toEqual({ exitCode: 1 });
+  ];
 
-    expect(fetchMock).not.toHaveBeenCalled();
-    expect(consoleErrorSpy).toHaveBeenCalledWith(
-      'Usage: pnpm script:run ai-attribution test-admin-attributions <organization_id> <project_id> <file_path> [branch]'
-    );
-  });
+  test.each(missingArgumentCases)(
+    'missing required arguments (%s) exits 1 without fetching',
+    async (_name, args) => {
+      await expect(run(...args)).resolves.toEqual({ exitCode: 1 });
+
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(consoleErrorSpy).toHaveBeenCalledWith(
+        'Usage: pnpm script:run ai-attribution test-admin-attributions <organization_id> <project_id> <file_path> [branch]'
+      );
+    }
+  );
 
   test.each([
     ['unset', undefined],

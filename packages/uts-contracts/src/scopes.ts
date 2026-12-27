@@ -1897,6 +1897,15 @@ export function utsScopeEntry(scope: string): UtsScopeEntry | null {
 }
 
 /**
+ * Whether an `org_member` scope entry admits `role`. Non-`org_member` entries and a null role are
+ * never admitted here; callers decide how to treat non-organization scopes.
+ */
+export function orgMemberRoleAllowsScope(entry: UtsScopeEntry, role: string | null): boolean {
+  if (entry.subjects.kind !== 'org_member' || role === null) return false;
+  return entry.subjects.roles === 'any' || entry.subjects.roles.some(allowed => allowed === role);
+}
+
+/**
  * The `@kilocode/verify` `UtsScopeRegistry` shape over `lookup` (the UTS registry by default): a
  * scope answers only for its own audience, with the session and PAT facts the verifier gates on.
  * A verifier passes this where `config.scopeRegistry` names one, instead of restating the map.

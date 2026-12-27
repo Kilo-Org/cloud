@@ -93,6 +93,9 @@
   "uts": [
     "services/uts/**",
     "scripts/ci/private-postgres.mjs",
+    "scripts/ci/private-postgres.d.mts",
+    "scripts/ci/process-liveness.mjs",
+    "scripts/ci/process-liveness.d.mts",
     "packages/sts-contracts/**",
     ".github/workflows/ci.yml",
     "pnpm-lock.yaml"

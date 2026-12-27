@@ -689,7 +689,16 @@ test('browser ACL and firewall rule filters match their inputs and not docs', ()
 });
 
 test('the UTS helper files select the uts jobs', () => {
-  for (const file of ['services/uts/scripts/ci-postgres.ts', 'scripts/ci/private-postgres.mjs']) {
+  for (const file of [
+    'services/uts/scripts/ci-postgres.ts',
+    'services/uts/scripts/issuance-cleanup.ts',
+    'services/uts/scripts/register-stop-signals.ts',
+    'services/uts/scripts/process-group.ts',
+    'scripts/ci/private-postgres.mjs',
+    'scripts/ci/private-postgres.d.mts',
+    'scripts/ci/process-liveness.mjs',
+    'scripts/ci/process-liveness.d.mts',
+  ]) {
     const out = evaluateFilters({
       changedFiles: [file],
       baseValid: true,

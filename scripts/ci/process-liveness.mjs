@@ -1,40 +1,57 @@
 import fs from 'node:fs';
+import path from 'node:path';
 
 const ZOMBIE_STATES = new Set(['Z', 'X', 'x']);
 
-function readProcStat(pid) {
+function signalAlive(target) {
   try {
-    const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
-    const close = stat.lastIndexOf(')');
-    if (close === -1) return undefined;
-    const fields = stat
-      .slice(close + 2)
-      .trim()
-      .split(/\s+/);
-    return { state: fields[0], pgrp: Number(fields[2]) };
-  } catch {
-    return undefined;
+    process.kill(target, 0);
+    return true;
+  } catch (error) {
+    return error?.code !== 'ESRCH';
   }
 }
 
-export function isLiveProcess(pid) {
-  const stat = readProcStat(pid);
-  return stat !== undefined && !ZOMBIE_STATES.has(stat.state);
+function readProcStat(pid, procRoot) {
+  let stat;
+  try {
+    stat = fs.readFileSync(path.join(procRoot, String(pid), 'stat'), 'utf8');
+  } catch (error) {
+    if (error?.code === 'ENOENT' || error?.code === 'ESRCH') return { kind: 'gone' };
+    return { kind: 'unreadable' };
+  }
+  const close = stat.lastIndexOf(')');
+  if (close === -1) return { kind: 'unreadable' };
+  const fields = stat
+    .slice(close + 2)
+    .trim()
+    .split(/\s+/);
+  const state = fields[0];
+  const pgrp = Number(fields[2]);
+  if (!state || !Number.isInteger(pgrp)) return { kind: 'unreadable' };
+  if (ZOMBIE_STATES.has(state)) return { kind: 'zombie' };
+  return { kind: 'live', pgrp };
 }
 
-export function processGroupHasLiveMember(pgid) {
+export function isLiveProcess(pid, procRoot = '/proc') {
+  const info = readProcStat(pid, procRoot);
+  if (info.kind === 'live') return true;
+  if (info.kind === 'zombie') return false;
+  return signalAlive(pid);
+}
+
+export function processGroupHasLiveMember(pgid, procRoot = '/proc') {
   let entries;
   try {
-    entries = fs.readdirSync('/proc');
+    entries = fs.readdirSync(procRoot);
   } catch {
-    return false;
+    return signalAlive(-pgid);
   }
   for (const entry of entries) {
     if (!/^\d+$/.test(entry)) continue;
-    const stat = readProcStat(Number(entry));
-    if (stat !== undefined && !ZOMBIE_STATES.has(stat.state) && stat.pgrp === pgid) {
-      return true;
-    }
+    const info = readProcStat(Number(entry), procRoot);
+    if (info.kind === 'unreadable') return true;
+    if (info.kind === 'live' && info.pgrp === pgid) return true;
   }
   return false;
 }

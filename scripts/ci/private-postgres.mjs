@@ -353,18 +353,18 @@ function isWithin(target, dir) {
 // that times out can leave a postmaster with no postmaster.pid, so confirmation never relies on
 // that file. Zombies have no command line and no readable working directory, so they do not
 // match and cannot block teardown.
-function processesUsingDirectory(dir) {
+function processesUsingDirectory(dir, procRoot = '/proc') {
   let entries;
   try {
-    entries = fs.readdirSync('/proc');
+    entries = fs.readdirSync(procRoot);
   } catch {
-    return [];
+    return null;
   }
   const found = [];
   for (const entry of entries) {
     if (!/^\d+$/.test(entry)) continue;
     const pid = Number(entry);
-    if (pid === process.pid || !isLiveProcess(pid)) continue;
+    if (pid === process.pid || !isLiveProcess(pid, procRoot)) continue;
     let matched = false;
     try {
       const args = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0');
@@ -395,10 +395,30 @@ function processesUsingDirectory(dir) {
   return found;
 }
 
-async function waitForNoProcesses(dir, timeoutMs) {
+function postmasterPid(dataDir) {
+  try {
+    const firstLine = fs
+      .readFileSync(path.join(dataDir, 'postmaster.pid'), 'utf8')
+      .split('\n')[0]
+      .trim();
+    if (!/^[1-9]\d*$/.test(firstLine)) return undefined;
+    return Number(firstLine);
+  } catch {
+    return undefined;
+  }
+}
+
+function remainingProcessesUsingDirectory(session, procRoot) {
+  const found = processesUsingDirectory(session.dir, procRoot);
+  if (found !== null) return found;
+  const pid = postmasterPid(session.dataDir);
+  return pid !== undefined && isLiveProcess(pid, procRoot) ? [pid] : [];
+}
+
+async function waitForNoProcesses(readRemaining, timeoutMs) {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
-    const remaining = processesUsingDirectory(dir);
+    const remaining = readRemaining();
     if (remaining.length === 0 || Date.now() >= deadline) return remaining;
     await delay(50);
   }
@@ -416,9 +436,10 @@ function signalProcesses(pids, signal) {
 
 export async function stopPrivatePostgres(
   session,
-  { termTimeoutMs = 10_000, quitTimeoutMs = 30_000 } = {}
+  { termTimeoutMs = 10_000, quitTimeoutMs = 30_000, procRoot = '/proc' } = {}
 ) {
   const errors = [];
+  const readRemaining = () => remainingProcessesUsingDirectory(session, procRoot);
   const binaryEnv = session.binaryEnv ?? process.env;
   const binDir = session.binDir ?? path.join(session.dir, 'native', 'bin');
   const pgCtl = path.join(binDir, 'pg_ctl');
@@ -437,14 +458,14 @@ export async function stopPrivatePostgres(
       if (stop.status === 0) break;
     }
   }
-  let remaining = processesUsingDirectory(session.dir);
+  let remaining = readRemaining();
   if (remaining.length > 0) {
     signalProcesses(remaining, 'SIGTERM');
-    remaining = await waitForNoProcesses(session.dir, termTimeoutMs);
+    remaining = await waitForNoProcesses(readRemaining, termTimeoutMs);
   }
   if (remaining.length > 0) {
     signalProcesses(remaining, 'SIGQUIT');
-    remaining = await waitForNoProcesses(session.dir, quitTimeoutMs);
+    remaining = await waitForNoProcesses(readRemaining, quitTimeoutMs);
   }
   if (remaining.length > 0) {
     errors.push(

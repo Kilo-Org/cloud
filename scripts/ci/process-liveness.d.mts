@@ -1,2 +1,2 @@
-export function isLiveProcess(pid: number): boolean;
-export function processGroupHasLiveMember(pgid: number): boolean;
+export function isLiveProcess(pid: number, procRoot?: string): boolean;
+export function processGroupHasLiveMember(pgid: number, procRoot?: string): boolean;

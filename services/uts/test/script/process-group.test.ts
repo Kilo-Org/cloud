@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -192,14 +192,71 @@ function procState(pid: number): string {
   }
 }
 
-it('ignores an unreaped zombie group leader', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'process-group-zombie-'));
-  const pidFile = join(dir, 'zombie.pid');
-  const parent = spawn(
-    'python3',
-    [
-      '-c',
-      `import os, pathlib, time
+it('treats a live group as alive and sends TERM when the proc root cannot be listed', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'process-group-no-proc-'));
+  const marker = join(dir, 'term');
+  const script = `trap 'printf term > ${JSON.stringify(marker)}; exit 0' TERM; sleep 60 & printf "%s\\n" $!; while :; do sleep 0.05; done`;
+  const { pid, exited } = await spawnGroup(script);
+  try {
+    const missing = join(dir, 'no-proc');
+    assert.equal(processGroupAlive(pid, missing), true, 'fallback kill(-pgid,0) reports alive');
+    await stopProcessGroup(pid, exited, {
+      procRoot: missing,
+      termTimeoutMs: 2_000,
+      killTimeoutMs: 2_000,
+    });
+    assert.equal(existsSync(marker), true, 'the child recorded the SIGTERM');
+    assert.equal(processGroupAlive(pid, missing), false, 'the stopped group is gone');
+  } finally {
+    killGroup(pid);
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it('treats a gone group as gone when the proc root cannot be listed', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'process-group-gone-proc-'));
+  const child = spawn('bash', ['-c', 'exit 0'], { detached: true, stdio: 'ignore' });
+  try {
+    await new Promise<void>(resolve => child.once('exit', () => resolve()));
+    assert.ok(child.pid !== undefined && child.pid > 0);
+    const missing = join(dir, 'no-proc');
+    assert.equal(processGroupAlive(child.pid, missing), false);
+    await stopProcessGroup(child.pid, Promise.resolve(), {
+      procRoot: missing,
+      termTimeoutMs: 50,
+      killTimeoutMs: 50,
+    });
+  } finally {
+    try {
+      if (child.pid !== undefined) process.kill(-child.pid, 'SIGKILL');
+    } catch {
+      // The group already exited.
+    }
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it('treats an unreadable proc entry as alive', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'process-group-bad-proc-'));
+  try {
+    mkdirSync(join(dir, '12345'), { recursive: true });
+    writeFileSync(join(dir, '12345', 'stat'), 'not a valid proc stat');
+    assert.equal(processGroupAlive(12345, dir), true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it.skipIf(process.platform !== 'linux')(
+  'ignores an unreaped zombie group leader (needs Linux /proc to observe zombie state)',
+  async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'process-group-zombie-'));
+    const pidFile = join(dir, 'zombie.pid');
+    const parent = spawn(
+      'python3',
+      [
+        '-c',
+        `import os, pathlib, time
 child = os.fork()
 if child == 0:
     os.setsid()
@@ -207,42 +264,43 @@ if child == 0:
 pathlib.Path(os.environ["ZOMBIE_PID_FILE"]).write_text(str(child))
 time.sleep(60)
 `,
-    ],
-    {
-      env: { ...process.env, ZOMBIE_PID_FILE: pidFile },
-      stdio: 'ignore',
-    }
-  );
-  try {
-    let raw = '';
-    const pidDeadline = Date.now() + 5_000;
-    while (Date.now() < pidDeadline) {
-      try {
-        raw = readFileSync(pidFile, 'utf8').trim();
-        if (/^[1-9]\d*$/.test(raw)) break;
-      } catch {
-        // The helper parent has not published the pid yet.
+      ],
+      {
+        env: { ...process.env, ZOMBIE_PID_FILE: pidFile },
+        stdio: 'ignore',
       }
-      await new Promise(resolve => setTimeout(resolve, 10));
-    }
-    assert.match(raw, /^[1-9]\d*$/, 'helper parent recorded a positive zombie pid');
-    const pid = Number(raw);
-    let state = 'not read';
-    const zombieDeadline = Date.now() + 5_000;
-    while (Date.now() < zombieDeadline) {
-      state = procState(pid);
-      if (state === 'Z') break;
-      await new Promise(resolve => setTimeout(resolve, 10));
-    }
-    assert.equal(state, 'Z', `forked child ${pid} is a zombie; last state ${state}`);
-    assert.equal(
-      processGroupAlive(pid),
-      false,
-      'an unreaped zombie group leader does not keep the group alive'
     );
-    await stopProcessGroup(pid, Promise.resolve(), { termTimeoutMs: 100, killTimeoutMs: 100 });
-  } finally {
-    parent.kill('SIGKILL');
-    rmSync(dir, { recursive: true, force: true });
+    try {
+      let raw = '';
+      const pidDeadline = Date.now() + 5_000;
+      while (Date.now() < pidDeadline) {
+        try {
+          raw = readFileSync(pidFile, 'utf8').trim();
+          if (/^[1-9]\d*$/.test(raw)) break;
+        } catch {
+          // The helper parent has not published the pid yet.
+        }
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      assert.match(raw, /^[1-9]\d*$/, 'helper parent recorded a positive zombie pid');
+      const pid = Number(raw);
+      let state = 'not read';
+      const zombieDeadline = Date.now() + 5_000;
+      while (Date.now() < zombieDeadline) {
+        state = procState(pid);
+        if (state === 'Z') break;
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      assert.equal(state, 'Z', `forked child ${pid} is a zombie; last state ${state}`);
+      assert.equal(
+        processGroupAlive(pid),
+        false,
+        'an unreaped zombie group leader does not keep the group alive'
+      );
+      await stopProcessGroup(pid, Promise.resolve(), { termTimeoutMs: 100, killTimeoutMs: 100 });
+    } finally {
+      parent.kill('SIGKILL');
+      rmSync(dir, { recursive: true, force: true });
+    }
   }
-});
+);

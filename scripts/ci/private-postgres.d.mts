@@ -37,6 +37,7 @@ export type PrivatePostgresSession = {
 export type PrivatePostgresStopOptions = {
   termTimeoutMs?: number;
   quitTimeoutMs?: number;
+  procRoot?: string;
 };
 
 export type PrivatePostgresOptions = {

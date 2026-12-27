@@ -5023,6 +5023,15 @@
       "myUsageNotice": "Po shihni Përdorimin tim në {{organization}}.",
       "thisOrganization": "këtë organizatë",
       "viewOrgWide": "Shiko përdorimin e të gjithë organizatës"
+    },
+    "topProjects": "Projektet kryesore",
+    "topUsers": "Përdoruesit kryesorë",
+    "topProjectsEmpty": "Asnjë përdorim i projekteve në këtë periudhë",
+    "topUsersEmpty": "Asnjë përdorim i përdoruesve në këtë periudhë",
+    "projectLabels": {
+      "unattributed": "E paatribuar",
+      "benchmarkPool": "{{slug}} (grup benchmark)",
+      "benchmarkPoolDisambiguated": "{{slug}} (grup benchmark, {{routerId}})"
     }
   },
   "integrations": {

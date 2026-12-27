@@ -5211,6 +5211,15 @@
       "myUsageNotice": "Zobrazujete Moje využití v organizaci {{organization}}.",
       "thisOrganization": "tato organizace",
       "viewOrgWide": "Zobrazit využití celé organizace"
+    },
+    "topProjects": "Nejpoužívanější projekty",
+    "topUsers": "Nejpoužívanější uživatelé",
+    "topProjectsEmpty": "V tomto období žádné využití projektů",
+    "topUsersEmpty": "V tomto období žádné využití uživatelů",
+    "projectLabels": {
+      "unattributed": "Nepřiřazeno",
+      "benchmarkPool": "{{slug}} (benchmarková skupina)",
+      "benchmarkPoolDisambiguated": "{{slug}} (benchmarková skupina, {{routerId}})"
     }
   },
   "integrations": {

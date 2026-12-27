@@ -5023,6 +5023,15 @@
       "myUsageNotice": "Դուք դիտում եք «Իմ օգտագործումը» {{organization}}-ում։",
       "thisOrganization": "այս կազմակերպությունը",
       "viewOrgWide": "Դիտել կազմակերպության ողջ օգտագործումը"
+    },
+    "topProjects": "Առաջատար նախագծեր",
+    "topUsers": "Առաջատար օգտատերեր",
+    "topProjectsEmpty": "Այս ժամանակահատվածում նախագծերի օգտագործում չկա",
+    "topUsersEmpty": "Այս ժամանակահատվածում օգտատերերի օգտագործում չկա",
+    "projectLabels": {
+      "unattributed": "Չվերագրված",
+      "benchmarkPool": "{{slug}} (հենանիշային լողավազան)",
+      "benchmarkPoolDisambiguated": "{{slug}} (հենանիշային լողավազան, {{routerId}})"
     }
   },
   "integrations": {

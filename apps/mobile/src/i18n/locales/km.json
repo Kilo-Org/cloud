@@ -4936,6 +4936,15 @@
       "myUsageNotice": "អ្នកកំពុងមើលការប្រើប្រាស់ផ្ទាល់ខ្លួនរបស់អ្នកក្នុង {{organization}}។",
       "thisOrganization": "ស្ថាប័ននេះ",
       "viewOrgWide": "មើលការប្រើប្រាស់ទូទាំងស្ថាប័ន"
+    },
+    "topProjects": "គម្រោងកំពូល",
+    "topUsers": "អ្នកប្រើប្រាស់កំពូល",
+    "topProjectsEmpty": "គ្មានការប្រើប្រាស់គម្រោងក្នុងរយៈពេលនេះទេ",
+    "topUsersEmpty": "គ្មានការប្រើប្រាស់របស់អ្នកប្រើប្រាស់ក្នុងរយៈពេលនេះទេ",
+    "projectLabels": {
+      "unattributed": "មិនបានចាត់តាំង",
+      "benchmarkPool": "{{slug}} (អាងបេនឈម៉ាក)",
+      "benchmarkPoolDisambiguated": "{{slug}} (អាងបេនឈម៉ាក, {{routerId}})"
     }
   },
   "integrations": {

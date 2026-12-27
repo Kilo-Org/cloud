@@ -5117,6 +5117,15 @@
       "myUsageNotice": "Jūs skatāt manu lietojumu organizācijā {{organization}}.",
       "thisOrganization": "šī organizācija",
       "viewOrgWide": "Skatīt visu organizācijas lietojumu"
+    },
+    "topProjects": "Populārākie projekti",
+    "topUsers": "Populārākie lietotāji",
+    "topProjectsEmpty": "Šajā periodā nav projektu lietojuma",
+    "topUsersEmpty": "Šajā periodā nav lietotāju lietojuma",
+    "projectLabels": {
+      "unattributed": "Nepiešķirts",
+      "benchmarkPool": "{{slug}} (etalonēšanas kopums)",
+      "benchmarkPoolDisambiguated": "{{slug}} (etalonēšanas kopums, {{routerId}})"
     }
   },
   "integrations": {

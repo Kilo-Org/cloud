@@ -4941,6 +4941,15 @@
       "myUsageNotice": "Ị na-ahụ Ojiji m n'ime {{organization}}.",
       "thisOrganization": "nzukọ a",
       "viewOrgWide": "Lee ojiji n'ogo nzukọ"
+    },
+    "topProjects": "Ọrụ a kacha eji",
+    "topUsers": "Ndị ọrụ a kacha eji",
+    "topProjectsEmpty": "Enweghị ojiji ọrụ n'oge a",
+    "topUsersEmpty": "Enweghị ojiji onye ọrụ n'oge a",
+    "projectLabels": {
+      "unattributed": "Ekenyeghị",
+      "benchmarkPool": "{{slug}} (ọdọ ntule)",
+      "benchmarkPoolDisambiguated": "{{slug}} (ọdọ ntule, {{routerId}})"
     }
   },
   "integrations": {

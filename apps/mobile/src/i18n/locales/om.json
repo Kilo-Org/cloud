@@ -5023,6 +5023,15 @@
       "myUsageNotice": "Itti fayyadama koo {{organization}} keessatti argaa jirta.",
       "thisOrganization": "dhaabbata kana",
       "viewOrgWide": "Itti fayyadama dhaabbata guutuu ilaali"
+    },
+    "topProjects": "Pirojektota olaanoo",
+    "topUsers": "Fayyadamtoota olaanoo",
+    "topProjectsEmpty": "Yeroo kana keessa itti fayyadamni pirojektii hin jiru",
+    "topUsersEmpty": "Yeroo kana keessa itti fayyadamni fayyadamaa hin jiru",
+    "projectLabels": {
+      "unattributed": "Kan hin ramadamne",
+      "benchmarkPool": "{{slug}} (kuusaa qormaataa)",
+      "benchmarkPoolDisambiguated": "{{slug}} (kuusaa qormaataa, {{routerId}})"
     }
   },
   "integrations": {

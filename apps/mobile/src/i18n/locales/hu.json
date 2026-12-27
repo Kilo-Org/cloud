@@ -5023,6 +5023,15 @@
       "myUsageNotice": "A(z) {{organization}} szervezetben a saját használatodat látod.",
       "thisOrganization": "ez a szervezet",
       "viewOrgWide": "Szervezeti szintű használat megtekintése"
+    },
+    "topProjects": "Leggyakoribb projektek",
+    "topUsers": "Leggyakoribb felhasználók",
+    "topProjectsEmpty": "Nincs projekthasználat ebben az időszakban",
+    "topUsersEmpty": "Nincs felhasználói használat ebben az időszakban",
+    "projectLabels": {
+      "unattributed": "Nincs hozzárendelve",
+      "benchmarkPool": "{{slug}} (benchmarkkészlet)",
+      "benchmarkPoolDisambiguated": "{{slug}} (benchmarkkészlet, {{routerId}})"
     }
   },
   "integrations": {

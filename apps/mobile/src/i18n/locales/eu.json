@@ -5023,6 +5023,15 @@
       "myUsageNotice": "{{organization}} erakundean Nire erabilera ikusten ari zara.",
       "thisOrganization": "erakunde hau",
       "viewOrgWide": "Ikusi erakunde osoaren erabilera"
+    },
+    "topProjects": "Proiektu erabilienak",
+    "topUsers": "Erabiltzaile nagusiak",
+    "topProjectsEmpty": "Ez dago proiektuen erabilerarik aldi honetan",
+    "topUsersEmpty": "Ez dago erabiltzaileen erabilerarik aldi honetan",
+    "projectLabels": {
+      "unattributed": "Esleitu gabea",
+      "benchmarkPool": "{{slug}} (benchmark multzoa)",
+      "benchmarkPoolDisambiguated": "{{slug}} (benchmark multzoa, {{routerId}})"
     }
   },
   "integrations": {

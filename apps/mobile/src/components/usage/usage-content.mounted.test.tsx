@@ -14,6 +14,13 @@ import { i18n } from '@/i18n';
 
 import { UsageContent } from './usage-content';
 
+type BreakdownRow = {
+  key: string;
+  label: string;
+  value: number;
+  percentage: number;
+};
+
 const usage = vi.hoisted(() => ({
   summary: {
     costMicrodollars: 5_000_000,
@@ -26,20 +33,44 @@ const usage = vi.hoisted(() => ({
   points: [],
   models: [],
   features: [],
+  projects: [] as BreakdownRow[] | undefined,
+  users: [] as BreakdownRow[] | undefined,
+  usersLoading: false,
+  usersFetching: false,
   summaryError: null,
   seriesError: null,
   breakdownError: null,
+  projectBreakdownError: null as unknown,
+  userBreakdownError: null as unknown,
   coverageStart: null as string | null,
   historyPartial: false,
   isFetching: false,
   refetch: () => undefined,
+  refetchProjects: () => undefined,
+  refetchUsers: () => undefined,
   calls: [] as unknown[][],
+}));
+
+const orgMembers = vi.hoisted(() => ({
+  members: [] as {
+    id: string;
+    email?: string | null;
+    name?: string | null;
+    status?: string | null;
+  }[],
+  calls: [] as (string | null)[],
 }));
 
 vi.mock('@/lib/hooks/use-usage-analytics', () => ({
   useUsageAnalytics: (...args: unknown[]) => {
     usage.calls.push(args);
     return usage;
+  },
+}));
+vi.mock('@/lib/hooks/use-organization-queries', () => ({
+  useOrgWithMembers: (organizationId: string | null) => {
+    orgMembers.calls.push(organizationId);
+    return { data: { members: orgMembers.members } };
   },
 }));
 // The tiles are the subject, so money renders as a fixed shape and the compact
@@ -81,9 +112,52 @@ const DETAIL = i18n.t('codeReviewer.reviewDetail.tokensInOut', {
   output: 'compact:400',
 });
 
+const BENCHMARK_FIRST =
+  'Auto-routing benchmarks / org/handbook-bench/00000000-0000-4000-8000-000000000001';
+const BENCHMARK_SECOND =
+  'Auto-routing benchmarks / user/handbook-bench/00000000-0000-4000-8000-000000000002';
+const FIXTURE_ERROR = { data: { code: 'INTERNAL_SERVER_ERROR', message: 'Fixture failure' } };
+const ORG_WIDE_SCOPE = {
+  kind: 'organization' as const,
+  organizationId: 'org-1',
+  orgWide: true,
+};
+const PROJECT_ROWS: BreakdownRow[] = [
+  { key: 'handbook', label: 'handbook', value: 5_000_000, percentage: 50 },
+  { key: BENCHMARK_FIRST, label: BENCHMARK_FIRST, value: 3_000_000, percentage: 30 },
+  { key: BENCHMARK_SECOND, label: BENCHMARK_SECOND, value: 1_000_000, percentage: 10 },
+  { key: '', label: '', value: 1_000_000, percentage: 10 },
+];
+
+type Renderer = Awaited<ReturnType<typeof renderWithProviders>>['renderer'];
+
+function breakdownLists(renderer: Renderer, title: string) {
+  return renderer.root.findAll(
+    node => Object.is(node.type, 'UsageBreakdownList') && node.props.title === title
+  );
+}
+
+function breakdownList(renderer: Renderer, title: string) {
+  const [list] = breakdownLists(renderer, title);
+  if (list === undefined) {
+    throw new Error(`missing breakdown list: ${title}`);
+  }
+  return list;
+}
+
 afterEach(() => {
   usage.historyPartial = false;
   usage.coverageStart = null;
+  usage.projects = [];
+  usage.users = [];
+  usage.usersLoading = false;
+  usage.usersFetching = false;
+  usage.projectBreakdownError = null;
+  usage.userBreakdownError = null;
+  usage.refetchProjects = () => undefined;
+  usage.refetchUsers = () => undefined;
+  orgMembers.members = [];
+  orgMembers.calls = [];
 });
 
 describe('Usage totals grid accessibility', () => {
@@ -449,5 +523,164 @@ describe('UsageContent view switcher', () => {
     });
     expect(usage.calls.at(-1)?.[4]).toBe(true);
     unmount();
+  });
+});
+
+describe('UsageContent project and user breakdowns', () => {
+  const SCOPE_CASES: readonly [string, Parameters<typeof UsageContent>[0]['scope'], boolean][] = [
+    ['personal', { kind: 'personal' }, false],
+    ['all-usage', { kind: 'personal', includeOrgs: true }, false],
+    ['organization self', { kind: 'organization', organizationId: 'org-1', orgWide: false }, false],
+    ['organization wide', ORG_WIDE_SCOPE, true],
+    [
+      'all organizations',
+      { kind: 'all-organizations', organizationIds: ['org-1', 'org-2'] },
+      false,
+    ],
+  ];
+
+  it.each(SCOPE_CASES)(
+    'renders Top Projects in %s and Top Users only for org-wide scope',
+    async (_label, scope, expectsUsers) => {
+      usage.projects = PROJECT_ROWS;
+      usage.users = [
+        { key: '00000000-0000-4000-8000-000000000003', label: '', value: 5, percentage: 50 },
+        { key: '00000000-0000-4000-8000-000000000004', label: '', value: 5, percentage: 50 },
+      ];
+      const { renderer, unmount } = await renderWithProviders(
+        createElement(UsageContent, { scope })
+      );
+
+      const projects = breakdownList(renderer, i18n.t('usage.topProjects'));
+      expect((projects.props.entries as { label: string }[]).map(entry => entry.label)).toEqual([
+        'handbook',
+        i18n.t('usage.projectLabels.benchmarkPoolDisambiguated', {
+          slug: 'handbook-bench',
+          routerId: '00000001',
+        }),
+        i18n.t('usage.projectLabels.benchmarkPoolDisambiguated', {
+          slug: 'handbook-bench',
+          routerId: '00000002',
+        }),
+        i18n.t('usage.projectLabels.unattributed'),
+      ]);
+      expect(breakdownLists(renderer, i18n.t('usage.topUsers'))).toHaveLength(expectsUsers ? 1 : 0);
+      unmount();
+    }
+  );
+
+  it('resolves org-wide user IDs to member labels and falls back to the raw ID', async () => {
+    usage.users = [
+      {
+        key: '00000000-0000-4000-8000-000000000003',
+        label: 'server label',
+        value: 5,
+        percentage: 50,
+      },
+      {
+        key: '00000000-0000-4000-8000-000000000004',
+        label: 'server label',
+        value: 5,
+        percentage: 50,
+      },
+    ];
+    orgMembers.members = [
+      {
+        id: '00000000-0000-4000-8000-000000000003',
+        email: 'ada@example.com',
+        name: 'Ada Lovelace',
+        status: 'active',
+      },
+    ];
+    const { renderer, unmount } = await renderWithProviders(
+      createElement(UsageContent, { scope: ORG_WIDE_SCOPE })
+    );
+
+    const users = breakdownList(renderer, i18n.t('usage.topUsers'));
+    expect((users.props.entries as { label: string }[]).map(entry => entry.label)).toEqual([
+      'ada@example.com',
+      '00000000-0000-4000-8000-000000000004',
+    ]);
+    expect(orgMembers.calls.at(-1)).toBe('org-1');
+    unmount();
+  });
+
+  it('renders independent Top Projects states without hiding Top Models and Top Features', async () => {
+    usage.projects = undefined;
+    usage.projectBreakdownError = null;
+    const loadingUi = await renderWithProviders(
+      createElement(UsageContent, { scope: { kind: 'personal' } })
+    );
+    const loadingList = breakdownList(loadingUi.renderer, i18n.t('usage.topProjects'));
+    expect(loadingList.props.isLoading).toBe(true);
+    expect(breakdownLists(loadingUi.renderer, i18n.t('usage.topModels'))).toHaveLength(1);
+    expect(breakdownLists(loadingUi.renderer, i18n.t('usage.topFeatures'))).toHaveLength(1);
+    loadingUi.unmount();
+
+    usage.projects = [];
+    const emptyUi = await renderWithProviders(
+      createElement(UsageContent, { scope: { kind: 'personal' } })
+    );
+    const emptyList = breakdownList(emptyUi.renderer, i18n.t('usage.topProjects'));
+    expect(emptyList.props.isLoading).toBe(false);
+    expect(emptyList.props.entries).toEqual([]);
+    expect(emptyList.props.emptyTitle).toBe(i18n.t('usage.topProjectsEmpty'));
+    expect(breakdownLists(emptyUi.renderer, i18n.t('usage.topModels'))).toHaveLength(1);
+    emptyUi.unmount();
+
+    usage.projects = undefined;
+    usage.projectBreakdownError = FIXTURE_ERROR;
+    const refetchProjects = vi.fn();
+    usage.refetchProjects = refetchProjects;
+    const errorUi = await renderWithProviders(
+      createElement(UsageContent, { scope: { kind: 'personal' } })
+    );
+    const errorList = breakdownList(errorUi.renderer, i18n.t('usage.topProjects'));
+    expect(errorList.props.error).toBe(FIXTURE_ERROR);
+    act(() => {
+      (errorList.props.onRetry as () => void)();
+    });
+    expect(refetchProjects).toHaveBeenCalledTimes(1);
+    expect(breakdownLists(errorUi.renderer, i18n.t('usage.topModels'))).toHaveLength(1);
+    expect(breakdownLists(errorUi.renderer, i18n.t('usage.topFeatures'))).toHaveLength(1);
+    errorUi.unmount();
+  });
+
+  it('renders independent Top Users states in org-wide scope', async () => {
+    usage.users = undefined;
+    usage.usersLoading = true;
+    usage.userBreakdownError = null;
+    const loadingUi = await renderWithProviders(
+      createElement(UsageContent, { scope: ORG_WIDE_SCOPE })
+    );
+    expect(breakdownList(loadingUi.renderer, i18n.t('usage.topUsers')).props.isLoading).toBe(true);
+    loadingUi.unmount();
+
+    usage.users = [];
+    usage.usersLoading = false;
+    const emptyUi = await renderWithProviders(
+      createElement(UsageContent, { scope: ORG_WIDE_SCOPE })
+    );
+    const emptyList = breakdownList(emptyUi.renderer, i18n.t('usage.topUsers'));
+    expect(emptyList.props.emptyTitle).toBe(i18n.t('usage.topUsersEmpty'));
+    expect(breakdownLists(emptyUi.renderer, i18n.t('usage.topProjects'))).toHaveLength(1);
+    emptyUi.unmount();
+
+    usage.users = undefined;
+    usage.userBreakdownError = FIXTURE_ERROR;
+    usage.usersFetching = true;
+    const refetchUsers = vi.fn();
+    usage.refetchUsers = refetchUsers;
+    const errorUi = await renderWithProviders(
+      createElement(UsageContent, { scope: ORG_WIDE_SCOPE })
+    );
+    const errorList = breakdownList(errorUi.renderer, i18n.t('usage.topUsers'));
+    expect(errorList.props.error).toBe(FIXTURE_ERROR);
+    expect(errorList.props.isRetrying).toBe(true);
+    act(() => {
+      (errorList.props.onRetry as () => void)();
+    });
+    expect(refetchUsers).toHaveBeenCalledTimes(1);
+    errorUi.unmount();
   });
 });

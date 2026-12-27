@@ -4939,6 +4939,15 @@
       "myUsageNotice": "Anda melihat Penggunaan Saya di {{organization}}.",
       "thisOrganization": "organisasi ini",
       "viewOrgWide": "Lihat penggunaan seluruh organisasi"
+    },
+    "topProjects": "Proyek teratas",
+    "topUsers": "Pengguna teratas",
+    "topProjectsEmpty": "Tidak ada penggunaan proyek pada periode ini",
+    "topUsersEmpty": "Tidak ada penggunaan oleh pengguna pada periode ini",
+    "projectLabels": {
+      "unattributed": "Tanpa atribusi",
+      "benchmarkPool": "{{slug}} (kumpulan benchmark)",
+      "benchmarkPoolDisambiguated": "{{slug}} (kumpulan benchmark, {{routerId}})"
     }
   },
   "integrations": {

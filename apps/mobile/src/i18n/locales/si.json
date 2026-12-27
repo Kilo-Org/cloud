@@ -5023,6 +5023,15 @@
       "myUsageNotice": "ඔබ දකින්නේ {{organization}} හි මගේ භාවිතයයි.",
       "thisOrganization": "මෙම සංවිධානය",
       "viewOrgWide": "සංවිධානය පුරා භාවිතය බලන්න"
+    },
+    "topProjects": "ප්‍රමුඛ ව්‍යාපෘති",
+    "topUsers": "ප්‍රමුඛ පරිශීලකයින්",
+    "topProjectsEmpty": "මෙම කාලය තුළ ව්‍යාපෘති භාවිතයක් නැත",
+    "topUsersEmpty": "මෙම කාලය තුළ පරිශීලක භාවිතයක් නැත",
+    "projectLabels": {
+      "unattributed": "ආරෝපණය නොකළ",
+      "benchmarkPool": "{{slug}} (මිණුම් සංචිතය)",
+      "benchmarkPoolDisambiguated": "{{slug}} (මිණුම් සංචිතය, {{routerId}})"
     }
   },
   "integrations": {

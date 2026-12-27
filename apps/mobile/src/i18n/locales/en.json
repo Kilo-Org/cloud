@@ -4983,6 +4983,15 @@
     "avgCostPerRequest": "Avg cost / req",
     "topModels": "Top models",
     "topFeatures": "Top features",
+    "topProjects": "Top projects",
+    "topUsers": "Top users",
+    "topProjectsEmpty": "No project usage in this period",
+    "topUsersEmpty": "No user usage in this period",
+    "projectLabels": {
+      "unattributed": "Unattributed",
+      "benchmarkPool": "{{slug}} (benchmark pool)",
+      "benchmarkPoolDisambiguated": "{{slug}} (benchmark pool, {{routerId}})"
+    },
     "emptyTitle": "No usage in this period",
     "orgSelfNotice": "You're seeing your own usage in this organization.",
     "historyPartialNotice": "Usage before {{date}} isn't available yet, so these totals may be incomplete.",

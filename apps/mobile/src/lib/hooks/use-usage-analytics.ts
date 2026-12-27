@@ -185,8 +185,9 @@ function useUsageCoverage(scope: UsageScope, window: UsageWindow, enabled = true
 
 /**
  * One request set behind the usage screen: totals, the daily series for the
- * selected metric, and the cost leaders by model and by feature. Every call
- * shares the window and scope, so the screen presents them as one read.
+ * selected metric, the cost leaders by model, feature and project, and the
+ * org-wide user breakdown for a single-organization scope. Every call shares
+ * the window and scope, so the screen presents them as one read.
  *
  * `historyPartial` is true when usage before `coverageStart` (null when nothing
  * is built yet) is likely missing from the totals; the daily series then leaves
@@ -209,11 +210,23 @@ export function useUsageAnalytics(
       metric,
       modelLimit: 10,
       featureLimit: 20,
-      includeProjectBreakdown: false,
+      projectLimit: 10,
+      includeProjectBreakdown: true,
       includeBenchmarkCharges: false,
     }),
     ...SETTLE_WHILE_OFFLINE,
     enabled,
+  });
+  const includesOrgWideUsers = scope.kind === 'organization' && scope.orgWide;
+  const usersQuery = useQuery({
+    ...trpc.usageAnalytics.getBreakdown.queryOptions({
+      ...filters,
+      dimension: 'user',
+      metric: 'cost',
+      limit: 10,
+    }),
+    ...SETTLE_WHILE_OFFLINE,
+    enabled: enabled && includesOrgWideUsers,
   });
 
   const { coverage, coverageStart, coveredWindow, historyPartial } = useUsageCoverage(
@@ -221,7 +234,7 @@ export function useUsageAnalytics(
     window,
     enabled
   );
-  const queries = [dashboard, coverage];
+  const queries = includesOrgWideUsers ? [dashboard, coverage, usersQuery] : [dashboard, coverage];
   const data = dashboard.data;
   const errors = data?.errors;
   // A widget that failed carries empty placeholder data in the consolidated
@@ -231,6 +244,9 @@ export function useUsageAnalytics(
   const models = errors?.modelBreakdown === undefined ? data?.modelBreakdown.breakdown : undefined;
   const features =
     errors?.featureBreakdown === undefined ? data?.featureBreakdown.breakdown : undefined;
+  const projects =
+    errors?.projectBreakdown === undefined ? data?.projectBreakdown.breakdown : undefined;
+  const users = includesOrgWideUsers ? usersQuery.data?.breakdown : undefined;
 
   return {
     summary,
@@ -243,16 +259,31 @@ export function useUsageAnalytics(
     historyPartial,
     models,
     features,
+    projects,
+    users,
+    usersLoading: includesOrgWideUsers && usersQuery.isPending,
+    usersFetching: includesOrgWideUsers && usersQuery.isFetching,
     summaryError: dashboard.error ?? dashboardWidgetError(errors?.summary) ?? null,
     seriesError: dashboard.error ?? dashboardWidgetError(errors?.timeseries) ?? null,
     breakdownError:
       dashboard.error ??
       dashboardWidgetError(errors?.modelBreakdown ?? errors?.featureBreakdown) ??
       null,
+    projectBreakdownError:
+      dashboard.error ?? dashboardWidgetError(errors?.projectBreakdown) ?? null,
+    userBreakdownError: includesOrgWideUsers ? (usersQuery.error ?? null) : null,
     isFetching: queries.some(query => query.isFetching),
     refetch: () => {
       for (const query of queries) {
         void query.refetch();
+      }
+    },
+    refetchProjects: () => {
+      void dashboard.refetch();
+    },
+    refetchUsers: () => {
+      if (includesOrgWideUsers) {
+        void usersQuery.refetch();
       }
     },
   };

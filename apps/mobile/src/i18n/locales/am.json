@@ -5023,6 +5023,15 @@
       "myUsageNotice": "በ{{organization}} ውስጥ የእኔን አጠቃቀም እያዩ ነው።",
       "thisOrganization": "ይህ ድርጅት",
       "viewOrgWide": "በድርጅቱ ሁሉ ያለውን አጠቃቀም ይመልከቱ"
+    },
+    "topProjects": "ዋና ፕሮጀክቶች",
+    "topUsers": "ዋና ተጠቃሚዎች",
+    "topProjectsEmpty": "በዚህ ጊዜ ውስጥ ምንም የፕሮጀክት አጠቃቀም የለም",
+    "topUsersEmpty": "በዚህ ጊዜ ውስጥ ምንም የተጠቃሚ አጠቃቀም የለም",
+    "projectLabels": {
+      "unattributed": "ያልተመደበ",
+      "benchmarkPool": "{{slug}} (የቤንችማርክ ክምችት)",
+      "benchmarkPoolDisambiguated": "{{slug}} (የቤንችማርክ ክምችት፣ {{routerId}})"
     }
   },
   "integrations": {

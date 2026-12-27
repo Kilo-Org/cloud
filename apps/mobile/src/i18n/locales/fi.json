@@ -5023,6 +5023,15 @@
       "myUsageNotice": "Katselet omaa käyttöäsi organisaatiossa {{organization}}.",
       "thisOrganization": "tämä organisaatio",
       "viewOrgWide": "Näytä koko organisaation käyttö"
+    },
+    "topProjects": "Käytetyimmät projektit",
+    "topUsers": "Käytetyimmät käyttäjät",
+    "topProjectsEmpty": "Ei projektikäyttöä tällä aikavälillä",
+    "topUsersEmpty": "Ei käyttäjien käyttöä tällä aikavälillä",
+    "projectLabels": {
+      "unattributed": "Kohdistamaton",
+      "benchmarkPool": "{{slug}} (benchmark-pooli)",
+      "benchmarkPoolDisambiguated": "{{slug}} (benchmark-pooli, {{routerId}})"
     }
   },
   "integrations": {

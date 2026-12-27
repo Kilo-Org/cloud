@@ -5305,6 +5305,15 @@
       "myUsageNotice": "Qed tara Użu tiegħi f'{{organization}}.",
       "thisOrganization": "din l-organizzazzjoni",
       "viewOrgWide": "Ara l-użu tal-organizzazzjoni kollha"
+    },
+    "topProjects": "Il-proġetti l-aktar użati",
+    "topUsers": "L-utenti l-aktar użati",
+    "topProjectsEmpty": "L-ebda użu tal-proġetti f'dan il-perjodu",
+    "topUsersEmpty": "L-ebda użu tal-utenti f'dan il-perjodu",
+    "projectLabels": {
+      "unattributed": "Mhux attribwit",
+      "benchmarkPool": "{{slug}} (pool tal-benchmark)",
+      "benchmarkPoolDisambiguated": "{{slug}} (pool tal-benchmark, {{routerId}})"
     }
   },
   "integrations": {

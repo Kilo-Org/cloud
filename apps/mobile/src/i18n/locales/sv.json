@@ -5023,6 +5023,15 @@
       "myUsageNotice": "Du visar min användning i {{organization}}.",
       "thisOrganization": "den här organisationen",
       "viewOrgWide": "Visa användning för hela organisationen"
+    },
+    "topProjects": "Mest använda projekt",
+    "topUsers": "Mest använda användare",
+    "topProjectsEmpty": "Ingen projektanvändning under perioden",
+    "topUsersEmpty": "Ingen användning från användare under perioden",
+    "projectLabels": {
+      "unattributed": "Ej attribuerat",
+      "benchmarkPool": "{{slug}} (benchmarkpool)",
+      "benchmarkPoolDisambiguated": "{{slug}} (benchmarkpool, {{routerId}})"
     }
   },
   "integrations": {

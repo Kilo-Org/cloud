@@ -5023,6 +5023,15 @@
       "myUsageNotice": "تۆ بەکارهێنانی من لە {{organization}} دەبینیت.",
       "thisOrganization": "ئەم ڕێکخراوە",
       "viewOrgWide": "بینینی بەکارهێنانی سەرانسەری ڕێکخراو"
+    },
+    "topProjects": "پڕۆژە سەرەکییەکان",
+    "topUsers": "بەکارهێنەرە سەرەکییەکان",
+    "topProjectsEmpty": "لەم ماوەیەدا هیچ بەکارهێنانی پڕۆژە نییە",
+    "topUsersEmpty": "لەم ماوەیەدا هیچ بەکارهێنانی بەکارهێنەر نییە",
+    "projectLabels": {
+      "unattributed": "دیاری نەکراو",
+      "benchmarkPool": "{{slug}} (کۆمەڵەی پێوەر)",
+      "benchmarkPoolDisambiguated": "{{slug}} (کۆمەڵەی پێوەر، {{routerId}})"
     }
   },
   "integrations": {

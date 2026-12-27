@@ -4943,6 +4943,15 @@
       "myUsageNotice": "Ìlò tìrẹ nínú {{organization}} ni ò ń rí.",
       "thisOrganization": "àjọ yìí",
       "viewOrgWide": "Wo ìlò jákèjádò àjọ"
+    },
+    "topProjects": "Àwọn iṣẹ́ àkànṣe tó ga jù",
+    "topUsers": "Àwọn olùlò tó ga jù",
+    "topProjectsEmpty": "Kò sí ìlò iṣẹ́ àkànṣe ní sáà yìí",
+    "topUsersEmpty": "Kò sí ìlò olùlò ní sáà yìí",
+    "projectLabels": {
+      "unattributed": "A kò yà á mọ́ ẹnìkan",
+      "benchmarkPool": "{{slug}} (àkójọpọ̀ ìwọ̀n ìdánwò)",
+      "benchmarkPoolDisambiguated": "{{slug}} (àkójọpọ̀ ìwọ̀n ìdánwò, {{routerId}})"
     }
   },
   "integrations": {

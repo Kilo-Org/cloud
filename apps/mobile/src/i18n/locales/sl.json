@@ -5211,6 +5211,15 @@
       "myUsageNotice": "Ogledujete si svojo porabo v {{organization}}.",
       "thisOrganization": "ta organizacija",
       "viewOrgWide": "Ogled porabe za celotno organizacijo"
+    },
+    "topProjects": "Najpogostejši projekti",
+    "topUsers": "Najpogostejši uporabniki",
+    "topProjectsEmpty": "V tem obdobju ni porabe projektov",
+    "topUsersEmpty": "V tem obdobju ni porabe uporabnikov",
+    "projectLabels": {
+      "unattributed": "Nedodeljeno",
+      "benchmarkPool": "{{slug}} (merilni nabor)",
+      "benchmarkPoolDisambiguated": "{{slug}} (merilni nabor, {{routerId}})"
     }
   },
   "integrations": {

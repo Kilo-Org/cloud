@@ -5023,6 +5023,15 @@
       "myUsageNotice": "თქვენ ხედავთ ჩემს გამოყენებას {{organization}} ფარგლებში.",
       "thisOrganization": "ამ ორგანიზაციის",
       "viewOrgWide": "ორგანიზაციის მასშტაბით გამოყენების ნახვა"
+    },
+    "topProjects": "ტოპ პროექტები",
+    "topUsers": "ტოპ მომხმარებლები",
+    "topProjectsEmpty": "ამ პერიოდში პროექტების გამოყენება არ არის",
+    "topUsersEmpty": "ამ პერიოდში მომხმარებლების გამოყენება არ არის",
+    "projectLabels": {
+      "unattributed": "მიუკუთვნებელი",
+      "benchmarkPool": "{{slug}} (ბენჩმარკის პული)",
+      "benchmarkPoolDisambiguated": "{{slug}} (ბენჩმარკის პული, {{routerId}})"
     }
   },
   "integrations": {

@@ -5023,6 +5023,15 @@
       "myUsageNotice": "{{organization}} organizasyonunda Kendi kullanımım görünümünü görüntülüyorsunuz.",
       "thisOrganization": "bu organizasyon",
       "viewOrgWide": "Organizasyon genelindeki kullanımı görüntüle"
+    },
+    "topProjects": "En çok kullanılan projeler",
+    "topUsers": "En çok kullanılan kullanıcılar",
+    "topProjectsEmpty": "Bu dönemde proje kullanımı yok",
+    "topUsersEmpty": "Bu dönemde kullanıcı kullanımı yok",
+    "projectLabels": {
+      "unattributed": "Atfedilmemiş",
+      "benchmarkPool": "{{slug}} (benchmark havuzu)",
+      "benchmarkPoolDisambiguated": "{{slug}} (benchmark havuzu, {{routerId}})"
     }
   },
   "integrations": {

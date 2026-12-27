@@ -5211,6 +5211,15 @@
       "myUsageNotice": "Matote savo naudojimą organizacijoje {{organization}}.",
       "thisOrganization": "ši organizacija",
       "viewOrgWide": "Peržiūrėti visos organizacijos naudojimą"
+    },
+    "topProjects": "Populiariausi projektai",
+    "topUsers": "Populiariausi naudotojai",
+    "topProjectsEmpty": "Šiuo laikotarpiu projektų naudojimo nėra",
+    "topUsersEmpty": "Šiuo laikotarpiu naudotojų naudojimo nėra",
+    "projectLabels": {
+      "unattributed": "Nepriskirtas",
+      "benchmarkPool": "{{slug}} (etalonų telkinys)",
+      "benchmarkPoolDisambiguated": "{{slug}} (etalonų telkinys, {{routerId}})"
     }
   },
   "integrations": {

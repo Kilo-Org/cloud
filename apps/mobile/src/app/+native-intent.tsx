@@ -368,9 +368,11 @@ export function redirectSystemPath({
     if (usageBreakdownFixture) {
       return `/(auth)/usage-breakdown-fixture?state=${usageBreakdownFixture[1]}`;
     }
-    const usageScopeFixture = /dev\/usage-scope-fixture\/([^/?#]+)/.exec(path);
+    // Dev-only usage scope and section fixtures (`kiloapp:///dev/usage-scope-fixture/<state>`
+    // and `kiloapp:///dev/usage-sections-fixture/<state>`).
+    const usageFixture = /dev\/usage-(scope|sections)-fixture\/([^/?#]+)/.exec(path);
     // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
-    if (usageScopeFixture) return `/(auth)/usage-scope-fixture?state=${usageScopeFixture[1]}`;
+    if (usageFixture) return `/(auth)/usage-${usageFixture[1]}-fixture?state=${usageFixture[2]}`;
     // Dev-only Session Changes review verification states
     // (`kiloapp:///dev/session-changes-review-fixture/<state>`).
     const sessionChangesReviewFixture =

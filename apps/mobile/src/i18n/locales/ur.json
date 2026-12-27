@@ -5023,6 +5023,15 @@
       "myUsageNotice": "آپ {{organization}} میں میرا استعمال دیکھ رہے ہیں۔",
       "thisOrganization": "یہ تنظیم",
       "viewOrgWide": "تنظیم بھر کا استعمال دیکھیں"
+    },
+    "topProjects": "سرفہرست پروجیکٹس",
+    "topUsers": "سرفہرست صارفین",
+    "topProjectsEmpty": "اس مدت میں کسی پروجیکٹ کا استعمال نہیں",
+    "topUsersEmpty": "اس مدت میں کسی صارف کا استعمال نہیں",
+    "projectLabels": {
+      "unattributed": "غیر منسوب",
+      "benchmarkPool": "{{slug}} (بینچ مارک پول)",
+      "benchmarkPoolDisambiguated": "{{slug}} (بینچ مارک پول، {{routerId}})"
     }
   },
   "integrations": {

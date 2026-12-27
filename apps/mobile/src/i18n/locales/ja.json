@@ -4936,6 +4936,15 @@
       "myUsageNotice": "{{organization}}で自分の使用状況を表示しています。",
       "thisOrganization": "この組織",
       "viewOrgWide": "組織全体の使用状況を表示"
+    },
+    "topProjects": "上位のプロジェクト",
+    "topUsers": "上位のユーザー",
+    "topProjectsEmpty": "この期間のプロジェクト使用はありません",
+    "topUsersEmpty": "この期間のユーザー使用はありません",
+    "projectLabels": {
+      "unattributed": "未帰属",
+      "benchmarkPool": "{{slug}}（ベンチマークプール）",
+      "benchmarkPoolDisambiguated": "{{slug}}（ベンチマークプール、{{routerId}}）"
     }
   },
   "integrations": {

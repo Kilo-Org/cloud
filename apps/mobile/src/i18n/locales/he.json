@@ -5117,6 +5117,15 @@
       "myUsageNotice": "מוצג השימוש שלי ב{{organization}}.",
       "thisOrganization": "ארגון זה",
       "viewOrgWide": "הצגת שימוש ברמת הארגון"
+    },
+    "topProjects": "פרויקטים מובילים",
+    "topUsers": "משתמשים מובילים",
+    "topProjectsEmpty": "אין שימוש בפרויקטים בתקופה זו",
+    "topUsersEmpty": "אין שימוש במשתמשים בתקופה זו",
+    "projectLabels": {
+      "unattributed": "לא משויך",
+      "benchmarkPool": "{{slug}} (מאגר בנצ'מרק)",
+      "benchmarkPoolDisambiguated": "{{slug}} (מאגר בנצ'מרק, {{routerId}})"
     }
   },
   "integrations": {

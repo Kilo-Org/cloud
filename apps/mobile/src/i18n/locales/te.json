@@ -5025,6 +5025,15 @@
       "myUsageNotice": "మీరు {{organization}}లో నా వినియోగాన్ని చూస్తున్నారు.",
       "thisOrganization": "ఈ సంస్థ",
       "viewOrgWide": "సంస్థవ్యాప్త వినియోగాన్ని చూడండి"
+    },
+    "topProjects": "అగ్ర ప్రాజెక్టులు",
+    "topUsers": "అగ్ర వినియోగదారులు",
+    "topProjectsEmpty": "ఈ వ్యవధిలో ప్రాజెక్ట్ వినియోగం లేదు",
+    "topUsersEmpty": "ఈ వ్యవధిలో వినియోగదారు వినియోగం లేదు",
+    "projectLabels": {
+      "unattributed": "ఆపాదించని",
+      "benchmarkPool": "{{slug}} (బెంచ్‌మార్క్ పూల్)",
+      "benchmarkPoolDisambiguated": "{{slug}} (బెంచ్‌మార్క్ పూల్, {{routerId}})"
     }
   },
   "integrations": {

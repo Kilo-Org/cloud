@@ -5117,6 +5117,15 @@
       "myUsageNotice": "Vezi Utilizarea mea în {{organization}}.",
       "thisOrganization": "această organizație",
       "viewOrgWide": "Vezi utilizarea la nivel de organizație"
+    },
+    "topProjects": "Proiecte principale",
+    "topUsers": "Utilizatori principali",
+    "topProjectsEmpty": "Nicio utilizare a proiectelor în această perioadă",
+    "topUsersEmpty": "Nicio utilizare de către utilizatori în această perioadă",
+    "projectLabels": {
+      "unattributed": "Neatribuit",
+      "benchmarkPool": "{{slug}} (pool de benchmark)",
+      "benchmarkPoolDisambiguated": "{{slug}} (pool de benchmark, {{routerId}})"
     }
   },
   "integrations": {

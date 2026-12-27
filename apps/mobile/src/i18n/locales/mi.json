@@ -5023,6 +5023,15 @@
       "myUsageNotice": "Kei te tiro koe i Tāku whakamahinga i {{organization}}.",
       "thisOrganization": "tēnei whakahaere",
       "viewOrgWide": "Tirohia te whakamahinga puta noa i te whakahaere"
+    },
+    "topProjects": "Ngā kaupapa matua",
+    "topUsers": "Ngā kaiwhakamahi matua",
+    "topProjectsEmpty": "Kāore he whakamahinga kaupapa i tēnei wā",
+    "topUsersEmpty": "Kāore he whakamahinga kaiwhakamahi i tēnei wā",
+    "projectLabels": {
+      "unattributed": "Kāore i whakatauhia",
+      "benchmarkPool": "{{slug}} (puna whakataurite)",
+      "benchmarkPoolDisambiguated": "{{slug}} (puna whakataurite, {{routerId}})"
     }
   },
   "integrations": {

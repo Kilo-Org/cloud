@@ -5023,6 +5023,15 @@
       "myUsageNotice": "Þú sérð notkun mína í {{organization}}.",
       "thisOrganization": "þetta fyrirtæki",
       "viewOrgWide": "Skoða notkun fyrir allt fyrirtækið"
+    },
+    "topProjects": "Efstu verkefni",
+    "topUsers": "Efstu notendur",
+    "topProjectsEmpty": "Engin notkun verkefna á þessu tímabili",
+    "topUsersEmpty": "Engin notkun notenda á þessu tímabili",
+    "projectLabels": {
+      "unattributed": "Óskráð",
+      "benchmarkPool": "{{slug}} (viðmiðunarsafn)",
+      "benchmarkPoolDisambiguated": "{{slug}} (viðmiðunarsafn, {{routerId}})"
     }
   },
   "integrations": {

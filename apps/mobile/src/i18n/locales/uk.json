@@ -5211,6 +5211,15 @@
       "myUsageNotice": "Ви переглядаєте «Моє використання» в {{organization}}.",
       "thisOrganization": "цій організації",
       "viewOrgWide": "Переглянути використання всієї організації"
+    },
+    "topProjects": "Популярні проєкти",
+    "topUsers": "Популярні користувачі",
+    "topProjectsEmpty": "За цей період використання проєктів немає",
+    "topUsersEmpty": "За цей період використання користувачів немає",
+    "projectLabels": {
+      "unattributed": "Не віднесено",
+      "benchmarkPool": "{{slug}} (пул бенчмарків)",
+      "benchmarkPoolDisambiguated": "{{slug}} (пул бенчмарків, {{routerId}})"
     }
   },
   "integrations": {

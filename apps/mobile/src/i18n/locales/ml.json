@@ -5023,6 +5023,15 @@
       "myUsageNotice": "{{organization}}-ലെ എന്റെ ഉപയോഗം നിങ്ങൾ കാണുന്നു.",
       "thisOrganization": "ഈ ഓർഗനൈസേഷൻ",
       "viewOrgWide": "ഓർഗനൈസേഷൻ-വ്യാപക ഉപയോഗം കാണുക"
+    },
+    "topProjects": "മുൻനിര പ്രോജക്റ്റുകൾ",
+    "topUsers": "മുൻനിര ഉപയോക്താക്കൾ",
+    "topProjectsEmpty": "ഈ കാലയളവിൽ പ്രോജക്റ്റ് ഉപയോഗമില്ല",
+    "topUsersEmpty": "ഈ കാലയളവിൽ ഉപയോക്തൃ ഉപയോഗമില്ല",
+    "projectLabels": {
+      "unattributed": "അട്രിബ്യൂട്ട് ചെയ്യാത്തത്",
+      "benchmarkPool": "{{slug}} (ബെഞ്ച്മാർക്ക് പൂൾ)",
+      "benchmarkPoolDisambiguated": "{{slug}} (ബെഞ്ച്മാർക്ക് പൂൾ, {{routerId}})"
     }
   },
   "integrations": {

@@ -5023,6 +5023,15 @@
       "myUsageNotice": "तपाईं {{organization}} मा मेरो प्रयोग हेर्दै हुनुहुन्छ।",
       "thisOrganization": "यो संगठन",
       "viewOrgWide": "संगठनभरिको प्रयोग हेर्नुहोस्"
+    },
+    "topProjects": "शीर्ष परियोजनाहरू",
+    "topUsers": "शीर्ष प्रयोगकर्ताहरू",
+    "topProjectsEmpty": "यस अवधिमा कुनै परियोजना प्रयोग छैन",
+    "topUsersEmpty": "यस अवधिमा कुनै प्रयोगकर्ता प्रयोग छैन",
+    "projectLabels": {
+      "unattributed": "नतोकिएको",
+      "benchmarkPool": "{{slug}} (बेन्चमार्क पूल)",
+      "benchmarkPoolDisambiguated": "{{slug}} (बेन्चमार्क पूल, {{routerId}})"
     }
   },
   "integrations": {

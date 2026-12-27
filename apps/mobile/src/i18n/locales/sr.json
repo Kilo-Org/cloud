@@ -5117,6 +5117,15 @@
       "myUsageNotice": "Prikazujete Moje korišćenje u organizaciji {{organization}}.",
       "thisOrganization": "ova organizacija",
       "viewOrgWide": "Prikaži korišćenje cele organizacije"
+    },
+    "topProjects": "Najčešći projekti",
+    "topUsers": "Najčešći korisnici",
+    "topProjectsEmpty": "Nema korišćenja po projektima u ovom periodu",
+    "topUsersEmpty": "Nema korišćenja po korisnicima u ovom periodu",
+    "projectLabels": {
+      "unattributed": "Nedodeljeno",
+      "benchmarkPool": "{{slug}} (benchmark skup)",
+      "benchmarkPoolDisambiguated": "{{slug}} (benchmark skup, {{routerId}})"
     }
   },
   "integrations": {

@@ -5211,6 +5211,15 @@
       "myUsageNotice": "Widzisz swoje użycie w {{organization}}.",
       "thisOrganization": "tej organizacji",
       "viewOrgWide": "Wyświetl użycie całej organizacji"
+    },
+    "topProjects": "Najczęściej używane projekty",
+    "topUsers": "Najaktywniejsi użytkownicy",
+    "topProjectsEmpty": "Brak użycia w projektach w tym okresie",
+    "topUsersEmpty": "Brak użycia przez użytkowników w tym okresie",
+    "projectLabels": {
+      "unattributed": "Nieprzypisany",
+      "benchmarkPool": "{{slug}} (pula benchmarkowa)",
+      "benchmarkPoolDisambiguated": "{{slug}} (pula benchmarkowa, {{routerId}})"
     }
   },
   "integrations": {

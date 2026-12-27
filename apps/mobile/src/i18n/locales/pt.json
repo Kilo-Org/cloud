@@ -5211,6 +5211,15 @@
       "myUsageNotice": "Está a ver a sua utilização em {{organization}}.",
       "thisOrganization": "esta organização",
       "viewOrgWide": "Ver utilização de toda a organização"
+    },
+    "topProjects": "Projetos mais usados",
+    "topUsers": "Utilizadores mais usados",
+    "topProjectsEmpty": "Sem utilização por projeto neste período",
+    "topUsersEmpty": "Sem utilização por utilizador neste período",
+    "projectLabels": {
+      "unattributed": "Não atribuído",
+      "benchmarkPool": "{{slug}} (conjunto de benchmark)",
+      "benchmarkPoolDisambiguated": "{{slug}} (conjunto de benchmark, {{routerId}})"
     }
   },
   "integrations": {

@@ -5023,6 +5023,15 @@
       "myUsageNotice": "شما «مصرف من» را در {{organization}} می‌بینید.",
       "thisOrganization": "این سازمان",
       "viewOrgWide": "مشاهده مصرف کل سازمان"
+    },
+    "topProjects": "پروژه‌های پرکاربرد",
+    "topUsers": "کاربران پرکاربرد",
+    "topProjectsEmpty": "مصرف پروژه‌ها در این بازه ثبت نشده است",
+    "topUsersEmpty": "مصرف کاربران در این بازه ثبت نشده است",
+    "projectLabels": {
+      "unattributed": "تخصیص‌نیافته",
+      "benchmarkPool": "{{slug}} (استخر بنچمارک)",
+      "benchmarkPoolDisambiguated": "{{slug}} (استخر بنچمارک، {{routerId}})"
     }
   },
   "integrations": {

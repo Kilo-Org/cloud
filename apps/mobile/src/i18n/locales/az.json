@@ -5023,6 +5023,15 @@
       "myUsageNotice": "Siz {{organization}} təşkilatında Mənim istifadəm görünüşünə baxırsınız.",
       "thisOrganization": "bu təşkilat",
       "viewOrgWide": "Təşkilat üzrə istifadəyə baxın"
+    },
+    "topProjects": "Əsas layihələr",
+    "topUsers": "Əsas istifadəçilər",
+    "topProjectsEmpty": "Bu dövrdə layihə istifadəsi yoxdur",
+    "topUsersEmpty": "Bu dövrdə istifadəçi istifadəsi yoxdur",
+    "projectLabels": {
+      "unattributed": "Təyin edilməyib",
+      "benchmarkPool": "{{slug}} (benchmark hovuzu)",
+      "benchmarkPoolDisambiguated": "{{slug}} (benchmark hovuzu, {{routerId}})"
     }
   },
   "integrations": {

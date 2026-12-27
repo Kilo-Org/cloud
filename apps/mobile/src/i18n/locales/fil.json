@@ -5023,6 +5023,15 @@
       "myUsageNotice": "Nakikita mo ang sarili mong paggamit sa {{organization}}.",
       "thisOrganization": "organisasyong ito",
       "viewOrgWide": "Tingnan ang paggamit sa buong organisasyon"
+    },
+    "topProjects": "Nangungunang mga proyekto",
+    "topUsers": "Nangungunang mga user",
+    "topProjectsEmpty": "Walang paggamit ng proyekto sa panahong ito",
+    "topUsersEmpty": "Walang paggamit ng user sa panahong ito",
+    "projectLabels": {
+      "unattributed": "Hindi naiugnay",
+      "benchmarkPool": "{{slug}} (pool ng benchmark)",
+      "benchmarkPoolDisambiguated": "{{slug}} (pool ng benchmark, {{routerId}})"
     }
   },
   "integrations": {

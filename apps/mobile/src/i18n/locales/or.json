@@ -5023,6 +5023,15 @@
       "myUsageNotice": "ଆପଣ {{organization}}ରେ ମୋର ବ୍ୟବହାର ଦେଖୁଛନ୍ତି।",
       "thisOrganization": "ଏହି ସଂସ୍ଥା",
       "viewOrgWide": "ସଂସ୍ଥା-ବ୍ୟାପୀ ବ୍ୟବହାର ଦେଖନ୍ତୁ"
+    },
+    "topProjects": "ଶୀର୍ଷ ପ୍ରକଳ୍ପ",
+    "topUsers": "ଶୀର୍ଷ ବ୍ୟବହାରକାରୀ",
+    "topProjectsEmpty": "ଏହି ଅବଧିରେ କୌଣସି ପ୍ରକଳ୍ପ ବ୍ୟବହାର ନାହିଁ",
+    "topUsersEmpty": "ଏହି ଅବଧିରେ କୌଣସି ବ୍ୟବହାରକାରୀଙ୍କ ବ୍ୟବହାର ନାହିଁ",
+    "projectLabels": {
+      "unattributed": "ଅଣ-ଆରୋପିତ",
+      "benchmarkPool": "{{slug}} (ବେଞ୍ଚମାର୍କ ପୁଲ୍)",
+      "benchmarkPoolDisambiguated": "{{slug}} (ବେଞ୍ଚମାର୍କ ପୁଲ୍, {{routerId}})"
     }
   },
   "integrations": {

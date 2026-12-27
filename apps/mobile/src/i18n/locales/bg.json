@@ -5023,6 +5023,15 @@
       "myUsageNotice": "Виждате Моето потребление в {{organization}}.",
       "thisOrganization": "тази организация",
       "viewOrgWide": "Вижте потреблението за цялата организация"
+    },
+    "topProjects": "Най-използвани проекти",
+    "topUsers": "Най-използвани потребители",
+    "topProjectsEmpty": "Няма потребление на проекти за този период",
+    "topUsersEmpty": "Няма потребление от потребители за този период",
+    "projectLabels": {
+      "unattributed": "Неатрибутиран",
+      "benchmarkPool": "{{slug}} (бенчмарк пул)",
+      "benchmarkPoolDisambiguated": "{{slug}} (бенчмарк пул, {{routerId}})"
     }
   },
   "integrations": {

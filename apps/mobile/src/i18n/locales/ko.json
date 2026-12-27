@@ -4934,6 +4934,15 @@
       "myUsageNotice": "{{organization}}에서 내 사용량을 보고 있습니다.",
       "thisOrganization": "이 조직",
       "viewOrgWide": "조직 전체 사용량 보기"
+    },
+    "topProjects": "상위 프로젝트",
+    "topUsers": "상위 사용자",
+    "topProjectsEmpty": "이 기간에 프로젝트 사용량이 없습니다",
+    "topUsersEmpty": "이 기간에 사용자 사용량이 없습니다",
+    "projectLabels": {
+      "unattributed": "귀속되지 않음",
+      "benchmarkPool": "{{slug}} (벤치마크 풀)",
+      "benchmarkPoolDisambiguated": "{{slug}} (벤치마크 풀, {{routerId}})"
     }
   },
   "integrations": {

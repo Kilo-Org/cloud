@@ -5023,6 +5023,15 @@
       "myUsageNotice": "Го гледате моето користење во {{organization}}.",
       "thisOrganization": "оваа организација",
       "viewOrgWide": "Прикажи го користењето на целата организација"
+    },
+    "topProjects": "Најкористени проекти",
+    "topUsers": "Најкористени корисници",
+    "topProjectsEmpty": "Нема користење на проекти во овој период",
+    "topUsersEmpty": "Нема користење на корисници во овој период",
+    "projectLabels": {
+      "unattributed": "Неприпишано",
+      "benchmarkPool": "{{slug}} (споредбена група)",
+      "benchmarkPoolDisambiguated": "{{slug}} (споредбена група, {{routerId}})"
     }
   },
   "integrations": {

@@ -5117,6 +5117,15 @@
       "myUsageNotice": "Estàs veient el meu ús a {{organization}}.",
       "thisOrganization": "aquesta organització",
       "viewOrgWide": "Mostra l'ús de tota l'organització"
+    },
+    "topProjects": "Projectes més usats",
+    "topUsers": "Usuaris més actius",
+    "topProjectsEmpty": "Cap ús de projectes en aquest període",
+    "topUsersEmpty": "Cap ús d'usuaris en aquest període",
+    "projectLabels": {
+      "unattributed": "No atribuït",
+      "benchmarkPool": "{{slug}} (pool de benchmark)",
+      "benchmarkPoolDisambiguated": "{{slug}} (pool de benchmark, {{routerId}})"
     }
   },
   "integrations": {

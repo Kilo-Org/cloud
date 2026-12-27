@@ -41,7 +41,7 @@ const state = vi.hoisted(() => {
   const appStateListeners = new Set<(nextState: string) => void>();
   return {
     appStateListeners,
-    requests: { dashboard: 0, models: 0, features: 0, table: 0 },
+    requests: { dashboard: 0, models: 0, features: 0, users: 0, table: 0 },
     coverage: {
       mode: 'answer' as 'answer' | 'fail',
       value: noCoverage(),
@@ -51,12 +51,15 @@ const state = vi.hoisted(() => {
       dashboard: [] as Record<string, unknown>[],
       models: [] as BreakdownInput[],
       features: [] as BreakdownInput[],
+      users: [] as BreakdownInput[],
       table: [] as Record<string, unknown>[],
     },
     dashboardErrors: undefined as Record<string, WidgetFailure> | undefined,
     dashboardFailure: undefined as Error | undefined,
     tableRows: [] as unknown[],
     breakdownRows: [] as BreakdownRow[],
+    projectBreakdownRows: [] as BreakdownRow[],
+    usersFailure: undefined as Error | undefined,
   };
 });
 
@@ -74,7 +77,6 @@ vi.mock('react-native', () => ({
 }));
 
 vi.mock('@/lib/trpc', () => {
-  const emptyBreakdown = { breakdown: [], totalValue: 0, effectiveGranularity: 'day' };
   const dashboardAnswer = () => ({
     summary: {
       costMicrodollars: 0,
@@ -95,7 +97,11 @@ vi.mock('@/lib/trpc', () => {
       totalValue: 0,
       effectiveGranularity: 'day',
     },
-    projectBreakdown: emptyBreakdown,
+    projectBreakdown: {
+      breakdown: state.projectBreakdownRows,
+      totalValue: 0,
+      effectiveGranularity: 'day',
+    },
     benchmarkCharges: {
       status: 'empty',
       totalCostMicrodollars: 0,
@@ -150,12 +156,20 @@ vi.mock('@/lib/trpc', () => {
         },
         getBreakdown: {
           queryOptions: (input: BreakdownInput) => {
-            const name = input.dimension === 'feature' ? 'features' : 'models';
+            let name: 'features' | 'users' | 'models' = 'models';
+            if (input.dimension === 'feature') {
+              name = 'features';
+            } else if (input.dimension === 'user') {
+              name = 'users';
+            }
             return {
               queryKey: ['usageAnalytics', 'getBreakdown', input],
               queryFn: () => {
                 state.requests[name] += 1;
                 state.inputs[name].push(input);
+                if (name === 'users' && state.usersFailure !== undefined) {
+                  return Promise.reject(state.usersFailure);
+                }
                 return Promise.resolve({ breakdown: state.breakdownRows });
               },
             };
@@ -171,12 +185,21 @@ type ProbeState = {
   summaryError: unknown;
   seriesError: unknown;
   breakdownError: unknown;
+  projectBreakdownError: unknown;
+  userBreakdownError: unknown;
   models: unknown;
   features: unknown;
+  projects: unknown;
+  users: unknown;
+  usersLoading: boolean;
+  usersFetching: boolean;
   isFetching: boolean;
   days: string[] | undefined;
   historyPartial: boolean;
   coverageStart: string | null;
+  refetch: () => void;
+  refetchProjects: () => void;
+  refetchUsers: () => void;
 };
 
 const probeScope = vi.hoisted((): { current: ProbeScope } => ({
@@ -236,12 +259,21 @@ function Probe({
     summaryError: usage.summaryError,
     seriesError: usage.seriesError,
     breakdownError: usage.breakdownError,
+    projectBreakdownError: usage.projectBreakdownError,
+    userBreakdownError: usage.userBreakdownError,
     models: usage.models,
     features: usage.features,
+    projects: usage.projects,
+    users: usage.users,
+    usersLoading: usage.usersLoading,
+    usersFetching: usage.usersFetching,
     isFetching: usage.isFetching,
     days: usage.points?.map(point => point.datetime),
     historyPartial: usage.historyPartial,
     coverageStart: usage.coverageStart,
+    refetch: usage.refetch,
+    refetchProjects: usage.refetchProjects,
+    refetchUsers: usage.refetchUsers,
   };
   return null;
 }
@@ -286,7 +318,7 @@ beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   vi.useFakeTimers();
   vi.setSystemTime(new Date('2026-11-12T15:30:00.000Z'));
-  state.requests = { dashboard: 0, models: 0, features: 0, table: 0 };
+  state.requests = { dashboard: 0, models: 0, features: 0, users: 0, table: 0 };
   onlineManager.setOnline(true);
   state.coverage.mode = 'answer';
   state.coverage.value = noCoverage();
@@ -295,11 +327,14 @@ beforeEach(() => {
   state.inputs.dashboard = [];
   state.inputs.models = [];
   state.inputs.features = [];
+  state.inputs.users = [];
   state.inputs.table = [];
   state.dashboardErrors = undefined;
   state.dashboardFailure = undefined;
   state.tableRows = [];
   state.breakdownRows = [];
+  state.projectBreakdownRows = [];
+  state.usersFailure = undefined;
 });
 
 afterEach(() => {
@@ -329,7 +364,8 @@ describe('useUsageAnalytics window across a foreground resume', () => {
       metric: 'cost',
       modelLimit: 10,
       featureLimit: 20,
-      includeProjectBreakdown: false,
+      projectLimit: 10,
+      includeProjectBreakdown: true,
       includeBenchmarkCharges: false,
       granularity: 'day',
     });
@@ -419,6 +455,7 @@ describe('useUsageAnalytics enabled gating', () => {
       dashboard: 0,
       models: 0,
       features: 0,
+      users: 0,
       table: 0,
     });
     expect(state.coverage.inputs).toEqual([]);
@@ -713,6 +750,145 @@ describe('useUsageFilterSuggestions', () => {
     expect(input?.excludedModels).toBeUndefined();
     expect(input?.features).toBeUndefined();
     expect(input?.excludedFeatures).toBeUndefined();
+  });
+});
+
+describe('useUsageAnalytics project and org-wide user breakdowns', () => {
+  it('includes the project breakdown and keeps its widget failure independent', async () => {
+    state.projectBreakdownRows = [
+      { key: 'handbook', label: 'handbook', value: 2, percentage: 100 },
+    ];
+    const { holder, queryClient } = await mountProbe();
+
+    expect(state.inputs.dashboard[0]).toMatchObject({
+      includeProjectBreakdown: true,
+      projectLimit: 10,
+    });
+    expect(holder.current?.projects).toEqual(state.projectBreakdownRows);
+    expect(holder.current?.projectBreakdownError).toBeNull();
+    expect(holder.current?.breakdownError).toBeNull();
+
+    state.dashboardErrors = {
+      projectBreakdown: { code: 'INTERNAL_SERVER_ERROR', message: 'unavailable' },
+    };
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: ['usageAnalytics'] });
+    });
+    await settle();
+
+    expect(holder.current?.projects).toBeUndefined();
+    expect(selectUsageErrorView(holder.current?.projectBreakdownError)).toEqual({
+      name: 'server',
+      variant: 'server',
+      showRetry: true,
+    });
+    expect(holder.current?.breakdownError).toBeNull();
+    expect(holder.current?.models).toBeDefined();
+    expect(holder.current?.features).toBeDefined();
+  });
+
+  it('requests the user breakdown only for a single organization-wide scope', async () => {
+    probeScope.current = { kind: 'organization', organizationId: 'org-1', orgWide: true };
+    state.breakdownRows = [{ key: 'user-1', label: 'user-1', value: 4, percentage: 100 }];
+    const { holder } = await mountProbe();
+
+    expect(state.requests.users).toBe(1);
+    expect(state.inputs.users[0]).toMatchObject({
+      dimension: 'user',
+      metric: 'cost',
+      limit: 10,
+      organizationId: 'org-1',
+      viewAs: 'org-wide',
+      granularity: 'day',
+      allowPartialHistory: true,
+    });
+    expect(holder.current?.users).toEqual(state.breakdownRows);
+    expect(holder.current?.usersLoading).toBe(false);
+    expect(holder.current?.userBreakdownError).toBeNull();
+
+    probeScope.current = { kind: 'organization', organizationId: 'org-1', orgWide: false };
+    await mountProbe();
+    expect(state.requests.users).toBe(1);
+
+    probeScope.current = { kind: 'personal' };
+    await mountProbe();
+    expect(state.requests.users).toBe(1);
+
+    probeScope.current = { kind: 'all-organizations', organizationIds: ['org-1', 'org-2'] };
+    await mountProbe();
+    expect(state.requests.users).toBe(1);
+  });
+
+  it('reports user breakdown failures and refetches each section independently', async () => {
+    probeScope.current = { kind: 'organization', organizationId: 'org-1', orgWide: true };
+    state.usersFailure = Object.assign(new Error('users failed'), {
+      data: { code: 'INTERNAL_SERVER_ERROR', message: 'unavailable' },
+    });
+    const { holder } = await mountProbe();
+
+    expect(holder.current?.users).toBeUndefined();
+    expect(selectUsageErrorView(holder.current?.userBreakdownError)).toEqual({
+      name: 'server',
+      variant: 'server',
+      showRetry: true,
+    });
+    expect(state.requests.dashboard).toBe(1);
+    expect(state.requests.users).toBe(1);
+
+    const dashboardRequests = state.requests.dashboard;
+    const userRequests = state.requests.users;
+    act(() => {
+      holder.current?.refetchProjects();
+    });
+    await settle();
+    expect(state.requests.dashboard).toBe(dashboardRequests + 1);
+    expect(state.requests.users).toBe(userRequests);
+
+    state.usersFailure = undefined;
+    act(() => {
+      holder.current?.refetchUsers();
+    });
+    await settle();
+    expect(state.requests.users).toBe(userRequests + 1);
+    expect(state.requests.dashboard).toBe(dashboardRequests + 1);
+    expect(holder.current?.users).toEqual([]);
+    expect(holder.current?.userBreakdownError).toBeNull();
+  });
+
+  it('refreshes the user breakdown through refetch only in org-wide scope', async () => {
+    probeScope.current = { kind: 'organization', organizationId: 'org-1', orgWide: true };
+    const orgWide = await mountProbe();
+    expect(state.requests.dashboard).toBe(1);
+    expect(state.requests.users).toBe(1);
+
+    act(() => {
+      orgWide.holder.current?.refetch();
+    });
+    await settle();
+    expect(state.requests.dashboard).toBe(2);
+    expect(state.requests.users).toBe(2);
+
+    probeScope.current = { kind: 'organization', organizationId: 'org-1', orgWide: false };
+    const orgSelf = await mountProbe();
+    const orgSelfUsers = state.requests.users;
+    const orgSelfDashboard = state.requests.dashboard;
+    act(() => {
+      orgSelf.holder.current?.refetch();
+    });
+    await settle();
+    expect(state.requests.dashboard).toBe(orgSelfDashboard + 1);
+    expect(state.requests.users).toBe(orgSelfUsers);
+
+    probeScope.current = { kind: 'personal' };
+    const personal = await mountProbe();
+    const personalUsers = state.requests.users;
+    const personalDashboard = state.requests.dashboard;
+    act(() => {
+      personal.holder.current?.refetch();
+    });
+    await settle();
+    expect(state.requests.dashboard).toBe(personalDashboard + 1);
+    expect(state.requests.users).toBe(personalUsers);
   });
 });
 

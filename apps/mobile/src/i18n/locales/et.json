@@ -5023,6 +5023,15 @@
       "myUsageNotice": "Näed vaadet „Minu kasutus” organisatsioonis {{organization}}.",
       "thisOrganization": "see organisatsioon",
       "viewOrgWide": "Vaata kogu organisatsiooni kasutust"
+    },
+    "topProjects": "Enimkasutatud projektid",
+    "topUsers": "Enimkasutatud kasutajad",
+    "topProjectsEmpty": "Sel perioodil projektide kasutust pole",
+    "topUsersEmpty": "Sel perioodil kasutajate kasutust pole",
+    "projectLabels": {
+      "unattributed": "Määramata",
+      "benchmarkPool": "{{slug}} (võrdlusaluse kogum)",
+      "benchmarkPoolDisambiguated": "{{slug}} (võrdlusaluse kogum, {{routerId}})"
     }
   },
   "integrations": {

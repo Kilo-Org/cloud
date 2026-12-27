@@ -4937,6 +4937,15 @@
       "myUsageNotice": "คุณกำลังดูการใช้งานของฉันใน {{organization}}",
       "thisOrganization": "องค์กรนี้",
       "viewOrgWide": "ดูการใช้งานทั่วทั้งองค์กร"
+    },
+    "topProjects": "โปรเจกต์ที่ใช้มากที่สุด",
+    "topUsers": "ผู้ใช้ที่ใช้งานมากที่สุด",
+    "topProjectsEmpty": "ไม่มีการใช้งานโปรเจกต์ในช่วงนี้",
+    "topUsersEmpty": "ไม่มีการใช้งานของผู้ใช้ในช่วงนี้",
+    "projectLabels": {
+      "unattributed": "ไม่ได้ระบุที่มา",
+      "benchmarkPool": "{{slug}} (พูลเบนช์มาร์ก)",
+      "benchmarkPoolDisambiguated": "{{slug}} (พูลเบนช์มาร์ก, {{routerId}})"
     }
   },
   "integrations": {

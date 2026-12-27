@@ -5023,6 +5023,15 @@
       "myUsageNotice": "{{organization}} இல் என் பயன்பாட்டைப் பார்க்கிறீர்கள்.",
       "thisOrganization": "இந்த நிறுவனம்",
       "viewOrgWide": "நிறுவனம் முழுவதற்குமான பயன்பாட்டைக் காண்க"
+    },
+    "topProjects": "முன்னணி திட்டங்கள்",
+    "topUsers": "முன்னணி பயனர்கள்",
+    "topProjectsEmpty": "இந்தக் காலகட்டத்தில் திட்டப் பயன்பாடு இல்லை",
+    "topUsersEmpty": "இந்தக் காலகட்டத்தில் பயனர் பயன்பாடு இல்லை",
+    "projectLabels": {
+      "unattributed": "பொறுப்புக் கூறப்படாதது",
+      "benchmarkPool": "{{slug}} (பெஞ்ச்மார்க் தொகுப்பு)",
+      "benchmarkPoolDisambiguated": "{{slug}} (பெஞ்ச்மார்க் தொகுப்பு, {{routerId}})"
     }
   },
   "integrations": {

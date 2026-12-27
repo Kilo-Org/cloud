@@ -5023,6 +5023,15 @@
       "myUsageNotice": "تاسو په {{organization}} کې خپله کارونه وینئ.",
       "thisOrganization": "دا سازمان",
       "viewOrgWide": "د ټول سازمان کارونه وګورئ"
+    },
+    "topProjects": "مخکښې پروژې",
+    "topUsers": "مخکښ کاروونکي",
+    "topProjectsEmpty": "په دې موده کې د پروژې کارونه نشته",
+    "topUsersEmpty": "په دې موده کې د کاروونکي کارونه نشته",
+    "projectLabels": {
+      "unattributed": "نه منسوب",
+      "benchmarkPool": "{{slug}} (بنچمارک پول)",
+      "benchmarkPoolDisambiguated": "{{slug}} (بنچمارک پول، {{routerId}})"
     }
   },
   "integrations": {

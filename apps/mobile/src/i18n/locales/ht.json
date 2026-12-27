@@ -5023,6 +5023,15 @@
       "myUsageNotice": "W ap wè Itilizasyon mwen nan {{organization}}.",
       "thisOrganization": "òganizasyon sa a",
       "viewOrgWide": "Wè itilizasyon pou tout òganizasyon an"
+    },
+    "topProjects": "Pwojè ki pi itilize",
+    "topUsers": "Itilizatè ki pi aktif",
+    "topProjectsEmpty": "Pa gen itilizasyon pwojè nan peryòd sa a",
+    "topUsersEmpty": "Pa gen itilizasyon itilizatè nan peryòd sa a",
+    "projectLabels": {
+      "unattributed": "Pa atribiye",
+      "benchmarkPool": "{{slug}} (pisin benchmark)",
+      "benchmarkPoolDisambiguated": "{{slug}} (pisin benchmark, {{routerId}})"
     }
   },
   "integrations": {

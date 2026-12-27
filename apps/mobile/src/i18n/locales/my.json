@@ -4941,6 +4941,15 @@
       "myUsageNotice": "သင်သည် {{organization}} အတွင်း ကျွန်ုပ်၏ အသုံးပြုမှုကို ကြည့်နေသည်။",
       "thisOrganization": "ဤအဖွဲ့အစည်း",
       "viewOrgWide": "အဖွဲ့အစည်းအနှံ့ အသုံးပြုမှုကို ကြည့်ရန်"
+    },
+    "topProjects": "ထိပ်တန်း ပရောဂျက်များ",
+    "topUsers": "ထိပ်တန်း အသုံးပြုသူများ",
+    "topProjectsEmpty": "ဤကာလအတွင်း ပရောဂျက် အသုံးပြုမှု မရှိပါ",
+    "topUsersEmpty": "ဤကာလအတွင်း အသုံးပြုသူ အသုံးပြုမှု မရှိပါ",
+    "projectLabels": {
+      "unattributed": "မသတ်မှတ်ထားသော",
+      "benchmarkPool": "{{slug}} (ဘင်ချ်မာ့ခ် အစုအဝေး)",
+      "benchmarkPoolDisambiguated": "{{slug}} (ဘင်ချ်မာ့ခ် အစုအဝေး၊ {{routerId}})"
     }
   },
   "integrations": {

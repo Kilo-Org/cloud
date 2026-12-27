@@ -1,5 +1,5 @@
 /* eslint-disable max-lines -- the usage dashboard owns its totals, chart, breakdown and dimension filters */
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
@@ -10,11 +10,12 @@ import { ConfigureRow } from '@/components/ui/configure-row';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Text } from '@/components/ui/text';
-import { LineChart, Rows3, X } from '@/components/ui/icons';
+import { FolderOpen, LineChart, Rows3, Users, X } from '@/components/ui/icons';
 import { RowGroup } from '@/components/ui/row-group';
 import { joinAccessibleName } from '@/lib/a11y/accessible-name';
 import { HIDDEN_LABEL_PROPS } from '@/lib/a11y/hidden-label';
 import { formatCalendarDate, formatNumber } from '@/lib/format';
+import { useOrgWithMembers } from '@/lib/hooks/use-organization-queries';
 import {
   type UsageMetric,
   type UsageScope,
@@ -28,6 +29,7 @@ import {
 import { isolateLtrBidiText } from '@/lib/bidi';
 
 import { ComputeChargesSection } from './compute-charges-section';
+import { projectDisplayLabels, type ProjectLabelTemplates } from './project-labels';
 import { UsageBarChart } from './usage-bar-chart';
 import { UsageBreakdownList } from './usage-breakdown-list';
 import { selectUsageErrorView } from './usage-error-view';
@@ -35,6 +37,7 @@ import { UsageFilterSheet } from './usage-filter-sheet';
 import {
   type ActiveUsageFilter,
   addUsageFilter,
+  buildUsageUserLabelMap,
   clearUsageFilters,
   clearUsageUserFilters,
   dimensionsForScope,
@@ -48,6 +51,7 @@ import {
 } from './usage-filters';
 import { UsageFiltersBar } from './usage-filters-bar';
 import { formatUsageCost, formatUsageCostPrecise } from './usage-format';
+import { singleOrgIdForUserLabels } from './usage-scope';
 
 const VIEW_OPTIONS = [
   { value: 'usage', labelKey: 'usage.title' },
@@ -128,8 +132,9 @@ function StatTile({
 
 /**
  * The usage screen's body for one scope. Totals, a daily chart and the cost
- * leaders per model and per feature — the three questions web's usage page
- * answers, without its tables or CSV export.
+ * leaders per model, feature and project — plus users for org-wide single-org
+ * usage — the questions web's usage page answers, without its tables or CSV
+ * export.
  */
 export function UsageContent({
   scope,
@@ -158,6 +163,47 @@ export function UsageContent({
   const activeFilters =
     scopeChanged || !allowsUserFilters ? clearUsageUserFilters(filters) : filters;
   const usage = useUsageAnalytics(scope, range, metric, activeFilters, view === 'usage');
+  const usersOrganizationId = singleOrgIdForUserLabels(scope);
+  const orgWithMembers = useOrgWithMembers(usersOrganizationId);
+  const userLabels = useMemo(
+    () => buildUsageUserLabelMap(orgWithMembers.data?.members),
+    [orgWithMembers.data]
+  );
+  const projectLabelTemplates = useMemo<ProjectLabelTemplates>(
+    () => ({
+      unattributed: t('usage.projectLabels.unattributed'),
+      benchmarkPool: t('usage.projectLabels.benchmarkPool'),
+      benchmarkPoolDisambiguated: t('usage.projectLabels.benchmarkPoolDisambiguated'),
+    }),
+    [t]
+  );
+  const projects = usage.projects;
+  const projectEntries = useMemo(() => {
+    const rows = projects ?? [];
+    const labels = projectDisplayLabels(
+      rows.map(row => row.key),
+      projectLabelTemplates
+    );
+    return rows.map(row => ({
+      key: row.key,
+      label: labels.get(row.key) ?? row.key,
+      value: row.value,
+      percentage: row.percentage,
+    }));
+  }, [projects, projectLabelTemplates]);
+  const users = usage.users;
+  const userEntries = useMemo(
+    () =>
+      (users ?? []).map(row => ({
+        key: row.key,
+        label: userLabels.get(row.key) ?? row.key,
+        value: row.value,
+        percentage: row.percentage,
+      })),
+    [users, userLabels]
+  );
+  const projectsLoading = projects === undefined && usage.projectBreakdownError === null;
+  const showTopUsers = usersOrganizationId !== null;
   const hasFilters = hasActiveUsageFilters(activeFilters);
   const clearAllFilters = () => {
     setFilters(clearUsageFilters());
@@ -407,6 +453,36 @@ export function UsageContent({
                     humanize
                   />
                 </>
+              )}
+
+              <UsageBreakdownList
+                title={t('usage.topProjects')}
+                entries={projectEntries}
+                isLoading={projectsLoading}
+                error={usage.projectBreakdownError}
+                onRetry={() => {
+                  usage.refetchProjects();
+                }}
+                isRetrying={usage.isFetching}
+                emptyTitle={t('usage.topProjectsEmpty')}
+                emptyIcon={FolderOpen}
+                labelLines={2}
+              />
+
+              {showTopUsers && (
+                <UsageBreakdownList
+                  title={t('usage.topUsers')}
+                  entries={userEntries}
+                  isLoading={usage.usersLoading}
+                  error={usage.userBreakdownError}
+                  onRetry={() => {
+                    usage.refetchUsers();
+                  }}
+                  isRetrying={usage.usersFetching}
+                  emptyTitle={t('usage.topUsersEmpty')}
+                  emptyIcon={Users}
+                  labelLines={2}
+                />
               )}
             </>
           )}

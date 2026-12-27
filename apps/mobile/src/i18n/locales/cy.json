@@ -5399,6 +5399,15 @@
       "myUsageNotice": "Rydych chi'n gweld Fy nefnydd yn {{organization}}.",
       "thisOrganization": "y sefydliad hwn",
       "viewOrgWide": "Gweld defnydd ar draws y sefydliad"
+    },
+    "topProjects": "Prif brosiectau",
+    "topUsers": "Prif ddefnyddwyr",
+    "topProjectsEmpty": "Dim defnydd prosiect yn y cyfnod hwn",
+    "topUsersEmpty": "Dim defnydd defnyddwyr yn y cyfnod hwn",
+    "projectLabels": {
+      "unattributed": "Heb ei briodoli",
+      "benchmarkPool": "{{slug}} (pwll meincnod)",
+      "benchmarkPoolDisambiguated": "{{slug}} (pwll meincnod, {{routerId}})"
     }
   },
   "integrations": {

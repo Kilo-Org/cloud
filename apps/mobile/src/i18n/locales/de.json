@@ -5023,6 +5023,15 @@
       "myUsageNotice": "Du siehst „Meine Nutzung“ in {{organization}}.",
       "thisOrganization": "diese Organisation",
       "viewOrgWide": "Organisationsweite Nutzung anzeigen"
+    },
+    "topProjects": "Top-Projekte",
+    "topUsers": "Top-Nutzer",
+    "topProjectsEmpty": "Keine Nutzung von Projekten in diesem Zeitraum",
+    "topUsersEmpty": "Keine Nutzung durch Nutzer in diesem Zeitraum",
+    "projectLabels": {
+      "unattributed": "Nicht zugeordnet",
+      "benchmarkPool": "{{slug}} (Benchmark-Pool)",
+      "benchmarkPoolDisambiguated": "{{slug}} (Benchmark-Pool, {{routerId}})"
     }
   },
   "integrations": {

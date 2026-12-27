@@ -5023,6 +5023,15 @@
       "myUsageNotice": "Waxaad arkaysaa Isticmaalkayga gudaha {{organization}}.",
       "thisOrganization": "ururkan",
       "viewOrgWide": "Eeg isticmaalka ururka oo dhan"
+    },
+    "topProjects": "Mashaariicda ugu badan",
+    "topUsers": "Isticmaalayaasha ugu badan",
+    "topProjectsEmpty": "Isticmaal mashruuc kuma jiro muddadan",
+    "topUsersEmpty": "Isticmaal isticmaale kuma jiro muddadan",
+    "projectLabels": {
+      "unattributed": "Aan la nisbayn",
+      "benchmarkPool": "{{slug}} (barkinka benchmark)",
+      "benchmarkPoolDisambiguated": "{{slug}} (barkinka benchmark, {{routerId}})"
     }
   },
   "integrations": {

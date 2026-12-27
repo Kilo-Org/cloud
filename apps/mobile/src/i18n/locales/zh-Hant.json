@@ -4936,6 +4936,15 @@
       "myUsageNotice": "你正在檢視 {{organization}} 中的「我的用量」。",
       "thisOrganization": "此組織",
       "viewOrgWide": "檢視整個組織的用量"
+    },
+    "topProjects": "最常用專案",
+    "topUsers": "最常用使用者",
+    "topProjectsEmpty": "此期間沒有專案用量",
+    "topUsersEmpty": "此期間沒有使用者用量",
+    "projectLabels": {
+      "unattributed": "未歸屬",
+      "benchmarkPool": "{{slug}}（基準測試池）",
+      "benchmarkPoolDisambiguated": "{{slug}}（基準測試池，{{routerId}}）"
     }
   },
   "integrations": {

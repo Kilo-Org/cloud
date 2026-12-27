@@ -5023,6 +5023,15 @@
       "myUsageNotice": "Та {{organization}} дахь Миний ашиглалтыг харж байна.",
       "thisOrganization": "энэ байгууллага",
       "viewOrgWide": "Байгууллагын хэмжээнд ашиглалтыг харах"
+    },
+    "topProjects": "Их ашигласан төслүүд",
+    "topUsers": "Их ашигласан хэрэглэгчид",
+    "topProjectsEmpty": "Энэ хугацаанд төслийн ашиглалт байхгүй",
+    "topUsersEmpty": "Энэ хугацаанд хэрэглэгчийн ашиглалт байхгүй",
+    "projectLabels": {
+      "unattributed": "Хуваарилагдаагүй",
+      "benchmarkPool": "{{slug}} (жишиг сан)",
+      "benchmarkPoolDisambiguated": "{{slug}} (жишиг сан, {{routerId}})"
     }
   },
   "integrations": {

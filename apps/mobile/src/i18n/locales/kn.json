@@ -5023,6 +5023,15 @@
       "myUsageNotice": "ನೀವು {{organization}} ನಲ್ಲಿ ನನ್ನ ಬಳಕೆಯನ್ನು ನೋಡುತ್ತಿದ್ದೀರಿ.",
       "thisOrganization": "ಈ ಸಂಸ್ಥೆ",
       "viewOrgWide": "ಸಂಸ್ಥೆಯಾದ್ಯಂತ ಬಳಕೆಯನ್ನು ನೋಡಿ"
+    },
+    "topProjects": "ಪ್ರಮುಖ ಪ್ರಾಜೆಕ್ಟ್‌ಗಳು",
+    "topUsers": "ಪ್ರಮುಖ ಬಳಕೆದಾರರು",
+    "topProjectsEmpty": "ಈ ಅವಧಿಯಲ್ಲಿ ಯಾವುದೇ ಪ್ರಾಜೆಕ್ಟ್ ಬಳಕೆ ಇಲ್ಲ",
+    "topUsersEmpty": "ಈ ಅವಧಿಯಲ್ಲಿ ಯಾವುದೇ ಬಳಕೆದಾರರ ಬಳಕೆ ಇಲ್ಲ",
+    "projectLabels": {
+      "unattributed": "ನಿಯೋಜಿಸದ",
+      "benchmarkPool": "{{slug}} (ಬೆಂಚ್‌ಮಾರ್ಕ್ ಪೂಲ್)",
+      "benchmarkPoolDisambiguated": "{{slug}} (ಬೆಂಚ್‌ಮಾರ್ಕ್ ಪೂಲ್, {{routerId}})"
     }
   },
   "integrations": {

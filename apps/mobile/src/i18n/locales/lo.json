@@ -4940,6 +4940,15 @@
       "myUsageNotice": "ທ່ານກຳລັງເບິ່ງການນຳໃຊ້ຂອງທ່ານເອງໃນ {{organization}}.",
       "thisOrganization": "ອົງກອນນີ້",
       "viewOrgWide": "ເບິ່ງການນຳໃຊ້ທົ່ວອົງກອນ"
+    },
+    "topProjects": "ໂຄງການທີ່ໃຊ້ຫຼາຍສຸດ",
+    "topUsers": "ຜູ້ໃຊ້ທີ່ໃຊ້ຫຼາຍສຸດ",
+    "topProjectsEmpty": "ບໍ່ມີການນຳໃຊ້ໂຄງການໃນຊ່ວງເວລານີ້",
+    "topUsersEmpty": "ບໍ່ມີການນຳໃຊ້ຂອງຜູ້ໃຊ້ໃນຊ່ວງເວລານີ້",
+    "projectLabels": {
+      "unattributed": "ບໍ່ໄດ້ລະບຸແຫຼ່ງທີ່ມາ",
+      "benchmarkPool": "{{slug}} (ກຸ່ມທົດສອບມາດຕະຖານ)",
+      "benchmarkPoolDisambiguated": "{{slug}} (ກຸ່ມທົດສອບມາດຕະຖານ, {{routerId}})"
     }
   },
   "integrations": {

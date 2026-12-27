@@ -5023,6 +5023,15 @@
       "myUsageNotice": "Kuna ganin Amfanina a {{organization}}.",
       "thisOrganization": "wannan ƙungiyar",
       "viewOrgWide": "Duba amfanin ƙungiya gaba ɗaya"
+    },
+    "topProjects": "Manyan ayyuka",
+    "topUsers": "Manyan masu amfani",
+    "topProjectsEmpty": "Babu amfanin ayyuka a wannan lokaci",
+    "topUsersEmpty": "Babu amfanin masu amfani a wannan lokaci",
+    "projectLabels": {
+      "unattributed": "Ba a danganta ba",
+      "benchmarkPool": "{{slug}} (tafkin benchmark)",
+      "benchmarkPoolDisambiguated": "{{slug}} (tafkin benchmark, {{routerId}})"
     }
   },
   "integrations": {

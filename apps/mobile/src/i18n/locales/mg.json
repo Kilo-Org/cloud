@@ -5023,6 +5023,15 @@
       "myUsageNotice": "Mijery ny fampiasanao ao amin'ny {{organization}} ianao.",
       "thisOrganization": "ity fikambanana ity",
       "viewOrgWide": "Hijery ny fampiasana manerana ny fikambanana"
+    },
+    "topProjects": "Tetikasa be ampiasaina",
+    "topUsers": "Mpampiasa be fampiasana",
+    "topProjectsEmpty": "Tsy nisy fampiasana tetikasa tamin'io fe-potoana io",
+    "topUsersEmpty": "Tsy nisy fampiasana avy amin'ny mpampiasa tamin'io fe-potoana io",
+    "projectLabels": {
+      "unattributed": "Tsy voatondro",
+      "benchmarkPool": "{{slug}} (dobo benchmark)",
+      "benchmarkPoolDisambiguated": "{{slug}} (dobo benchmark, {{routerId}})"
     }
   },
   "integrations": {

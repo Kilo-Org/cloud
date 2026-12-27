@@ -5117,6 +5117,15 @@
       "myUsageNotice": "Vidite vlastitu potrošnju u organizaciji {{organization}}.",
       "thisOrganization": "ova organizacija",
       "viewOrgWide": "Prikaži potrošnju na nivou organizacije"
+    },
+    "topProjects": "Najčešći projekti",
+    "topUsers": "Najčešći korisnici",
+    "topProjectsEmpty": "Nema potrošnje projekta u ovom periodu",
+    "topUsersEmpty": "Nema potrošnje korisnika u ovom periodu",
+    "projectLabels": {
+      "unattributed": "Nepripisano",
+      "benchmarkPool": "{{slug}} (fond za benchmark)",
+      "benchmarkPoolDisambiguated": "{{slug}} (fond za benchmark, {{routerId}})"
     }
   },
   "integrations": {

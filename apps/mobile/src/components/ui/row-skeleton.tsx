@@ -23,6 +23,8 @@ const SUBTITLE_BAR_CLASS = 'h-4 w-56 max-w-full rounded bg-muted-soft';
 const SECOND_SUBTITLE_BAR_CLASS = 'h-4 w-32 max-w-full rounded bg-muted-soft';
 const EYEBROW_BAR_CLASS = 'h-2 w-24 max-w-full rounded bg-muted-soft';
 const META_BAR_CLASS = 'h-3 w-20 shrink-0 rounded bg-muted-soft';
+const TRAILING_VALUE_BAR_CLASS = 'h-4 w-16 shrink-0 rounded bg-muted-soft';
+const TRAILING_SHARE_BAR_CLASS = 'h-3 w-10 shrink-0 rounded bg-muted-soft';
 /** The compact box a row's trailing icon control occupies, so the loaded row is no taller than its placeholder. */
 const TRAILING_CONTROL_CLASS = 'shrink-0 rounded-lg bg-muted-soft';
 /**
@@ -67,6 +69,8 @@ type RowSkeletonProps = {
   trailingControl?: boolean;
   /** Reserve the switch a preference row ends in. */
   trailing?: 'switch';
+  /** Reserve the value and share columns a breakdown row ends in. */
+  trailingValue?: boolean;
   /**
    * The frame the loaded row takes in a narrow window (under 240dp) or at a
    * large font scale: the leading cell above the text block, which gets the
@@ -109,6 +113,7 @@ export function RowSkeleton({
   lines,
   trailingControl = false,
   trailing,
+  trailingValue = false,
   stack = false,
   variant = 'row',
   last = false,
@@ -169,6 +174,12 @@ export function RowSkeleton({
         {lineCount > 1 ? <Skeleton className={SUBTITLE_BAR_CLASS} /> : null}
         {lineCount > 2 ? <Skeleton className={SECOND_SUBTITLE_BAR_CLASS} /> : null}
       </View>
+      {trailingValue ? (
+        <View className="shrink-0 flex-row items-center gap-3">
+          <Skeleton className={TRAILING_VALUE_BAR_CLASS} />
+          <Skeleton className={TRAILING_SHARE_BAR_CLASS} />
+        </View>
+      ) : null}
       {trailing === 'switch' ? <SwitchPlaceholder /> : null}
       {trailingControl ? (
         <Skeleton className={cn(COMPACT_CONTROL_BOX_CLASS, TRAILING_CONTROL_CLASS)} />

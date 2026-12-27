@@ -5023,6 +5023,15 @@
       "myUsageNotice": "Du ser Mitt forbruk i {{organization}}.",
       "thisOrganization": "denne organisasjonen",
       "viewOrgWide": "Vis forbruk for hele organisasjonen"
+    },
+    "topProjects": "Mest brukte prosjekter",
+    "topUsers": "Mest brukte brukere",
+    "topProjectsEmpty": "Ikke noe prosjektforbruk i denne perioden",
+    "topUsersEmpty": "Ikke noe brukerforbruk i denne perioden",
+    "projectLabels": {
+      "unattributed": "Ikke tilordnet",
+      "benchmarkPool": "{{slug}} (benchmark-pool)",
+      "benchmarkPoolDisambiguated": "{{slug}} (benchmark-pool, {{routerId}})"
     }
   },
   "integrations": {

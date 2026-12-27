@@ -14,6 +14,10 @@ type KvTone = Exclude<RowValueTone, 'default'>;
 type KvRowProps = {
   icon?: ComponentType<LucideProps>;
   label: string;
+  /** Extra classes for the label text (for example a stronger ink). */
+  labelClassName?: string;
+  /** Clamps the label to this many lines on one-line rows; defaults to 1. */
+  labelNumberOfLines?: 1 | 2;
   value: string;
   valueTone?: RowValueTone;
   /**
@@ -117,6 +121,8 @@ type KvStatus = Readonly<{ label: string; tone: RowValueTone }>;
 export function KvRow({
   icon: Icon,
   label,
+  labelClassName,
+  labelNumberOfLines,
   value,
   valueTone = 'default',
   valueStatus,
@@ -153,8 +159,12 @@ export function KvRow({
       {dotTone ? <View className={cn('size-2 rounded-full', DOT_TONE[dotTone])} /> : null}
       {Icon ? <Icon size={14} color={colors.mutedForeground} /> : null}
       <Text
-        className={cn('text-sm text-muted-foreground', labelShrinks && 'min-w-0 shrink')}
-        numberOfLines={stacked ? 2 : 1}
+        className={cn(
+          'text-sm text-muted-foreground',
+          labelShrinks && 'min-w-0 shrink',
+          labelClassName
+        )}
+        numberOfLines={stacked ? 2 : (labelNumberOfLines ?? 1)}
       >
         {label}
       </Text>

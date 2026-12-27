@@ -5023,6 +5023,15 @@
       "myUsageNotice": "Jy sien My gebruik in {{organization}}.",
       "thisOrganization": "hierdie organisasie",
       "viewOrgWide": "Bekyk gebruik regoor die organisasie"
+    },
+    "topProjects": "Topprojekte",
+    "topUsers": "Topgebruikers",
+    "topProjectsEmpty": "Geen projekgebruik in hierdie tydperk nie",
+    "topUsersEmpty": "Geen gebruikersgebruik in hierdie tydperk nie",
+    "projectLabels": {
+      "unattributed": "Nie toegeskryf nie",
+      "benchmarkPool": "{{slug}} (benchmarkpoel)",
+      "benchmarkPoolDisambiguated": "{{slug}} (benchmarkpoel, {{routerId}})"
     }
   },
   "integrations": {

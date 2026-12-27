@@ -5023,6 +5023,15 @@
       "myUsageNotice": "Unaona Matumizi yangu katika {{organization}}.",
       "thisOrganization": "shirika hili",
       "viewOrgWide": "Angalia matumizi ya shirika lote"
+    },
+    "topProjects": "Miradi inayoongoza",
+    "topUsers": "Watumiaji wanaoongoza",
+    "topProjectsEmpty": "Hakuna matumizi ya mradi katika kipindi hiki",
+    "topUsersEmpty": "Hakuna matumizi ya mtumiaji katika kipindi hiki",
+    "projectLabels": {
+      "unattributed": "Hajagawiwa",
+      "benchmarkPool": "{{slug}} (bwawa la benchmark)",
+      "benchmarkPoolDisambiguated": "{{slug}} (bwawa la benchmark, {{routerId}})"
     }
   },
   "integrations": {

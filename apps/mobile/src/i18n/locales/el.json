@@ -5023,6 +5023,15 @@
       "myUsageNotice": "Βλέπετε τη «Χρήση μου» στον οργανισμό {{organization}}.",
       "thisOrganization": "αυτός ο οργανισμός",
       "viewOrgWide": "Προβολή χρήσης σε επίπεδο οργανισμού"
+    },
+    "topProjects": "Κορυφαία έργα",
+    "topUsers": "Κορυφαίοι χρήστες",
+    "topProjectsEmpty": "Καμία χρήση έργων σε αυτή την περίοδο",
+    "topUsersEmpty": "Καμία χρήση χρηστών σε αυτή την περίοδο",
+    "projectLabels": {
+      "unattributed": "Χωρίς απόδοση",
+      "benchmarkPool": "{{slug}} (δεξαμενή benchmark)",
+      "benchmarkPoolDisambiguated": "{{slug}} (δεξαμενή benchmark, {{routerId}})"
     }
   },
   "integrations": {

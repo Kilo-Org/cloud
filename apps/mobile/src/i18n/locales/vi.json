@@ -5023,6 +5023,15 @@
       "myUsageNotice": "Bạn đang xem Mức sử dụng của tôi trong {{organization}}.",
       "thisOrganization": "tổ chức này",
       "viewOrgWide": "Xem mức sử dụng toàn tổ chức"
+    },
+    "topProjects": "Dự án hàng đầu",
+    "topUsers": "Người dùng hàng đầu",
+    "topProjectsEmpty": "Không có mức sử dụng dự án trong kỳ này",
+    "topUsersEmpty": "Không có mức sử dụng người dùng trong kỳ này",
+    "projectLabels": {
+      "unattributed": "Chưa được gán",
+      "benchmarkPool": "{{slug}} (nhóm benchmark)",
+      "benchmarkPoolDisambiguated": "{{slug}} (nhóm benchmark, {{routerId}})"
     }
   },
   "integrations": {

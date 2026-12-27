@@ -5023,6 +5023,15 @@
       "myUsageNotice": "Сіз {{organization}} ішіндегі «Менің пайдалануымды» көріп отырсыз.",
       "thisOrganization": "осы ұйым",
       "viewOrgWide": "Ұйым бойынша пайдалануды көру"
+    },
+    "topProjects": "Жиі қолданылатын жобалар",
+    "topUsers": "Жиі қолданылатын пайдаланушылар",
+    "topProjectsEmpty": "Бұл кезеңде жобалар бойынша пайдалану жоқ",
+    "topUsersEmpty": "Бұл кезеңде пайдаланушылар бойынша пайдалану жоқ",
+    "projectLabels": {
+      "unattributed": "Тағайындалмаған",
+      "benchmarkPool": "{{slug}} (бенчмарк пулы)",
+      "benchmarkPoolDisambiguated": "{{slug}} (бенчмарк пулы, {{routerId}})"
     }
   },
   "integrations": {

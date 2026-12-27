@@ -100,6 +100,14 @@ describe('RowSkeleton', () => {
     );
   });
 
+  it('reserves the trailing value and share columns for a breakdown row', () => {
+    const bars = skeletons(renderSkeleton({ trailingValue: true }));
+
+    expect(bars).toHaveLength(3);
+    expect(classesOf(first(bars[1]))).toEqual(expect.arrayContaining(['h-4', 'w-16', 'shrink-0']));
+    expect(classesOf(first(bars[2]))).toEqual(expect.arrayContaining(['h-3', 'w-10', 'shrink-0']));
+  });
+
   it('reserves the switch a preference row ends in, on the loaded control frame', () => {
     const root = renderSkeleton({ trailing: 'switch' });
     const toggle = first(skeletons(root).at(-1));

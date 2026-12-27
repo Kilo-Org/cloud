@@ -5023,6 +5023,15 @@
       "myUsageNotice": "Ubona ukusetshenziswa kwami ku-{{organization}}.",
       "thisOrganization": "le nhlangano",
       "viewOrgWide": "Buka ukusetshenziswa kwenhlangano yonke"
+    },
+    "topProjects": "Amaphrojekthi aphezulu",
+    "topUsers": "Abasebenzisi abaphezulu",
+    "topProjectsEmpty": "Akukho ukusetshenziswa kwephrojekthi kulesi sikhathi",
+    "topUsersEmpty": "Akukho ukusetshenziswa komsebenzisi kulesi sikhathi",
+    "projectLabels": {
+      "unattributed": "Okungabelwe",
+      "benchmarkPool": "{{slug}} (iqoqo le-benchmark)",
+      "benchmarkPoolDisambiguated": "{{slug}} (iqoqo le-benchmark, {{routerId}})"
     }
   },
   "integrations": {

@@ -599,23 +599,79 @@ export function canSpendPaidUsage(balance: number): boolean {
 // lookup for an arbitrarily long address without changing which addresses match.
 const MAX_DOMAIN_LENGTH = 253;
 
+const EMAIL_DOMAIN_URL_DELIMITER = /[\s:/\\?#[\]%@]/;
+
+function isPlainAscii(value: string): boolean {
+  for (let index = 0; index < value.length; index += 1) {
+    if (value.charCodeAt(index) > 0x7f) return false;
+  }
+  return true;
+}
+
 /**
- * The label-boundary suffixes of an address's host, longest first. An address without '@' only
- * yields dotted suffixes, because the original matcher needed '@' for an exact-domain match.
+ * Canonicalizes an email domain: lowercases it and converts IDN and compatibility spellings to
+ * their ASCII Punycode (A-label) form using WHATWG URL (UTS #46). Inputs that contain whitespace
+ * or URL delimiter/authority characters are returned lowercased without parsing, and any parse
+ * that changes the URL structure is rejected the same way.
  */
-export function emailDomainSuffixes(email: string): string[] {
-  const normalizedEmail = email.toLowerCase();
-  const at = normalizedEmail.lastIndexOf('@');
-  const host = normalizedEmail.slice(at + 1);
+function canonicalizeEmailDomain(domain: string): string {
+  const lowered = domain.toLowerCase();
+  if (isPlainAscii(lowered) && !lowered.includes('xn--')) return lowered;
+  if (EMAIL_DOMAIN_URL_DELIMITER.test(lowered)) return lowered;
+  try {
+    const url = new URL(`https://${lowered}`);
+    if (
+      url.username !== '' ||
+      url.password !== '' ||
+      url.port !== '' ||
+      url.pathname !== '/' ||
+      url.search !== '' ||
+      url.hash !== '' ||
+      url.hostname === ''
+    ) {
+      return lowered;
+    }
+    return url.hostname.toLowerCase();
+  } catch {
+    return lowered;
+  }
+}
+
+function emailHostSuffixes(host: string, includeExact: boolean): string[] {
   const minStart = Math.max(0, host.length - MAX_DOMAIN_LENGTH);
   const suffixes: string[] = [];
-  if (at !== -1 && minStart === 0 && host.length > 0) suffixes.push(host);
+  if (includeExact && minStart === 0 && host.length > 0) suffixes.push(host);
   for (
     let dot = host.indexOf('.', Math.max(0, minStart - 1));
     dot !== -1 && dot + 1 < host.length;
     dot = host.indexOf('.', dot + 1)
   ) {
     suffixes.push(host.slice(dot + 1));
+  }
+  return suffixes;
+}
+
+/**
+ * The label-boundary suffixes of an address's host, longest first. An address without '@' only
+ * yields dotted suffixes, because the original matcher needed '@' for an exact-domain match.
+ * Canonical A-label suffixes come first so equivalent spellings share a cache key, followed by
+ * any distinct raw lowercased suffixes so legacy U-label blocklist rows still match.
+ */
+export function emailDomainSuffixes(email: string): string[] {
+  const normalizedEmail = email.toLowerCase();
+  const at = normalizedEmail.lastIndexOf('@');
+  const host = normalizedEmail.slice(at + 1);
+  const includeExact = at !== -1;
+  const canonicalHost = canonicalizeEmailDomain(host);
+  const suffixes = emailHostSuffixes(canonicalHost, includeExact);
+  if (canonicalHost !== host) {
+    const seen = new Set(suffixes);
+    for (const suffix of emailHostSuffixes(host, includeExact)) {
+      if (!seen.has(suffix)) {
+        suffixes.push(suffix);
+        seen.add(suffix);
+      }
+    }
   }
   return suffixes;
 }
@@ -675,6 +731,6 @@ export function isEmailBlacklistedByDomain(
   blacklistedDomains: readonly string[] | undefined
 ): boolean {
   if (!blacklistedDomains?.length) return false;
-  const index = new Set(blacklistedDomains.map(domain => domain.toLowerCase()));
+  const index = new Set(blacklistedDomains.map(domain => canonicalizeEmailDomain(domain)));
   return emailDomainSuffixes(email).some(suffix => index.has(suffix));
 }

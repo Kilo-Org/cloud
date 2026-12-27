@@ -30,6 +30,14 @@ import {
 
 const organization = { total_microdollars_acquired: 5_000, microdollars_used: 1_000 };
 
+const IDN_DOMAIN = 'münchen.example.com';
+const NFD_IDN_DOMAIN = 'mu\u0308nchen.example.com';
+const UNICODE_DOT_IDN_DOMAIN = 'münchen。example.com';
+const SUB_IDN_DOMAIN = 'sub.münchen.example.com';
+const MAIL_NFD_IDN_DOMAIN = 'mail.mu\u0308nchen.example.com';
+const NOT_IDN_DOMAIN = 'notmünchen.example.com';
+const PUNYCODE_DOMAIN = 'xn--mnchen-3ya.example.com';
+
 describe('account access rules', () => {
   it('treats an account as blocked when either blocked column is set', () => {
     expect(isBlockedAccount({ blocked_at: null, blocked_reason: null })).toBe(false);
@@ -197,6 +205,26 @@ describe('account access rules', () => {
     // A host equal to the entry also matches; only off-boundary suffixes do not.
     expect(isEmailBlacklistedByDomain('user@asia', ['asia'])).toBe(true);
     expect(isEmailBlacklistedByDomain('user@notasia.com', ['asia'])).toBe(false);
+  });
+
+  it('matches IDN domains across U-label, A-label, NFD, and Unicode-dot spellings', () => {
+    expect(isEmailBlacklistedByDomain(`user@${IDN_DOMAIN}`, [PUNYCODE_DOMAIN])).toBe(true);
+    expect(isEmailBlacklistedByDomain(`user@${PUNYCODE_DOMAIN}`, [IDN_DOMAIN])).toBe(true);
+    expect(
+      isEmailBlacklistedByDomain(`user@${SUB_IDN_DOMAIN}`, [PUNYCODE_DOMAIN.toUpperCase()])
+    ).toBe(true);
+    expect(isEmailBlacklistedByDomain(`user@${MAIL_NFD_IDN_DOMAIN}`, [PUNYCODE_DOMAIN])).toBe(true);
+    expect(isEmailBlacklistedByDomain(`user@${UNICODE_DOT_IDN_DOMAIN}`, [PUNYCODE_DOMAIN])).toBe(
+      true
+    );
+    expect(isEmailBlacklistedByDomain(`user@${NOT_IDN_DOMAIN}`, [PUNYCODE_DOMAIN])).toBe(false);
+  });
+
+  it('matches IDN TLD entries in U-label and A-label forms', () => {
+    expect(isEmailBlacklistedByDomain('example.рф', ['рф'])).toBe(true);
+    expect(isEmailBlacklistedByDomain('example.xn--p1ai', ['рф'])).toBe(true);
+    expect(isEmailBlacklistedByDomain('example.рф', ['xn--p1ai'])).toBe(true);
+    expect(isEmailBlacklistedByDomain('example.com', ['рф'])).toBe(false);
   });
 });
 
@@ -428,6 +456,26 @@ describe('emailDomainSuffixes', () => {
     expect(emailDomainSuffixes('spam.com@legit.org')).toEqual(['legit.org', 'org']);
   });
 
+  it('emits canonical A-label suffixes first and keeps distinct raw U-label suffixes', () => {
+    expect(emailDomainSuffixes(`user@${IDN_DOMAIN}`)).toEqual([
+      PUNYCODE_DOMAIN,
+      'example.com',
+      'com',
+      IDN_DOMAIN,
+    ]);
+    expect(emailDomainSuffixes(`user@${PUNYCODE_DOMAIN.toUpperCase()}`)).toEqual([
+      PUNYCODE_DOMAIN,
+      'example.com',
+      'com',
+    ]);
+    expect(emailDomainSuffixes(`user@${NFD_IDN_DOMAIN}`)).toEqual([
+      PUNYCODE_DOMAIN,
+      'example.com',
+      'com',
+      NFD_IDN_DOMAIN,
+    ]);
+  });
+
   it('yields only dotted suffixes for an address without @', () => {
     expect(emailDomainSuffixes('something.evil.com')).toEqual(['evil.com', 'com']);
     expect(emailDomainSuffixes('evil')).toEqual([]);
@@ -517,6 +565,23 @@ describe('createEmailDomainBlacklistCache', () => {
 
     expect(await cache.isBlacklisted(db, 'a@example.com')).toBe(true);
     expect(lookups).toHaveLength(2);
+  });
+
+  it('shares a cached lookup across equivalent IDN spellings', async () => {
+    const { db, lookups } = blacklistDb([PUNYCODE_DOMAIN]);
+    const cache = createEmailDomainBlacklistCache();
+
+    expect(await cache.isBlacklisted(db, `a@${IDN_DOMAIN}`)).toBe(true);
+    expect(await cache.isBlacklisted(db, `b@${PUNYCODE_DOMAIN}`)).toBe(true);
+    expect(lookups).toHaveLength(1);
+  });
+
+  it('matches a legacy U-label blocklist row for a U-label address', async () => {
+    const { db, lookups } = blacklistDb([IDN_DOMAIN]);
+    const cache = createEmailDomainBlacklistCache();
+
+    expect(await cache.isBlacklisted(db, `dev@${IDN_DOMAIN}`)).toBe(true);
+    expect(lookups[0]?.domains).toEqual([PUNYCODE_DOMAIN, 'example.com', 'com', IDN_DOMAIN]);
   });
 
   it('looks the host up again once the TTL has passed', async () => {

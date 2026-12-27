@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { SANDBOX_SUGGESTED_ACTIONS } from '@kilocode/db/schema-types';
 import {
   EXTRACTION_SERVICE_VERSION,
   EXTRACTION_SYSTEM_PROMPT,
@@ -44,6 +45,40 @@ describe('security finding extraction contract', () => {
       'summary',
     ]);
     expect(EXTRACTION_SYSTEM_PROMPT).toContain('isExploitable');
+  });
+
+  it('constrains extraction tool parameters to the required schema', () => {
+    expect(SUBMIT_EXTRACTION_TOOL.type).toBe('function');
+    expect(SUBMIT_EXTRACTION_TOOL.function.parameters.type).toBe('object');
+
+    const { properties, required } = SUBMIT_EXTRACTION_TOOL.function.parameters;
+    expect(Object.keys(properties)).toEqual(required);
+    expect(required).toEqual([
+      'isExploitable',
+      'exploitabilityReasoning',
+      'usageLocations',
+      'suggestedFix',
+      'suggestedAction',
+      'summary',
+    ]);
+
+    expect(properties.isExploitable.oneOf).toEqual([
+      { type: 'boolean' },
+      { type: 'string', enum: ['unknown'] },
+    ]);
+    expect(properties.usageLocations.type).toBe('array');
+    expect(properties.usageLocations.items).toEqual({ type: 'string' });
+    expect(properties.suggestedAction.type).toBe('string');
+    expect(properties.suggestedAction.enum).toEqual([
+      'dismiss',
+      'open_pr',
+      'manual_review',
+      'monitor',
+    ]);
+    expect(properties.suggestedAction.enum).toEqual([...SANDBOX_SUGGESTED_ACTIONS]);
+    expect(properties.exploitabilityReasoning.type).toBe('string');
+    expect(properties.suggestedFix.type).toBe('string');
+    expect(properties.summary.type).toBe('string');
   });
 
   it('references the canonical tool name in the prompt builder', () => {

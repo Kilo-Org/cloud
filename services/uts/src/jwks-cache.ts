@@ -7,6 +7,8 @@
  * refresh or invalidation observed by one is immediately visible to the others.
  */
 
+import { Buffer } from 'node:buffer';
+
 const JWKS_CACHE_TTL_MS = 10 * 60 * 1000;
 const JWKS_NEGATIVE_CACHE_TTL_MS = 30 * 1000;
 export const JWKS_FORCE_REFRESH_COOLDOWN_MS = 30 * 1000;
@@ -71,6 +73,47 @@ export function normalizeJwksUrl(raw: string): string {
   } catch {
     return raw;
   }
+}
+
+export const PRIVATE_JWK_MEMBERS = ['d', 'p', 'q', 'dp', 'dq', 'qi', 'oth', 'k'] as const;
+
+export function hasPrivateJwkMember(key: object): boolean {
+  return PRIVATE_JWK_MEMBERS.some(member => member in key);
+}
+
+export const MIN_RSA_MODULUS_BITS = 2048;
+
+const BASE64URL_PARAM = /^[A-Za-z0-9_-]+$/;
+
+export function decodeKeyParameter(value: unknown): Uint8Array | null {
+  if (typeof value !== 'string' || value.length === 0 || !BASE64URL_PARAM.test(value)) return null;
+  return new Uint8Array(Buffer.from(value, 'base64url'));
+}
+
+export function rsaModulusBitLength(modulus: Uint8Array): number {
+  let offset = 0;
+  while (offset < modulus.length && modulus[offset] === 0) offset++;
+  if (offset === modulus.length) return 0;
+  const leadingByte = modulus[offset];
+  if (leadingByte === undefined) return 0;
+  return (modulus.length - offset - 1) * 8 + (32 - Math.clz32(leadingByte));
+}
+
+export function validRsaExponent(exponent: Uint8Array): boolean {
+  let offset = 0;
+  while (offset < exponent.length && exponent[offset] === 0) offset++;
+  const significant = exponent.subarray(offset);
+  if (significant.length === 0 || significant.length > 4) return false;
+  let value = 0;
+  for (const byte of significant) value = value * 256 + byte;
+  return value >= 3 && value <= 2_147_483_647 && value % 2 === 1;
+}
+
+export function hasValidRsaPublicKey(key: { n?: unknown; e?: unknown }): boolean {
+  const modulus = decodeKeyParameter(key.n);
+  const exponent = decodeKeyParameter(key.e);
+  if (modulus === null || exponent === null) return false;
+  return rsaModulusBitLength(modulus) >= MIN_RSA_MODULUS_BITS && validRsaExponent(exponent);
 }
 
 function getEntry(url: string): CacheEntry {

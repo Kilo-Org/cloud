@@ -391,6 +391,17 @@ describe('verifyLogoutToken', () => {
     expect(invalid).toEqual({ ok: false, kind: 'invalid', reason: 'unknown_kid' });
   });
 
+  it('rejects JWKs containing private or symmetric key members', async () => {
+    const token = await signLogoutToken();
+    for (const member of ['d', 'p', 'q', 'dp', 'dq', 'qi', 'oth', 'k']) {
+      const result = await verifyLogoutToken(token, config, {
+        jwks: async () => [{ ...primaryJwk, [member]: 'AA' }],
+        nowSeconds: () => NOW,
+      });
+      expect(result).toEqual({ ok: false, kind: 'invalid', reason: 'invalid_signing_key' });
+    }
+  });
+
   it('rejects weak RSA keys (<2048 bits), ambiguous kids, wrong signature, and non-RS256 headers', async () => {
     const headerB64 = Buffer.from(
       JSON.stringify({ alg: 'RS256', typ: UTS_LOGOUT_TOKEN_JWT_TYPE, kid: 'weak-k1' })

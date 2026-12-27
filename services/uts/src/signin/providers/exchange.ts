@@ -20,6 +20,8 @@ import { fetchWithTimeout } from '@kilocode/worker-utils';
 import { z } from 'zod';
 import {
   clampRetryAfterSeconds,
+  hasPrivateJwkMember,
+  hasValidRsaPublicKey,
   invalidateJwks,
   JWKS_FORCE_REFRESH_COOLDOWN_MS,
   loadProviderJwks,
@@ -438,7 +440,6 @@ function cacheDerivedKeySet(
   derivedKeySets.set(key, { generation, fetchedAt, keySet });
 }
 
-const PRIVATE_JWK_MEMBERS = ['d', 'p', 'q', 'dp', 'dq', 'qi', 'oth', 'k'] as const;
 const ProviderJwkSchema = z
   .looseObject({
     kty: z.string().min(1),
@@ -453,7 +454,7 @@ const ProviderJwkSchema = z
     y: z.string().min(1).optional(),
   })
   .refine(
-    key => PRIVATE_JWK_MEMBERS.every(member => !(member in key)),
+    key => !hasPrivateJwkMember(key),
     'JWKS must not contain private or symmetric key material'
   );
 
@@ -469,38 +470,8 @@ function signingAlgorithmOf(
   return null;
 }
 
-const MIN_RSA_MODULUS_BITS = 2048;
-const BASE64URL_PARAM = /^[A-Za-z0-9_-]+$/;
-
-function decodeKeyParameter(value: string | undefined): Uint8Array | null {
-  if (value === undefined || value.length === 0 || !BASE64URL_PARAM.test(value)) return null;
-  return new Uint8Array(Buffer.from(value, 'base64url'));
-}
-
-function rsaModulusBitLength(modulus: Uint8Array): number {
-  let offset = 0;
-  while (offset < modulus.length && modulus[offset] === 0) offset++;
-  if (offset === modulus.length) return 0;
-  const leadingByte = modulus[offset];
-  if (leadingByte === undefined) return 0;
-  return (modulus.length - offset - 1) * 8 + (32 - Math.clz32(leadingByte));
-}
-
-function validRsaExponent(exponent: Uint8Array): boolean {
-  let offset = 0;
-  while (offset < exponent.length && exponent[offset] === 0) offset++;
-  const significant = exponent.subarray(offset);
-  if (significant.length === 0 || significant.length > 4) return false;
-  let value = 0;
-  for (const byte of significant) value = value * 256 + byte;
-  return value >= 3 && value <= 2_147_483_647 && value % 2 === 1;
-}
-
 function validRsaSigningKey(key: z.infer<typeof ProviderJwkSchema>): boolean {
-  const modulus = decodeKeyParameter(key.n);
-  const exponent = decodeKeyParameter(key.e);
-  if (modulus === null || exponent === null) return false;
-  return rsaModulusBitLength(modulus) >= MIN_RSA_MODULUS_BITS && validRsaExponent(exponent);
+  return hasValidRsaPublicKey(key);
 }
 
 /**

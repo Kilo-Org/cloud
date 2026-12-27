@@ -223,6 +223,25 @@ it('deletes and backs off object tombstones with set-based ANY statements', asyn
   expect(failed.params).toEqual([keys]);
 });
 
+it('shares one bounded retry-backoff expression across all retry updates', async () => {
+  const state = createStateDb({ connectionString: 'postgres://state.invalid/export_fixture' });
+  execute.mockResolvedValue({ rows: [] });
+
+  await state.releaseOutboxClaim({ id: 'outbox-id', version: 'fixture-version' });
+  await state.releaseOutboxClaims([{ id: 'outbox-id', version: 'fixture-version' }]);
+  await state.recordObjectDeletionFailure('exports/a/file.gz');
+  await state.recordObjectDeletionFailures(['exports/a/file.gz']);
+
+  const dialect = new PgDialect();
+  expect(execute).toHaveBeenCalledTimes(4);
+  for (const [statement] of execute.mock.calls) {
+    const normalized = dialect.sqlToQuery(statement as SQL).sql.replace(/\s+/g, ' ');
+    expect(normalized).toContain(
+      'available_at = now() + make_interval( secs => LEAST(3600, 30 * power(2, LEAST(attempt_count, 7)))::integer )'
+    );
+  }
+});
+
 it('polls pending notifications at the shared email attempt threshold', async () => {
   // The Worker database client is mocked, so the binding only needs a placeholder value.
   const state = createStateDb({ connectionString: 'state-db-fixture' });

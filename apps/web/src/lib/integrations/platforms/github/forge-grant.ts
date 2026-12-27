@@ -1,6 +1,6 @@
 import 'server-only';
 
-import { and, eq, isNull, lte, notExists, sql } from 'drizzle-orm';
+import { and, eq, isNull, lt, lte, notExists, sql } from 'drizzle-orm';
 import {
   user_github_app_tokens as authorizations,
   user_github_forge_grants as grants,
@@ -49,6 +49,7 @@ export async function bindGitHubForgeGrant(
     connection_generation: generation,
     grant_id: consent.grantId,
     environment: consent.environment,
+    next_retire_attempt_at: sql`'infinity'::timestamptz`,
   });
 }
 
@@ -61,6 +62,16 @@ const currentConnection = and(
 
 const retired = () =>
   notExists(db.select({ id: authorizations.id }).from(authorizations).where(currentConnection));
+
+/**
+ * The partial retirement index only contains queued rows (`< 'infinity'`); the explicit upper
+ * bound alongside the due check lets PostgreSQL prove the partial index predicate.
+ */
+export const githubForgeGrantRetirementDue = () =>
+  and(
+    lt(grants.next_retire_attempt_at, sql`'infinity'::timestamptz`),
+    lte(grants.next_retire_attempt_at, sql`now()`)
+  );
 
 export type GitHubForgeGrantResolution =
   | { kind: 'bound'; grantId: string }
@@ -165,7 +176,7 @@ export async function retireGitHubForgeGrants(authorizationId?: string): Promise
         and(
           eq(grants.environment, connection.environment),
           authorizationId === undefined ? undefined : eq(grants.authorization_id, authorizationId),
-          lte(grants.next_retire_attempt_at, sql`now()`),
+          githubForgeGrantRetirementDue(),
           retired()
         )
       )

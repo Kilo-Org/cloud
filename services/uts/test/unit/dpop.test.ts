@@ -66,7 +66,7 @@ describe('DPoP proof verification', () => {
   ] as const)('refuses %s with the public key of %s', async (alg, keyAlg) => {
     const { publicKey } = await generateKeyPair(keyAlg);
     const { token } = await proof({ alg, jwk: await exportJWK(publicKey) });
-    expect(await verify(request(token))).toEqual({ status: 'invalid', reason: 'proof header' });
+    expect(await verify(request(token))).toEqual({ status: 'invalid', reason: 'proof invalid' });
   });
 
   it('answers missing without a header', async () => {
@@ -117,14 +117,14 @@ describe('DPoP proof verification', () => {
     ['another method', { htm: 'GET' }, 'htm'],
     ['an iat over 60 seconds old', { iat: NOW - 61 }, 'iat'],
     ['an iat over 60 seconds ahead', { iat: NOW + 61 }, 'iat'],
-    ['a short jti', { jti: 'short' }, 'proof claims'],
-    ['another typ', { typ: 'JWT' }, 'proof header'],
-    ['a private key in the header', { privateMembers: true }, 'proof header'],
-    ['a private P-384 key', { alg: 'ES384', privateMembers: true }, 'proof header'],
-    ['an ES512 proof with P-521', { alg: 'ES512' }, 'proof header'],
-    ['an unknown curve', { alg: 'ES384', jwk: { crv: 'unknown' } }, 'proof header'],
-    ['a short P-384 x', { alg: 'ES384', jwk: { x: 'A'.repeat(63) } }, 'proof header'],
-    ['a long P-384 y', { alg: 'ES384', jwk: { y: 'A'.repeat(65) } }, 'proof header'],
+    ['a short jti', { jti: 'short' }, 'proof invalid'],
+    ['another typ', { typ: 'JWT' }, 'proof invalid'],
+    ['a private key in the header', { privateMembers: true }, 'proof invalid'],
+    ['a private P-384 key', { alg: 'ES384', privateMembers: true }, 'proof invalid'],
+    ['an ES512 proof with P-521', { alg: 'ES512' }, 'proof invalid'],
+    ['an unknown curve', { alg: 'ES384', jwk: { crv: 'unknown' } }, 'proof invalid'],
+    ['a short P-384 x', { alg: 'ES384', jwk: { x: 'A'.repeat(63) } }, 'proof invalid'],
+    ['a long P-384 y', { alg: 'ES384', jwk: { y: 'A'.repeat(65) } }, 'proof invalid'],
   ] satisfies [string, ProofOptions, string][])('refuses %s', async (_name, options, reason) => {
     expect(await verify(request((await proof(options)).token))).toEqual({
       status: 'invalid',
@@ -164,7 +164,7 @@ describe('DPoP proof verification', () => {
     expect((await verify(request(token, token))).status).toBe('invalid');
     const [header, payload] = token.split('.');
     const forged = `${header}.${payload}.${Buffer.alloc(64).toString('base64url')}`;
-    expect(await verify(request(forged))).toEqual({ status: 'invalid', reason: 'proof signature' });
+    expect(await verify(request(forged))).toEqual({ status: 'invalid', reason: 'proof invalid' });
     const symmetric = await new SignJWT({
       jti: crypto.randomUUID(),
       htm: 'POST',
@@ -173,7 +173,10 @@ describe('DPoP proof verification', () => {
     })
       .setProtectedHeader({ alg: 'HS256', typ: 'dpop+jwt' })
       .sign(new Uint8Array(32));
-    expect(await verify(request(symmetric))).toEqual({ status: 'invalid', reason: 'proof header' });
+    expect(await verify(request(symmetric))).toEqual({
+      status: 'invalid',
+      reason: 'proof invalid',
+    });
     expect((await verify(request('x'.repeat(5000)))).status).toBe('invalid');
   });
 

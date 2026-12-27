@@ -143,6 +143,7 @@ describe('cli_sessions fork and organization cloud-agent partial indexes', () =>
       'IDX_cli_sessions_organization_id',
       CLI_ORG_INDEX,
       'IDX_cli_sessions_user_updated',
+      'IDX_cli_sessions_user_created',
       'idx_cli_sessions_forked_from',
       'idx_cli_sessions_parent_session_id',
     ]);
@@ -156,6 +157,12 @@ describe('cli_sessions fork and organization cloud-agent partial indexes', () =>
       columns: ['organization_id'],
       unique: false,
       concurrently: undefined,
+      where: null,
+    });
+    expect(cliIndexes.get('IDX_cli_sessions_user_created')).toEqual({
+      columns: ['kilo_user_id', 'created_at'],
+      unique: false,
+      concurrently: true,
       where: null,
     });
 

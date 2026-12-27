@@ -12,6 +12,7 @@ import {
   BENCHMARK_PROBE_BODY_MAX_BYTES,
   BENCHMARK_PROBE_RESPONSE_MAX_BYTES,
   BenchmarkInferenceApiSchema,
+  DEFAULT_BENCHMARK_ORG_ID,
   benchmarkCaseProtocolConfig,
 } from '@kilocode/auto-routing-contracts';
 import * as z from 'zod';
@@ -164,6 +165,7 @@ export class BenchRunnerContainer extends Container<Env> {
     PORT: String(CONTAINER_PORT),
     KILO_CLI_API_URL: this.env.KILO_CLI_API_URL,
     KILO_BENCHMARK_CASE_TTL_MS: String(BENCHMARK_CASE_TTL_MS),
+    KILO_BENCHMARK_DEFAULT_ORG_ID: DEFAULT_BENCHMARK_ORG_ID,
     [BENCHMARK_CASE_PROTOCOL_ENV]: CASE_PROTOCOL_ENV,
   };
   // Direct probe calls run in this object, not in the container, so the generation's abort
@@ -537,6 +539,7 @@ export class BenchRunnerContainer extends Container<Env> {
       PORT: String(CONTAINER_PORT),
       KILO_CLI_API_URL: this.env.KILO_CLI_API_URL,
       KILO_BENCHMARK_CASE_TTL_MS: String(BENCHMARK_CASE_TTL_MS),
+      KILO_BENCHMARK_DEFAULT_ORG_ID: DEFAULT_BENCHMARK_ORG_ID,
       [BENCHMARK_CASE_PROTOCOL_ENV]: CASE_PROTOCOL_ENV,
     };
     await Promise.all([

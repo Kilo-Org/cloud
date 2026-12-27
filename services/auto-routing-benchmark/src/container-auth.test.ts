@@ -253,6 +253,7 @@ beforeEach(() => {
   vi.resetModules();
   vi.stubEnv('KILO_BENCHMARK_CONTROL_TOKEN', CONTROL_TOKEN);
   vi.stubEnv('KILO_BENCHMARK_CASE_TTL_MS', String(BENCHMARK_CASE_TTL_MS));
+  vi.stubEnv('KILO_BENCHMARK_DEFAULT_ORG_ID', DEFAULT_BENCHMARK_ORG_ID);
   vi.stubEnv(BENCHMARK_CASE_PROTOCOL_ENV, JSON.stringify(benchmarkCaseProtocolConfig()));
   vi.stubEnv('KILO_BENCHMARK_CHILD_UID', '10001');
   vi.stubEnv('KILO_BENCHMARK_CHILD_GID', '10001');
@@ -3082,6 +3083,66 @@ it('revokes and cancels the response body when downstream closes as fetch resolv
   const result = await running.done;
   expect(result.body).toMatchObject({ stop: { reason: 'paused', status: 409 } });
 });
+
+it('honors an injected benchmark organization id and rejects the default literal', async () => {
+  const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response('{}'));
+  vi.stubGlobal('fetch', fetch);
+  const customOrg = '00000000-0000-4000-8000-000000000001';
+  vi.stubEnv('KILO_BENCHMARK_DEFAULT_ORG_ID', customOrg);
+  await loadServer();
+  expect(process.env.KILO_BENCHMARK_DEFAULT_ORG_ID).toBeUndefined();
+
+  const oldDefault = await request('/run', splitDebug).done;
+  expect(oldDefault.status).toBe(400);
+  expect(oldDefault.body).toEqual({ error: 'split debug credentials are malformed' });
+  expect(mocks.spawn).not.toHaveBeenCalled();
+
+  const running = request('/run', { ...splitDebug, orgId: customOrg });
+  await flushServer();
+  const customCatalogPath = `/api/gateway/v1/organizations/${customOrg}/models`;
+  const catalog = await proxyRequest('GET', customCatalogPath);
+  expect(catalog).toEqual({ status: 200, body: '{}' });
+  const [catalogTarget] = fetch.mock.lastCall ?? [];
+  expect(catalogTarget instanceof URL ? catalogTarget.href : catalogTarget).toBe(
+    `https://example.test${customCatalogPath}`
+  );
+
+  expect(await proxyRequest('GET', organizationCatalogPath)).toEqual({
+    status: 404,
+    body: JSON.stringify({ error: 'benchmark debug route not allowed' }),
+  });
+
+  const routers = await proxyRequest('GET', '/api/auto-routing/custom-routers');
+  expect(routers).toEqual({ status: 200, body: '{}' });
+  const [routerTarget, routerInit] = fetch.mock.lastCall ?? [];
+  expect(routerTarget instanceof URL ? routerTarget.href : routerTarget).toBe(
+    `https://example.test/api/auto-routing/custom-routers?organizationId=${customOrg}`
+  );
+  expect(routerInit?.headers).toEqual({ authorization: `Bearer ${splitDebug.kiloApiToken}` });
+
+  mocks.children[0].emit('close', 0);
+  await running.done;
+});
+
+it.each([
+  ['unset', undefined],
+  ['empty', ''],
+  ['dot', '.'],
+  ['dotdot', '..'],
+  ['slash', 'org/other'],
+])(
+  'starts without a usable benchmark org (%s) but fails closed on split debug /run',
+  async (_label, raw) => {
+    if (raw === undefined) delete process.env.KILO_BENCHMARK_DEFAULT_ORG_ID;
+    else vi.stubEnv('KILO_BENCHMARK_DEFAULT_ORG_ID', raw);
+    await loadServer();
+    expect(mocks.serverListen).toHaveBeenCalled();
+    const response = await request('/run', splitDebug).done;
+    expect(response.status).toBe(400);
+    expect(response.body).toEqual({ error: 'split debug credentials are malformed' });
+    expect(mocks.spawn).not.toHaveBeenCalled();
+  }
+);
 
 it('refuses a malformed or combined split credential without starting a CLI', async () => {
   await loadServer();

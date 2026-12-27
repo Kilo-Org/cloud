@@ -405,9 +405,22 @@ const PROXY_DROPPED_HEADERS = new Set([
 const PROXY_DROPPED_HEADER_PREFIXES = ['x-kilocode-', 'x-kilo-', 'x-forwarded-'];
 const PROXY_BODY_CAP_BYTES = PROTOCOL?.bodyMaxBytes ?? 8 * 1024 * 1024;
 const DEBUG_ROUTER_LIST_PATH = '/api/auto-routing/custom-routers';
-// Matches DEFAULT_BENCHMARK_ORG_ID in @kilocode/auto-routing-contracts.
-const DEBUG_BENCHMARK_ORG = '9d278969-5453-4ae3-a51f-a8d2274a7b56';
-const DEBUG_ORG_CATALOG_PATH = `/api/gateway/v1/organizations/${DEBUG_BENCHMARK_ORG}/models`;
+// The Worker injects DEFAULT_BENCHMARK_ORG_ID from @kilocode/auto-routing-contracts. Read it
+// once and remove it from process.env before any CLI child can inherit it; unrelated runs keep
+// starting without it, while split debug requests fail closed.
+function parseDebugBenchmarkOrg() {
+  const raw = process.env.KILO_BENCHMARK_DEFAULT_ORG_ID;
+  delete process.env.KILO_BENCHMARK_DEFAULT_ORG_ID;
+  if (typeof raw !== 'string' || !SAFE_ORGANIZATION_ID.test(raw) || raw === '.' || raw === '..') {
+    return null;
+  }
+  return raw;
+}
+const DEBUG_BENCHMARK_ORG = parseDebugBenchmarkOrg();
+const DEBUG_ORG_CATALOG_PATH =
+  DEBUG_BENCHMARK_ORG === null
+    ? null
+    : `/api/gateway/v1/organizations/${DEBUG_BENCHMARK_ORG}/models`;
 const PROXY_HEADER_NAME = /^[a-z0-9!#$%&'*+.^_`|~-]+$/;
 const PROXY_FORWARDED_RESPONSE_HEADERS = new Set([
   'content-type',
@@ -698,8 +711,9 @@ async function proxyDebugRequest(req, res, debug, runSignal) {
   let token = null;
   if (req.method === 'POST' && INFERENCE_GATEWAY_API.has(pathname)) token = debug.gatewayToken;
   if (req.method === 'GET') {
-    if (pathname === DEBUG_ORG_CATALOG_PATH) token = debug.organizationCatalogToken;
-    else if (CATALOG_READ_PATHS.has(pathname)) token = debug.catalogToken;
+    if (DEBUG_ORG_CATALOG_PATH !== null && pathname === DEBUG_ORG_CATALOG_PATH) {
+      token = debug.organizationCatalogToken;
+    } else if (CATALOG_READ_PATHS.has(pathname)) token = debug.catalogToken;
     else if (routerList) token = debug.apiToken;
   }
   if (token === null || requestTarget.includes('#')) {
@@ -732,7 +746,9 @@ async function proxyDebugRequest(req, res, debug, runSignal) {
     const target = new URL(debug.origin);
     target.pathname = pathname;
     if (queryStart !== -1) target.search = requestTarget.slice(queryStart);
-    if (routerList) target.searchParams.set('organizationId', DEBUG_BENCHMARK_ORG);
+    if (routerList && DEBUG_BENCHMARK_ORG !== null) {
+      target.searchParams.set('organizationId', DEBUG_BENCHMARK_ORG);
+    }
     const response = await fetch(target, {
       method: req.method,
       headers: proxyHeaders(req, { authorization: `Bearer ${token}` }),
@@ -1187,7 +1203,13 @@ function parseDebugSplit({
   if (typeof organizationCatalogToken !== 'string' || organizationCatalogToken.length === 0) {
     return null;
   }
-  if (gatewayToken.length === 0 || organizationId !== DEBUG_BENCHMARK_ORG) return null;
+  if (
+    gatewayToken.length === 0 ||
+    DEBUG_BENCHMARK_ORG === null ||
+    organizationId !== DEBUG_BENCHMARK_ORG
+  ) {
+    return null;
+  }
   let url;
   try {
     url = new URL(upstream);

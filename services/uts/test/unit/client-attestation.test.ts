@@ -558,6 +558,49 @@ describe('attestationChallengeIsValid', () => {
     expect(await attestationChallengeIsValid(key, challenge, NOW_S)).toBe(true);
     expect(await attestationChallengeIsValid(otherKey, challenge, NOW_S)).toBe(false);
   });
+
+  it('rejects leading-zero bucket aliases while accepting canonical bucket zero', async () => {
+    const key = await hmacKey(11);
+    const [bucket, salt, tag] = (await issueAttestationChallenge(key, NOW_S)).split('.');
+    expect(await attestationChallengeIsValid(key, `0${bucket}.${salt}.${tag}`, NOW_S)).toBe(false);
+
+    const [zeroBucket, zeroSalt, zeroTag] = (await issueAttestationChallenge(key, 0)).split('.');
+    expect(await attestationChallengeIsValid(key, `00.${zeroSalt}.${zeroTag}`, 0)).toBe(false);
+    expect(await attestationChallengeIsValid(key, `${zeroBucket}.${zeroSalt}.${zeroTag}`, 0)).toBe(
+      true
+    );
+  });
+
+  it('rejects all non-canonical trailing padding-bit aliases of the tag final character', async () => {
+    const key = await hmacKey(11);
+    const [bucket, salt, tag] = (await issueAttestationChallenge(key, NOW_S)).split('.');
+    const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+    const last = tag!.at(-1)!;
+    const canonicalIndex = alphabet.indexOf(last);
+    expect(canonicalIndex % 4).toBe(0);
+    for (let offset = 1; offset <= 3; offset++) {
+      const alias = `${tag!.slice(0, -1)}${alphabet[canonicalIndex + offset]}`;
+      expect(await attestationChallengeIsValid(key, `${bucket}.${salt}.${alias}`, NOW_S)).toBe(
+        false
+      );
+    }
+  });
+
+  it('rejects a signed challenge whose salt has non-zero trailing base64url padding bits', async () => {
+    const key = await hmacKey(11);
+    const [bucket, salt] = (await issueAttestationChallenge(key, NOW_S)).split('.');
+    const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+    const last = salt!.at(-1)!;
+    const canonicalIndex = alphabet.indexOf(last);
+    expect(canonicalIndex % 16).toBe(0);
+    const nonCanonicalSalt = `${salt!.slice(0, -1)}${alphabet[canonicalIndex + 1]}`;
+    const message = new TextEncoder().encode(
+      `uts-client-attestation-challenge-v1\n${bucket}\n${nonCanonicalSalt}`
+    );
+    const tag = Buffer.from(await crypto.subtle.sign('HMAC', key, message)).toString('base64url');
+    const challenge = `${bucket}.${nonCanonicalSalt}.${tag}`;
+    expect(await attestationChallengeIsValid(key, challenge, NOW_S)).toBe(false);
+  });
 });
 
 describe('clientAttestationRefusal', () => {

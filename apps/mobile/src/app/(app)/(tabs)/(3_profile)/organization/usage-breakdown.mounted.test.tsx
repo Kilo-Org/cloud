@@ -316,6 +316,7 @@ describe('OrganizationUsageBreakdownRoute stack repair', () => {
   it('preserves the first serialized, URL-encoded scope after filters and before org and stackRebuilt in the rebuilt self href', async () => {
     const encodedFilters = encodeURIComponent(JSON.stringify({ models: ['acme/model'] }));
     const encodedScope = encodeURIComponent('org 1&2');
+    const encodedOrg = encodeURIComponent('team 3&4');
 
     await mountRoute(
       {
@@ -323,7 +324,7 @@ describe('OrganizationUsageBreakdownRoute stack repair', () => {
         dimension: 'model',
         filters: encodedFilters,
         scope: ['org 1&2', 'all-orgs'],
-        org: 'org 1&2',
+        org: 'team 3&4',
       },
       {
         routes: [
@@ -341,7 +342,7 @@ describe('OrganizationUsageBreakdownRoute stack repair', () => {
     );
     expect(router.push).toHaveBeenNthCalledWith(
       2,
-      `${ORGANIZATION_BREAKDOWN_PATH}?range=7d&dimension=model&filters=%7B%22models%22%3A%5B%22acme%2Fmodel%22%5D%7D&scope=${encodedScope}&org=${encodedScope}&stackRebuilt=1`
+      `${ORGANIZATION_BREAKDOWN_PATH}?range=7d&dimension=model&filters=%7B%22models%22%3A%5B%22acme%2Fmodel%22%5D%7D&scope=${encodedScope}&org=${encodedOrg}&stackRebuilt=1`
     );
   });
 

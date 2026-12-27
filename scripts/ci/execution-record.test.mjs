@@ -22,11 +22,8 @@ import {
   EXECUTION_RECORD_MARKER,
   EXECUTION_RECORD_SCHEMA,
   EXECUTION_RECORD_TRAILER_SCHEMA,
-  RECORD_WRITE_CHUNK_BYTES,
-  RECORD_WRITE_MAX_RETRY_MS,
   buildScriptCommandRecord,
   createExecutionRecordEmitter,
-  createExecutionRecordStream,
   createExecutionTreeResolver,
   decodeExecutionRecordLines,
   decodeScriptOutput,
@@ -154,13 +151,43 @@ function captureStream() {
   const chunks = [];
   return {
     chunks,
-    write(chunk) {
+    write(chunk, callback) {
       chunks.push(String(chunk));
+      if (typeof callback === 'function') callback();
       return true;
     },
     text() {
       return chunks.join('');
     },
+  };
+}
+
+function fakeTimers() {
+  let clock = 0;
+  let nextId = 1;
+  const timers = new Map();
+  return {
+    now: () => clock,
+    setTimer: (fn, ms) => {
+      const id = nextId++;
+      timers.set(id, { at: clock + ms, fn });
+      return id;
+    },
+    clearTimer: id => {
+      timers.delete(id);
+    },
+    advance: ms => {
+      clock += ms;
+      while (true) {
+        const due = [...timers.entries()]
+          .filter(([, timer]) => timer.at <= clock)
+          .sort((left, right) => left[1].at - right[1].at)[0];
+        if (due === undefined) break;
+        timers.delete(due[0]);
+        due[1].fn();
+      }
+    },
+    pending: () => timers.size,
   };
 }
 
@@ -492,7 +519,7 @@ test('missing retry result remains inconclusive', async t => {
   );
 });
 
-test('same file under separate projects remains distinct', () => {
+test('same file under separate projects remains distinct', async () => {
   const report = jsonReport([
     reportEntry('/repo/src/shared.test.ts', 'passed', [passedAssertion('passes')]),
   ]);
@@ -523,7 +550,7 @@ test('same file under separate projects remains distinct', () => {
   assert.notEqual(executionRecordKey(webRecord), executionRecordKey(mobileRecord));
   const stream = captureStream();
   const emitter = createExecutionRecordEmitter({ stream, maxBytes: 8192 });
-  const result = emitter.emit([webRecord, mobileRecord]);
+  const result = await emitter.emit([webRecord, mobileRecord]);
   assert.equal(result.emitted, 2);
   const emitted = parseRecordLines(stream.text());
   assert.equal(emitted.length, 2);
@@ -642,7 +669,7 @@ test('script failures retain their command identity', () => {
   assert.equal(passed.failureFingerprint, null);
 });
 
-test('bounded records contain no raw failure output or outside-root path', () => {
+test('bounded records contain no raw failure output or outside-root path', async () => {
   const syntheticSecret = 'sk-abcdefghijklmnopqrstuvwx123456';
   const syntheticPassword = 'super-secret-password-value';
   const run = root => {
@@ -725,19 +752,20 @@ test('bounded records contain no raw failure output or outside-root path', () =>
         context: { ...BASE_CONTEXT, commandId: 'cmd-many' },
       })[0]
   );
-  const result = emitter.emit(many);
+  const result = await emitter.emit(many);
   const output = stream.text();
   assert.ok(Buffer.byteLength(output, 'utf8') <= maxBytes);
   const parsed = parseRecordOutput(output);
   const records = parsed.records;
-  assert.equal(parsed.truncations.length, 1);
-  const [marker] = parsed.truncations;
-  assert.ok(marker, 'truncation marker is explicit');
-  assert.equal(marker.truncated, true);
-  assert.equal(marker.limitBytes, maxBytes);
-  assert.equal(marker.emittedRecords, records.length);
-  assert.equal(marker.droppedRecords, many.length - records.length);
-  assert.equal(result.dropped, marker.droppedRecords);
+  assert.equal(parsed.truncations.length, 0);
+  assert.equal(parsed.complete, false);
+  const [batch] = parsed.batches;
+  assert.equal(batch.truncated, true);
+  assert.equal(batch.expectedRows, records.length);
+  assert.equal(batch.decodedRows, records.length);
+  assert.equal(batch.droppedRows, many.length - records.length);
+  assert.equal(result.dropped, batch.droppedRows);
+  assert.equal(result.emitted, records.length);
   assert.ok(records.length > 0 && records.length < many.length);
 });
 
@@ -1401,7 +1429,7 @@ test('compact command batches fit the largest real shard with margin', () => {
   }
 });
 
-test('failures and retries emit first and truncation marker carries dropped count', () => {
+test('failures and retries emit first and the trailer carries the dropped count', async () => {
   const attempt1Report = jsonReport(
     [
       ...Array.from({ length: 20 }, (_value, index) =>
@@ -1470,14 +1498,15 @@ test('failures and retries emit first and truncation marker carries dropped coun
   const stream = captureStream();
   const emitter = createExecutionRecordEmitter({ stream, maxBytes: 5500 });
   const allRecords = [...attempt1, ...attempt2];
-  const result = emitter.emit(allRecords);
+  const result = await emitter.emit(allRecords);
   const parsed = parseRecordOutput(stream.text());
   const records = parsed.records;
-  assert.equal(parsed.truncations.length, 1);
-  const [marker] = parsed.truncations;
-  assert.equal(marker.droppedRecords, allRecords.length - records.length);
-  assert.equal(result.dropped, marker.droppedRecords);
-  assert.ok(marker.droppedRecords > 0);
+  assert.equal(parsed.truncations.length, 0);
+  assert.equal(parsed.complete, false);
+  const droppedRows = parsed.batches.reduce((sum, batch) => sum + batch.droppedRows, 0);
+  assert.equal(droppedRows, allRecords.length - records.length);
+  assert.equal(result.dropped, droppedRows);
+  assert.ok(droppedRows > 0);
   const priority = record => (record.attempt > 1 ? 0 : record.status === 'failed' ? 1 : 3);
   for (let index = 1; index < records.length; index += 1) {
     assert.ok(
@@ -1989,7 +2018,7 @@ test('decoder reads prefixed downloaded job logs with two processes and foreign 
       "const records = normalizeExecutionReport({ runner: 'jest', project: 'apps/web', variant: 'default', root: '/repo/apps/web', attempt: 1, report, exitCode: 0, elapsedMs: 100, context: { repoRoot: '/repo', repo: 'Kilo-Org/cloud', workflow: 'CI', event: 'pull_request', runId: '1', runAttempt: '1', job: 'web-test (1/36)', shard: '1',",
       `  testedSha: '${SHA}', tree: '${'d'.repeat(40)}', commandId: ${JSON.stringify(commandId)}, profile: { runtime: 'node-jest', configuration: 'default', toolchain: 'node', cache: 'unknown', fixture: 'none' } } });`,
       'const emitter = createExecutionRecordEmitter({ stream: process.stdout });',
-      'emitter.emit(records);',
+      'await emitter.emit(records);',
     ].join('\n');
   const runEmitter = commandId =>
     new Promise((resolve, reject) => {
@@ -2201,36 +2230,32 @@ test('decoder reports a trailer whose rows disagree with decoded rows', () => {
   assert.equal(batch.trailerDamaged, false);
 });
 
-test('decoder reports a batch as incomplete when the writer stops before its trailer', () => {
+test('decoder reports a batch as incomplete when the writer stops before its trailer', async () => {
   const records = decoderRecordsFor(10);
-  let clock = 0;
-  const sleeps = [];
+  const timers = fakeTimers();
+  const warnings = [];
   let accepted = '';
-  let acceptedBytes = 0;
-  const stream = createExecutionRecordStream({
-    fd: -1,
-    onError: () => {},
-    now: () => clock,
-    sleep: ms => {
-      sleeps.push(ms);
-      clock += ms + 3;
+  const stream = {
+    write(text) {
+      const lines = text.trimEnd().split('\n');
+      accepted += `${lines.slice(0, 3).join('\n')}\n`;
+      return false;
     },
-    writeBytes: (_fd, buffer, offset, length) => {
-      if (acceptedBytes + length > 2_000) {
-        throw Object.assign(new Error('EAGAIN'), { code: 'EAGAIN' });
-      }
-      accepted += buffer.subarray(offset, offset + length).toString('utf8');
-      acceptedBytes += length;
-      return length;
-    },
+  };
+  const emitter = createExecutionRecordEmitter({
+    stream,
+    now: timers.now,
+    setTimer: timers.setTimer,
+    clearTimer: timers.clearTimer,
+    onError: error => warnings.push(error),
   });
-  createExecutionRecordEmitter({ stream }).emit(records);
-  assert.equal(stream.failed, true);
-  assert.ok(sleeps.length > 0);
-  assert.ok(clock <= RECORD_WRITE_MAX_RETRY_MS + 3, `clock ${clock}`);
+  const pending = emitter.emit(records);
+  timers.advance(2_000);
+  await pending;
+  assert.equal(warnings.length, 1);
   assert.equal(accepted.endsWith('\n'), true);
   const decoded = decodeExecutionRecordLines(accepted);
-  assert.ok(decoded.records.length > 0);
+  assert.equal(decoded.records.length, 2);
   assert.ok(decoded.records.length < records.length);
   assert.equal(decoded.complete, false);
   assert.equal(decoded.batches.length, 1);
@@ -2348,96 +2373,148 @@ test('decoder strips CSI, private-mode, and OSC sequences before marker parsing'
   }
 });
 
-test('paused stdout pipe retries boundedly with whole lines and keeps exit status', async t => {
-  assert.ok(RECORD_WRITE_CHUNK_BYTES <= 512);
-  assert.equal(RECORD_WRITE_MAX_RETRY_MS, 2_000);
+function runEmitterChild(streamSource) {
   const moduleUrl = pathToFileURL(join(REPO_ROOT, 'scripts', 'ci', 'execution-record.mjs')).href;
   const script = [
-    `import { createExecutionRecordEmitter, createExecutionRecordStream, normalizeExecutionReport } from ${JSON.stringify(moduleUrl)};`,
-    'const entries = Array.from({ length: 200 }, (_value, index) => ({',
-    '  name: `/repo/apps/web/src/file-${index}.test.ts`,',
-    "  status: 'passed',",
-    "  assertionResults: [{ fullName: 'passes', title: 'passes', status: 'passed', failureMessages: [] }],",
-    '  startTime: 1000,',
-    '  endTime: 1010,',
-    '}));',
-    "const records = normalizeExecutionReport({ runner: 'jest', project: 'apps/web', variant: 'default', root: '/repo/apps/web', attempt: 1, report: { testResults: entries }, exitCode: 0, elapsedMs: 100, context: { repoRoot: '/repo', repo: 'Kilo-Org/cloud', workflow: 'CI', event: 'pull_request', runId: '1', runAttempt: '1', job: 'web-test (1/36)', shard: '1',",
-    `  testedSha: '${SHA}', tree: '${'e'.repeat(40)}', commandId: 'paused-pipe-command', profile: { runtime: 'node-jest', configuration: 'default', toolchain: 'node', cache: 'unknown', fixture: 'none' } } });`,
-    'const clock = { value: 0 };',
-    'const sleeps = [];',
+    `import { EventEmitter } from 'node:events';`,
+    `import { createExecutionRecordEmitter, normalizeExecutionReport } from ${JSON.stringify(moduleUrl)};`,
+    'let clock = 0;',
+    'let nextId = 1;',
+    'const timers = new Map();',
+    'const writes = [];',
     'const warnings = [];',
-    'let attempts = 0;',
-    "let accepted = '';",
-    'let acceptedBytes = 0;',
-    'const stream = createExecutionRecordStream({',
-    '  fd: 1,',
-    '  onError: error => warnings.push(String(error)),',
-    '  now: () => clock.value,',
-    '  sleep: ms => { sleeps.push(ms); clock.value += ms + 3; },',
-    '  writeBytes: (_fd, buffer, offset, length) => {',
-    '    attempts += 1;',
-    '    if (acceptedBytes + length > 1400) {',
-    "      throw Object.assign(new Error('EAGAIN'), { code: 'EAGAIN' });",
-    '    }',
-    "    accepted += buffer.subarray(offset, offset + length).toString('utf8');",
-    '    acceptedBytes += length;',
-    '    return length;',
-    '  },',
+    `const stream = ${streamSource};`,
+    'const emitter = createExecutionRecordEmitter({',
+    '  stream,',
+    '  now: () => clock,',
+    '  setTimer: (fn, ms) => { const id = nextId; nextId += 1; timers.set(id, { at: clock + ms, fn }); return id; },',
+    '  clearTimer: id => { timers.delete(id); },',
+    '  onError: error => warnings.push(String(error.message ?? error)),',
     '});',
-    'const emitter = createExecutionRecordEmitter({ stream });',
-    'emitter.emit(records);',
-    'process.stdout.write(JSON.stringify({',
-    '  clock: clock.value,',
-    '  sleeps,',
-    '  attempts,',
-    '  warnings,',
-    '  accepted,',
-    '  acceptedBytes,',
-    '  failed: stream.failed,',
-    '  emitted: emitter.stats().emittedRecords,',
-    '}));',
+    "const report = { testResults: [{ name: '/repo/apps/web/src/a.test.ts', status: 'passed', assertionResults: [{ fullName: 'passes', title: 'passes', status: 'passed', failureMessages: [] }], startTime: 1000, endTime: 1010 }] };",
+    `const record = normalizeExecutionReport({ runner: 'jest', project: 'apps/web', variant: 'default', root: '/repo/apps/web', attempt: 1, report, exitCode: 0, elapsedMs: 100, context: { repoRoot: '/repo', repo: 'Kilo-Org/cloud', workflow: 'CI', event: 'pull_request', runId: '1', runAttempt: '1', job: 'web-test (1/36)', shard: '1', testedSha: '${SHA}', tree: '${'e'.repeat(40)}', commandId: 'child-command', profile: { runtime: 'node-jest', configuration: 'default', toolchain: 'node', cache: 'unknown', fixture: 'none' } } })[0];`,
+    'const first = emitter.emit([record]);',
+    'await Promise.resolve();',
+    'while (timers.size > 0) {',
+    '  const [id, timer] = [...timers.entries()].sort((a, b) => a[1].at - b[1].at)[0];',
+    '  clock = timer.at;',
+    '  timers.delete(id);',
+    '  timer.fn();',
+    '}',
+    'const firstResult = await first;',
+    "const secondResult = await emitter.emit([{ ...record, file: 'apps/web/src/b.test.ts' }]);",
+    'process.stdout.write(JSON.stringify({ firstResult, secondResult, writes: writes.length, warnings }));',
   ].join('\n');
-  const directory = mkdtempSync(join(tmpdir(), 'ci-stalled-pipe-'));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
-  const scriptPath = join(directory, 'emit.mjs');
-  writeFileSync(scriptPath, script, 'utf8');
-  const child = spawn(process.execPath, [scriptPath], {
+  return spawnSync(process.execPath, ['--input-type=module', '--eval', script], {
     cwd: REPO_ROOT,
-    stdio: ['ignore', 'pipe', 'pipe'],
+    encoding: 'utf8',
   });
-  let stderr = '';
-  let stdout = '';
-  child.stderr.on('data', chunk => {
-    stderr += String(chunk);
-  });
-  child.stdout.on('data', chunk => {
-    stdout += String(chunk);
-  });
-  const exit = await new Promise(resolve => {
-    child.on('close', (code, signal) => resolve({ code, signal }));
-  });
-  assert.equal(exit.code, 0, `${stderr}\n${stdout}`);
-  const summary = JSON.parse(stdout);
-  assert.equal(summary.failed, true);
-  assert.equal(summary.warnings.length, 1);
-  assert.equal(summary.sleeps.length, 154);
-  assert.equal(summary.clock, 2_002);
-  assert.ok(summary.clock <= RECORD_WRITE_MAX_RETRY_MS + 3, `clock ${summary.clock}`);
-  assert.ok(summary.sleeps.every(ms => ms > 0 && ms <= 10));
-  assert.ok(summary.attempts > summary.sleeps.length);
-  assert.ok(summary.acceptedBytes > 0);
-  assert.ok(summary.acceptedBytes <= 1400);
-  assert.equal(summary.accepted.endsWith('\n'), true);
-  const lines = summary.accepted.split('\n').filter(line => line.length > 0);
-  assert.ok(lines.length > 1 && lines.length < 202);
-  for (const line of lines) {
-    assert.equal(line.startsWith(`${EXECUTION_RECORD_MARKER} `), true);
-    JSON.parse(line.slice(EXECUTION_RECORD_MARKER.length + 1));
-  }
-  const decoded = decodeExecutionRecordLines(summary.accepted);
-  assert.equal(decoded.records.length, lines.length - 1);
-  assert.ok(decoded.records.length < 200);
+}
+
+test('rows over one emit budget are dropped and counted in the trailer', async () => {
+  const records = decoderRecordsFor(8);
+  const stream = captureStream();
+  const emitter = createExecutionRecordEmitter({ stream, maxBytes: 1600 });
+  const result = await emitter.emit(records);
+  const decoded = decodeExecutionRecordLines(stream.text());
+  const [batch] = decoded.batches;
+  assert.ok(result.emitted > 0 && result.emitted < 8);
+  assert.equal(result.dropped, 8 - result.emitted);
+  assert.equal(decoded.records.length, result.emitted);
   assert.equal(decoded.complete, false);
+  assert.equal(decoded.truncations.length, 0);
+  assert.equal(batch.trailerSeen, true);
+  assert.equal(batch.expectedRows, result.emitted);
+  assert.equal(batch.decodedRows, result.emitted);
+  assert.equal(batch.droppedRows, result.dropped);
+  assert.equal(batch.truncated, true);
+  assert.ok(Buffer.byteLength(stream.text(), 'utf8') <= 1600);
+});
+
+test('two emits on one shared emitter each get their full budget', async () => {
+  const stream = captureStream();
+  const emitter = createExecutionRecordEmitter({ stream, maxBytes: 2_000 });
+  const firstResult = await emitter.emit(decoderRecordsFor(1, { job: 'job-one' }));
+  const secondResult = await emitter.emit(decoderRecordsFor(1, { job: 'job-two' }));
+  assert.equal(firstResult.emitted, 1);
+  assert.equal(firstResult.dropped, 0);
+  assert.equal(secondResult.emitted, 1);
+  assert.equal(secondResult.dropped, 0);
+  const output = stream.text();
+  assert.ok(Buffer.byteLength(output, 'utf8') > 2_000);
+  assert.ok(Buffer.byteLength(output, 'utf8') <= DEFAULT_MAX_JOB_RECORD_BYTES);
+  const decoded = decodeExecutionRecordLines(output);
+  assert.equal(decoded.records.length, 2);
+  assert.equal(decoded.complete, true);
+  assert.equal(decoded.batches.length, 2);
+  for (const batch of decoded.batches) {
+    assert.equal(batch.expectedRows, 1);
+    assert.equal(batch.decodedRows, 1);
+    assert.equal(batch.droppedRows, 0);
+    assert.equal(batch.truncated, false);
+  }
+});
+
+test('many emits in one process stay within the process cap', async () => {
+  const stream = captureStream();
+  const emitter = createExecutionRecordEmitter({ stream });
+  const env = {
+    GITHUB_REPOSITORY: 'Kilo-Org/cloud',
+    GITHUB_SHA: SHA,
+    GITHUB_WORKFLOW: 'CI',
+    GITHUB_JOB: 'test-scripts',
+    GITHUB_EVENT_NAME: 'pull_request',
+    GITHUB_RUN_ID: '12345',
+    GITHUB_RUN_ATTEMPT: '1',
+    GITHUB_WORKSPACE: '/repo',
+  };
+  for (let index = 0; index < 111; index += 1) {
+    const record = buildScriptCommandRecord({
+      name: `command-${index}`,
+      exitCode: 0,
+      elapsedMs: 100 + index,
+      output: '',
+      context: { repoRoot: '/repo' },
+      env,
+    });
+    const result = await emitter.emit([record]);
+    assert.equal(result.emitted, 1);
+    assert.equal(result.dropped, 0);
+  }
+  const output = stream.text();
+  assert.ok(Buffer.byteLength(output, 'utf8') <= DEFAULT_MAX_JOB_RECORD_BYTES);
+  assert.ok(emitter.stats().bytesUsed <= DEFAULT_MAX_JOB_RECORD_BYTES);
+  const decoded = decodeExecutionRecordLines(output);
+  assert.equal(decoded.records.length, 111);
+  assert.equal(decoded.batches.length, 111);
+  assert.equal(decoded.complete, true);
+  assert.equal(decoded.truncations.length, 0);
+});
+
+test('emitter stops at the write limit when a stream callback never fires and keeps exit status', () => {
+  const result = runEmitterChild('({ write(text) { writes.push(text); return false; } })');
+  assert.equal(result.status, 0, result.stderr);
+  const summary = JSON.parse(result.stdout);
+  assert.equal(summary.writes, 1);
+  assert.equal(summary.warnings.length, 1);
+  assert.match(summary.warnings[0], /exceeded 2000 ms/);
+  assert.equal(summary.firstResult.emitted, 1);
+  assert.equal(summary.secondResult.emitted, 0);
+  assert.equal(summary.secondResult.dropped, 1);
+});
+
+test('emitter stops after a stream error and keeps exit status', () => {
+  const streamSource =
+    '(() => { const stream = new EventEmitter(); stream.write = text => { writes.push(text); queueMicrotask(() => stream.emit("error", new Error("broken pipe"))); return false; }; return stream; })()';
+  const result = runEmitterChild(streamSource);
+  assert.equal(result.status, 0, result.stderr);
+  const summary = JSON.parse(result.stdout);
+  assert.equal(summary.writes, 1);
+  assert.equal(summary.warnings.length, 1);
+  assert.match(summary.warnings[0], /broken pipe/);
+  assert.equal(summary.firstResult.emitted, 1);
+  assert.equal(summary.secondResult.emitted, 0);
+  assert.equal(summary.secondResult.dropped, 1);
 });
 
 test('tree resolution times out after 5s and is cached once per root', () => {

@@ -87,8 +87,9 @@ function makeFixtureProject(t, files) {
 function captureStream() {
   const chunks = [];
   return {
-    write(chunk) {
+    write(chunk, callback) {
       chunks.push(String(chunk));
+      if (typeof callback === 'function') callback();
       return true;
     },
     text() {

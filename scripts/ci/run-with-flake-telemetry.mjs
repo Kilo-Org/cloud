@@ -14,9 +14,7 @@ import { constants as osConstants, tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  attachRecordStreamErrorHandler,
   createExecutionRecordEmitter,
-  createExecutionRecordStream,
   createExecutionTreeResolver,
   executionFileFor,
   executionRecordsEnabled,
@@ -448,26 +446,23 @@ export async function runWithFlakeTelemetry({
   }
   let recordEmitter = null;
   let recordWarned = false;
-  let activeRecordStream = recordStream;
   const warnRecordOnce = error => {
     if (!recordWarned) {
       recordWarned = true;
       warn(error);
     }
   };
-  const emitRecordsSafely = build => {
+  const emitRecordsSafely = async build => {
     if (!recordsEnabled) return;
     try {
       const records = build();
       if (recordEmitter === null) {
-        if (activeRecordStream === null) {
-          activeRecordStream = createExecutionRecordStream({ fd: 1, onError: warnRecordOnce });
-        } else {
-          attachRecordStreamErrorHandler(activeRecordStream, warnRecordOnce);
-        }
-        recordEmitter = createExecutionRecordEmitter({ stream: activeRecordStream });
+        recordEmitter = createExecutionRecordEmitter({
+          stream: recordStream ?? process.stdout,
+          onError: warnRecordOnce,
+        });
       }
-      recordEmitter.emit(records);
+      await recordEmitter.emit(records);
     } catch (error) {
       warnRecordOnce(error);
     }
@@ -505,7 +500,7 @@ export async function runWithFlakeTelemetry({
     const exit1 = exitCodeOf(result1);
     const report = parseRunnerReportFile(reportPath);
     if (exit1 === 0) {
-      emitRecordsSafely(() =>
+      await emitRecordsSafely(() =>
         normalizeAttempt({
           attempt: 1,
           report,
@@ -520,7 +515,7 @@ export async function runWithFlakeTelemetry({
     }
     const failedFiles = failedTestFilesFromReport(report);
     if (failedFiles === null) {
-      emitRecordsSafely(() =>
+      await emitRecordsSafely(() =>
         normalizeAttempt({
           attempt: 1,
           report,
@@ -532,7 +527,7 @@ export async function runWithFlakeTelemetry({
       return { kind: 'failed', exitCode: exit1, reason: 'unparseable_report' };
     }
     if (failedFiles.length === 0) {
-      emitRecordsSafely(() =>
+      await emitRecordsSafely(() =>
         normalizeAttempt({
           attempt: 1,
           report,
@@ -547,7 +542,7 @@ export async function runWithFlakeTelemetry({
       log(
         `systemic failure: ${failedFiles.length} failed test files (limit ${MAX_RERUN_FAILED_FILES}); not retrying`
       );
-      emitRecordsSafely(() =>
+      await emitRecordsSafely(() =>
         normalizeAttempt({
           attempt: 1,
           report,
@@ -670,7 +665,7 @@ export async function runWithFlakeTelemetry({
       return records;
     };
     if (exit2 !== 0) {
-      emitRecordsSafely(() => {
+      await emitRecordsSafely(() => {
         const retryReport = parseRunnerReportFile(rerunReportPath);
         const byFile = recoveryByFileFromReport(retryReport);
         return [
@@ -697,7 +692,7 @@ export async function runWithFlakeTelemetry({
       };
     }
     if (recordsEnabled) {
-      emitRecordsSafely(() => {
+      await emitRecordsSafely(() => {
         const retryReport = parseRunnerReportFile(rerunReportPath);
         const byFile = recoveryByFileFromReport(retryReport);
         return [

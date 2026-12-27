@@ -10,8 +10,7 @@ export const EXECUTION_RECORD_TRUNCATION_SCHEMA = 'ci-execution-record-truncatio
 export const EXECUTION_RECORD_MARKER = '[execution-record]';
 export const EXECUTION_RECORDS_ENV = 'CI_EXECUTION_RECORDS';
 export const DEFAULT_MAX_JOB_RECORD_BYTES = 524_288;
-export const RECORD_WRITE_MAX_RETRY_MS = 2_000;
-export const RECORD_WRITE_CHUNK_BYTES = 512;
+export const RECORD_WRITE_TIMEOUT_MS = 2_000;
 export const MAX_REDACTION_INPUT_CHARS = 8_192;
 
 const MAX_FILE_CHARS = 512;
@@ -19,7 +18,6 @@ const MAX_ID_CHARS = 256;
 const MAX_SHA_CHARS = 128;
 const MAX_PROFILE_CHARS = 128;
 const MAX_FINGERPRINT_INPUT_CHARS = 2000;
-const TRUNCATION_MARKER_RESERVED_BYTES = 256;
 const SUPPORTED_REPORT_RUNNERS = new Set(['jest', 'vitest']);
 const RECOVERY_VALUES = new Set(['none', 'recovered', 'persistent', 'inconclusive']);
 const SKIPPED_STATUSES = new Set(['skipped', 'pending', 'todo', 'disabled']);
@@ -677,118 +675,8 @@ export function warnExecutionRecord(error) {
   }
 }
 
-export function createExecutionRecordStream({
-  fd = 1,
-  onError,
-  maxRetryMs = RECORD_WRITE_MAX_RETRY_MS,
-  chunkBytes = RECORD_WRITE_CHUNK_BYTES,
-  now = () => performance.now(),
-  sleep,
-  writeBytes = writeSync,
-} = {}) {
-  if (fd === 1) {
-    try {
-      process.stdout?._handle?.setBlocking?.(false);
-    } catch {
-      // A blocked pipe still hits the bounded EAGAIN retry path.
-    }
-  }
-  const retryDelayMs = 10;
-  const waitArray = new Int32Array(new SharedArrayBuffer(4));
-  const sleepMs = sleep ?? (duration => Atomics.wait(waitArray, 0, 0, duration));
-  let buffer = '';
-  let bufferedBytes = 0;
-  let failed = false;
-  let warned = false;
-  let retryDeadline = null;
-  const reportFailure = error => {
-    if (warned) return;
-    warned = true;
-    try {
-      onError?.(error);
-    } catch {
-      // A recorder warning must never escape the recorder.
-    }
-  };
-  const flush = () => {
-    if (failed || buffer.length === 0) return !failed;
-    const payload = Buffer.from(buffer, 'utf8');
-    buffer = '';
-    bufferedBytes = 0;
-    let offset = 0;
-    while (offset < payload.length) {
-      try {
-        const written = writeBytes(fd, payload, offset, payload.length - offset);
-        if (typeof written !== 'number' || written <= 0) {
-          throw new Error('record write returned no bytes');
-        }
-        offset += written;
-      } catch (error) {
-        if (error && error.code === 'EAGAIN') {
-          const current = now();
-          if (retryDeadline === null) retryDeadline = current + maxRetryMs;
-          const remaining = retryDeadline - current;
-          if (remaining > 0) {
-            sleepMs(Math.min(retryDelayMs, remaining));
-            continue;
-          }
-        }
-        failed = true;
-        reportFailure(error);
-        return false;
-      }
-    }
-    return true;
-  };
-  const write = chunk => {
-    if (failed) return true;
-    const text = typeof chunk === 'string' ? chunk : String(chunk);
-    let start = 0;
-    while (start < text.length) {
-      const newlineIndex = text.indexOf('\n', start);
-      const line = newlineIndex === -1 ? text.slice(start) : text.slice(start, newlineIndex + 1);
-      const lineBytes = Buffer.byteLength(line, 'utf8');
-      if (bufferedBytes > 0 && bufferedBytes + lineBytes > chunkBytes) {
-        if (!flush()) return true;
-      }
-      buffer += line;
-      bufferedBytes += lineBytes;
-      if (bufferedBytes >= chunkBytes) {
-        if (!flush()) return true;
-      }
-      start = newlineIndex === -1 ? text.length : newlineIndex + 1;
-    }
-    return true;
-  };
-  return {
-    write,
-    flush,
-    end() {
-      flush();
-    },
-    get failed() {
-      return failed;
-    },
-  };
-}
-
-export function attachRecordStreamErrorHandler(stream, onError) {
-  if (!stream || typeof stream.on !== 'function') return () => {};
-  let handled = false;
-  const handler = error => {
-    if (handled) return;
-    handled = true;
-    try {
-      onError?.(error);
-    } catch {
-      // A recorder warning must never escape the recorder.
-    }
-  };
-  stream.on('error', handler);
-  return () => {
-    if (typeof stream.off === 'function') stream.off('error', handler);
-    else if (typeof stream.removeListener === 'function') stream.removeListener('error', handler);
-  };
+function lineFor(message) {
+  return `${EXECUTION_RECORD_MARKER} ${JSON.stringify(message)}\n`;
 }
 
 function recordPriority(record) {
@@ -843,8 +731,8 @@ function batchRowFor(record, command) {
   };
 }
 
-function batchTrailerFor(headerEntry, rows, truncated, droppedRows) {
-  const { schema: _schema, ...identity } = headerEntry.header;
+function batchTrailerFor(header, rows, truncated, droppedRows) {
+  const { schema: _schema, ...identity } = header;
   return {
     schema: EXECUTION_RECORD_TRAILER_SCHEMA,
     ...identity,
@@ -1072,19 +960,137 @@ export function decodeExecutionRecordLines(text) {
 export function createExecutionRecordEmitter({
   stream = process.stdout,
   maxBytes = DEFAULT_MAX_JOB_RECORD_BYTES,
+  maxProcessBytes = DEFAULT_MAX_JOB_RECORD_BYTES,
+  maxWriteMs = RECORD_WRITE_TIMEOUT_MS,
+  onError,
+  now = () => performance.now(),
+  setTimer = (fn, ms) => setTimeout(fn, ms),
+  clearTimer = handle => clearTimeout(handle),
 } = {}) {
-  const limit = Number.isFinite(maxBytes) ? Math.max(0, Math.floor(maxBytes)) : 0;
-  const recordBudget = Math.max(0, limit - TRUNCATION_MARKER_RESERVED_BYTES);
+  const batchLimit = Number.isFinite(maxBytes) ? Math.max(0, Math.floor(maxBytes)) : 0;
+  const processLimit = Number.isFinite(maxProcessBytes)
+    ? Math.max(0, Math.floor(maxProcessBytes))
+    : 0;
+  const writeLimit = Number.isFinite(maxWriteMs) ? Math.max(0, maxWriteMs) : 0;
   const seen = new Set();
-  const headers = new Map();
-  let reservedTrailerBytes = 0;
   let bytesUsed = 0;
   let emittedRecords = 0;
   let droppedRecords = 0;
   let truncated = false;
-
+  let stopped = false;
+  let warned = false;
+  let pendingFailure = null;
+  const reportFailure = error => {
+    if (warned) return;
+    warned = true;
+    try {
+      onError?.(error);
+    } catch {
+      // A recorder warning must never escape the recorder.
+    }
+  };
+  const onStreamError = error => {
+    stopped = true;
+    reportFailure(error);
+    if (pendingFailure !== null) {
+      const fail = pendingFailure;
+      pendingFailure = null;
+      fail(error);
+    }
+  };
+  if (stream && typeof stream.on === 'function') stream.on('error', onStreamError);
+  const writeOnce = text =>
+    new Promise(resolve => {
+      let settled = false;
+      let timer = null;
+      let drainHandler = null;
+      const deadline = now() + writeLimit;
+      const timeoutError = () => new Error(`record write exceeded ${writeLimit} ms`);
+      const finishFailure = error => {
+        if (settled) return;
+        settled = true;
+        if (timer !== null) clearTimer(timer);
+        if (drainHandler !== null && typeof stream.off === 'function') {
+          stream.off('drain', drainHandler);
+        }
+        pendingFailure = null;
+        stopped = true;
+        reportFailure(error);
+        resolve(false);
+      };
+      const arm = () => {
+        const remaining = deadline - now();
+        if (remaining <= 0) {
+          finishFailure(timeoutError());
+          return;
+        }
+        timer = setTimer(() => {
+          timer = null;
+          if (now() >= deadline) finishFailure(timeoutError());
+          else arm();
+        }, remaining);
+      };
+      const finishSuccess = () => {
+        if (settled) return;
+        if (now() >= deadline) {
+          finishFailure(timeoutError());
+          return;
+        }
+        settled = true;
+        if (timer !== null) clearTimer(timer);
+        if (drainHandler !== null && typeof stream.off === 'function') {
+          stream.off('drain', drainHandler);
+        }
+        pendingFailure = null;
+        resolve(true);
+      };
+      pendingFailure = finishFailure;
+      arm();
+      try {
+        const returned = stream.write(text, error => {
+          if (error) finishFailure(error);
+          else finishSuccess();
+        });
+        if (!settled && returned === false && typeof stream.once === 'function') {
+          drainHandler = () => finishSuccess();
+          stream.once('drain', drainHandler);
+        }
+      } catch (error) {
+        finishFailure(error);
+      }
+    });
+  const buildBatch = (group, command, budget) => {
+    const header = { ...group.header, command };
+    const headerLine = lineFor(header);
+    const headerBytes = Buffer.byteLength(headerLine, 'utf8');
+    const total = group.records.length;
+    let rows = '';
+    let rowBytes = 0;
+    let kept = 0;
+    const keptRecords = [];
+    const trailerFor = count =>
+      lineFor(batchTrailerFor(header, count, total - count > 0, total - count));
+    for (const record of group.records) {
+      const rowLine = lineFor(batchRowFor(record, command));
+      const rowLen = Buffer.byteLength(rowLine, 'utf8');
+      const trailer = trailerFor(kept + 1);
+      if (headerBytes + rowBytes + rowLen + Buffer.byteLength(trailer, 'utf8') <= budget) {
+        rows += rowLine;
+        rowBytes += rowLen;
+        kept += 1;
+        keptRecords.push(record);
+      }
+    }
+    const dropped = total - kept;
+    return {
+      text: `${headerLine}${rows}${trailerFor(kept)}`,
+      kept,
+      dropped,
+      keptRecords,
+    };
+  };
   return {
-    emit(records) {
+    async emit(records) {
       if (!Array.isArray(records)) return { emitted: 0, dropped: 0, truncated };
       const ordered = records
         .map((record, index) => ({ record, index }))
@@ -1093,82 +1099,53 @@ export function createExecutionRecordEmitter({
           (left, right) =>
             recordPriority(left.record) - recordPriority(right.record) || left.index - right.index
         );
-      let emitted = 0;
-      let truncatedThisCall = false;
-      const touchedHeaders = new Set();
+      if (stopped) {
+        let skipped = 0;
+        for (const { record } of ordered) {
+          if (!seen.has(executionRecordKey(record))) skipped += 1;
+        }
+        droppedRecords += skipped;
+        if (skipped > 0) truncated = true;
+        return { emitted: 0, dropped: skipped, truncated: skipped > 0 };
+      }
+      const groups = new Map();
       for (const { record } of ordered) {
-        const key = executionRecordKey(record);
-        if (seen.has(key)) continue;
-        const headerKey = JSON.stringify(batchHeaderFor(record));
-        let headerEntry = headers.get(headerKey);
-        if (headerEntry === undefined) {
-          const command = nextCommandId();
-          const header = { ...batchHeaderFor(record), command };
-          const trailerTemplate = batchTrailerFor({ header }, 999_999, true, 999_999);
-          const trailerReservedBytes = Buffer.byteLength(
-            `${EXECUTION_RECORD_MARKER} ${JSON.stringify(trailerTemplate)}\n`,
-            'utf8'
-          );
-          headerEntry = {
-            command,
-            header,
-            emitted: false,
-            emittedRows: 0,
-            droppedRows: 0,
-            trailerReservedBytes,
-          };
-          reservedTrailerBytes += trailerReservedBytes;
-          headers.set(headerKey, headerEntry);
+        if (seen.has(executionRecordKey(record))) continue;
+        const header = batchHeaderFor(record);
+        const key = JSON.stringify(header);
+        let group = groups.get(key);
+        if (group === undefined) {
+          group = { header, records: [] };
+          groups.set(key, group);
         }
-        touchedHeaders.add(headerEntry);
-        const headerLine = headerEntry.emitted
-          ? ''
-          : `${EXECUTION_RECORD_MARKER} ${JSON.stringify(headerEntry.header)}\n`;
-        const rowLine = `${EXECUTION_RECORD_MARKER} ${JSON.stringify(
-          batchRowFor(record, headerEntry.command)
-        )}\n`;
-        const needed = Buffer.byteLength(headerLine, 'utf8') + Buffer.byteLength(rowLine, 'utf8');
-        if (bytesUsed + needed + reservedTrailerBytes > recordBudget) {
-          droppedRecords += 1;
-          headerEntry.droppedRows += 1;
-          truncated = true;
-          truncatedThisCall = true;
-          continue;
-        }
-        if (headerLine.length > 0) stream.write(headerLine);
-        stream.write(rowLine);
-        headerEntry.emitted = true;
-        headerEntry.emittedRows += 1;
-        seen.add(key);
-        bytesUsed += needed;
-        emittedRecords += 1;
-        emitted += 1;
+        group.records.push(record);
       }
-      for (const headerEntry of touchedHeaders) {
-        if (headerEntry.emittedRows === 0) continue;
-        const trailerLine = `${EXECUTION_RECORD_MARKER} ${JSON.stringify(
-          batchTrailerFor(
-            headerEntry,
-            headerEntry.emittedRows,
-            headerEntry.droppedRows > 0,
-            headerEntry.droppedRows
-          )
-        )}\n`;
-        stream.write(trailerLine);
-        bytesUsed += Buffer.byteLength(trailerLine, 'utf8');
+      let payload = '';
+      let payloadBytes = 0;
+      let emitted = 0;
+      let dropped = 0;
+      let truncatedThisCall = false;
+      for (const group of groups.values()) {
+        const command = nextCommandId();
+        const budget = Math.max(
+          0,
+          Math.min(batchLimit - payloadBytes, processLimit - bytesUsed - payloadBytes)
+        );
+        const built = buildBatch(group, command, budget);
+        payload += built.text;
+        payloadBytes += Buffer.byteLength(built.text, 'utf8');
+        emitted += built.kept;
+        dropped += built.dropped;
+        if (built.dropped > 0) truncatedThisCall = true;
+        for (const record of built.keptRecords) seen.add(executionRecordKey(record));
       }
-      if (truncatedThisCall) {
-        const marker = `${EXECUTION_RECORD_MARKER} ${JSON.stringify({
-          schema: EXECUTION_RECORD_TRUNCATION_SCHEMA,
-          truncated: true,
-          limitBytes: limit,
-          emittedRecords,
-          droppedRecords,
-        })}\n`;
-        stream.write(marker);
-      }
-      if (typeof stream.flush === 'function') stream.flush();
-      return { emitted, dropped: droppedRecords, truncated };
+      if (groups.size === 0) return { emitted: 0, dropped: 0, truncated };
+      bytesUsed += payloadBytes;
+      emittedRecords += emitted;
+      droppedRecords += dropped;
+      if (truncatedThisCall) truncated = true;
+      await writeOnce(payload);
+      return { emitted, dropped, truncated: truncatedThisCall };
     },
     stats() {
       return { emittedRecords, droppedRecords, truncated, bytesUsed };

@@ -7,7 +7,6 @@ import { fileURLToPath } from 'node:url';
 import {
   buildScriptCommandRecord,
   createExecutionRecordEmitter,
-  createExecutionRecordStream,
   createExecutionTreeResolver,
   decodeScriptOutput,
   executionRecordsEnabled,
@@ -110,7 +109,6 @@ export async function runTestScripts({
   const failures = [];
   const recordsEnabled = executionRecordsEnabled(env);
   let recordEmitter = null;
-  let recordStream = null;
   let recordWarned = false;
   const recordShard = shard ? `${shard.shard}/${shard.total}` : null;
   const recordContext = {
@@ -137,14 +135,16 @@ export async function runTestScripts({
     }
   };
 
-  function emitScriptRecord({ name, code, signal, elapsedMs, ok, output }) {
+  async function emitScriptRecord({ name, code, signal, elapsedMs, ok, output }) {
     if (!recordsEnabled) return;
     try {
       if (recordEmitter === null) {
-        recordStream = createExecutionRecordStream({ fd: 1, onError: warnRecordOnce });
-        recordEmitter = createExecutionRecordEmitter({ stream: recordStream });
+        recordEmitter = createExecutionRecordEmitter({
+          stream: process.stdout,
+          onError: warnRecordOnce,
+        });
       }
-      recordEmitter.emit([
+      await recordEmitter.emit([
         buildScriptCommandRecord({
           name,
           exitCode: code,
@@ -167,13 +167,14 @@ export async function runTestScripts({
       const chunks = [];
       child.stdout.on('data', chunk => chunks.push(chunk));
       child.stderr.on('data', chunk => chunks.push(chunk));
-      child.on('close', (code, signal) => {
+      child.on('close', async (code, signal) => {
         const elapsedMs = Date.now() - started;
         const ok = code === 0 && signal === null;
         const status = ok ? 'PASS' : `FAIL (${signal ?? code})`;
         stdout.write(`[test:scripts] ${status} ${name} (${(elapsedMs / 1000).toFixed(1)}s)\n`);
         const output = decodeScriptOutput(chunks, ok);
-        emitScriptRecord({ name, code, signal, elapsedMs, ok, output });
+        await new Promise(resolve => setImmediate(resolve));
+        await emitScriptRecord({ name, code, signal, elapsedMs, ok, output });
         if (!ok) {
           failures.push({ name, output });
         }

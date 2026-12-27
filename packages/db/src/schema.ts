@@ -791,6 +791,10 @@ export const kilocode_users = pgTable(
       .on(table.hosted_domain)
       .where(sql`${table.hosted_domain} IS NOT NULL`)
       .concurrently(),
+    index('IDX_kilocode_users_internal_bots')
+      .on(table.id)
+      .where(sql`${table.id} LIKE 'bot-internal-%'`)
+      .concurrently(),
     index('IDX_kilocode_users_external_id')
       .on(table.external_id)
       .where(sql`${table.external_id} IS NOT NULL`)

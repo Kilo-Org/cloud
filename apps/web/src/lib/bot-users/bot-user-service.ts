@@ -3,7 +3,7 @@ import 'server-only';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { kilocode_users, organization_memberships, type User } from '@kilocode/db/schema';
-import { eq, and, isNull, inArray, like } from 'drizzle-orm';
+import { eq, and, isNull, inArray, sql } from 'drizzle-orm';
 import { captureException } from '@sentry/nextjs';
 import { logExceptInTest, errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import type { BotType } from './types';
@@ -331,6 +331,6 @@ export async function listInternalBotUsers() {
       organization_memberships,
       eq(organization_memberships.kilo_user_id, kilocode_users.id)
     )
-    .where(like(kilocode_users.id, `${INTERNAL_BOT_USER_ID_PREFIX}%`))
+    .where(sql`${kilocode_users.id} LIKE ${sql.raw(`'${INTERNAL_BOT_USER_ID_PREFIX}%'`)}`)
     .orderBy(kilocode_users.id);
 }

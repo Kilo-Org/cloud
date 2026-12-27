@@ -39,6 +39,7 @@ import { reconcileFirstPage } from '@/lib/query/infinite-retention';
 import { trpcClient, useTRPC } from '@/lib/trpc';
 import { readTrpcErrorField } from '@/lib/trpc-error';
 
+import { githubReviewThreadsGenerationKey } from './discussion-generation-key';
 import {
   applyCommentBodyUpdate,
   applyCommentRemoval,
@@ -130,10 +131,10 @@ function threadsQueryKey(
   });
 }
 
-// Update and delete share one generation sequence per PR so a stale failure on
-// either hook cannot roll back a newer optimistic write on the other.
+// Update and delete share the discussion mutations' per-PR generation sequence
+// so a stale failure on any hook cannot roll back a newer optimistic write.
 function commentGenerationKey(input: { owner: string; repo: string; number: number }) {
-  return `pr-comment-crud:${input.owner}/${input.repo}#${input.number}`;
+  return githubReviewThreadsGenerationKey(input);
 }
 
 /**

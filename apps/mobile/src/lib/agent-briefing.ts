@@ -38,7 +38,6 @@ import { parseTimestamp } from '@/lib/utils';
 export type BriefingReport = inferRouterOutputs<MobileRouter>['agentBriefing']['get'];
 export type BriefingPreferences = inferRouterOutputs<MobileRouter>['agentBriefing']['preferences'];
 export const BRIEFING_PATH = '/(app)/agent-briefing' as const;
-export { BRIEFING_PREFERENCES_GENERATION_KEY } from '@/lib/agent-briefing-preferences-key';
 
 export function useBriefingAccess() {
   const { hasSession, isSigningOut } = useAuth();

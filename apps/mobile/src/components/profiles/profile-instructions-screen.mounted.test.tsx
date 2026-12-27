@@ -27,6 +27,7 @@ const h = vi.hoisted(() => ({
     isRefetching: false,
     refetch: vi.fn(),
   },
+  instruction: vi.fn(),
   mutations: {
     createInstruction: { mutateAsync: vi.fn(), isPending: false },
     updateInstruction: { mutateAsync: vi.fn(), isPending: false },
@@ -44,7 +45,12 @@ vi.mock('@/lib/hooks/use-can-manage-profiles', () => ({
   useOrganizationProfilePermission: () => permission.value,
 }));
 vi.mock('@/lib/hooks/use-agent-profiles', () => ({
-  useAgentProfileInstructions: () => h.query,
+  useAgentProfileInstructionsMetadata: () => h.query,
+  useAgentProfileInstruction: (profileId: string, instructionId: string | null) =>
+    h.instruction(profileId, instructionId),
+  useAgentProfileInstructions: () => {
+    throw new Error('the list must read instruction metadata');
+  },
   useAgentProfileOverview: () => ({ data: { name: 'Team profile' }, isPending: false }),
 }));
 vi.mock('@/lib/hooks/use-agent-profile-instruction-mutations', () => ({
@@ -151,16 +157,26 @@ const INSTRUCTION_NAME = 'zalgo-2026';
 const LONG_INSTRUCTION_NAME =
   'release-checklist-for-the-hindi-and-urdu-partner-team-handoff-before-every-quarter-close-safety-revi';
 
-type TestInstruction = { id: string; name: string; content: string; enabled: boolean };
+type TestInstruction = { id: string; name: string; enabled: boolean };
 
 function testInstruction(overrides: Partial<TestInstruction> = {}): TestInstruction {
   return {
     id: 'inst-1',
     name: INSTRUCTION_NAME,
-    content: '# Rules',
     enabled: true,
     ...overrides,
   };
+}
+
+function testInstructionDetail(
+  instructionId: string | null
+): (TestInstruction & { content: string }) | undefined {
+  if (instructionId === null) {
+    return undefined;
+  }
+  const rows = (h.query.data ?? []) as TestInstruction[];
+  const row = rows.find(instruction => instruction.id === instructionId);
+  return row ? { ...row, content: '# Rules' } : undefined;
 }
 
 /** The confirm sheet's request, as the screen hands it to `useConfirmDialog`. */
@@ -312,6 +328,18 @@ beforeEach(() => {
   h.query.isError = false;
   h.query.isPending = false;
   h.query.isRefetching = false;
+  h.instruction
+    .mockReset()
+    .mockImplementation((_profileId: string, instructionId: string | null) => {
+      const data = testInstructionDetail(instructionId);
+      return {
+        data,
+        error: undefined,
+        isError: false,
+        isPending: instructionId !== null && data === undefined,
+        isRefetching: false,
+      };
+    });
 });
 
 describe('ProfileInstructionsScreen delete confirmation', () => {
@@ -473,6 +501,103 @@ describe('ProfileInstructionsScreen empty state', () => {
 });
 
 describe('ProfileInstructionsScreen row controls', () => {
+  it('renders list rows from metadata and only fetches content for the selected instruction', async () => {
+    const { renderer, unmount } = await mountScreen();
+
+    expect(h.instruction).toHaveBeenCalledWith('profile-1', null);
+    expect(
+      findAll(renderer.root, 'Text').some(node => node.props.children === INSTRUCTION_NAME)
+    ).toBe(true);
+
+    pressRowControl(
+      renderer.root,
+      [
+        i18n.t('profiles.instructionEdit', { name: INSTRUCTION_NAME }),
+        `.kilocode/rules/${INSTRUCTION_NAME}.md`,
+      ].join(', ')
+    );
+
+    expect(h.instruction).toHaveBeenLastCalledWith('profile-1', 'inst-1');
+    const form = findAll(renderer.root, 'InstructionFormSheet')[0];
+    expect(form?.props.instruction).toMatchObject({
+      id: 'inst-1',
+      name: INSTRUCTION_NAME,
+      content: '# Rules',
+    });
+
+    unmount();
+  });
+
+  it('shows loading feedback while the selected instruction content is pending', async () => {
+    h.instruction.mockImplementation((_profileId: string, instructionId: string | null) => ({
+      data: undefined,
+      error: undefined,
+      isError: false,
+      isPending: instructionId !== null,
+      isRefetching: false,
+    }));
+    const { renderer, unmount } = await mountScreen();
+
+    pressRowControl(
+      renderer.root,
+      [
+        i18n.t('profiles.instructionEdit', { name: INSTRUCTION_NAME }),
+        `.kilocode/rules/${INSTRUCTION_NAME}.md`,
+      ].join(', ')
+    );
+
+    expect(
+      findAll(renderer.root, 'AccessibleStatus').some(
+        node => node.props.message === i18n.t('common.loading')
+      )
+    ).toBe(true);
+    expect(findAll(renderer.root, 'InstructionFormSheet')).toHaveLength(0);
+
+    unmount();
+  });
+
+  it('clears a failed edit selection and does not open it on a later refetch', async () => {
+    const failure = new Error('Instruction not found');
+    h.instruction.mockImplementation((_profileId: string, instructionId: string | null) => ({
+      data: undefined,
+      error: instructionId === 'inst-1' ? failure : undefined,
+      isError: instructionId === 'inst-1',
+      isPending: false,
+      isRefetching: false,
+    }));
+    const { renderer, queryClient, unmount } = await mountScreen();
+
+    pressRowControl(
+      renderer.root,
+      [
+        i18n.t('profiles.instructionEdit', { name: INSTRUCTION_NAME }),
+        `.kilocode/rules/${INSTRUCTION_NAME}.md`,
+      ].join(', ')
+    );
+
+    expect(h.error).toHaveBeenCalledWith(i18n.t('common.couldNotLoad'));
+    expect(findAll(renderer.root, 'InstructionFormSheet')).toHaveLength(0);
+    expect(h.instruction).toHaveBeenLastCalledWith('profile-1', null);
+
+    h.instruction.mockImplementation((_profileId: string, instructionId: string | null) => {
+      const data = testInstructionDetail(instructionId);
+      return {
+        data,
+        error: undefined,
+        isError: false,
+        isPending: false,
+        isRefetching: false,
+      };
+    });
+    await act(async () => {
+      rerenderScreen(renderer, queryClient);
+      await Promise.resolve();
+    });
+    expect(findAll(renderer.root, 'InstructionFormSheet')).toHaveLength(0);
+
+    unmount();
+  });
+
   it('names the path it opens after the file name', async () => {
     const { renderer, unmount } = await mountScreen();
 
@@ -592,16 +717,57 @@ describe('ProfileInstructionsScreen read-only row', () => {
     const { renderer, unmount } = await mountScreen();
 
     expect(sheetInstruction(renderer.root)).toBeNull();
+    expect(h.instruction).toHaveBeenCalledWith('profile-1', null);
 
     pressRowControl(
       renderer.root,
       [INSTRUCTION_NAME, `.kilocode/rules/${INSTRUCTION_NAME}.md`].join(', ')
     );
 
+    expect(h.instruction).toHaveBeenLastCalledWith('profile-1', 'inst-1');
     expect(sheetInstruction(renderer.root)).toMatchObject({
       name: INSTRUCTION_NAME,
       content: '# Rules',
     });
+
+    unmount();
+  });
+
+  it('clears a failed detail selection and does not open it on a later refetch', async () => {
+    const failure = new Error('Instruction not found');
+    h.instruction.mockImplementation((_profileId: string, instructionId: string | null) => ({
+      data: undefined,
+      error: instructionId === 'inst-1' ? failure : undefined,
+      isError: instructionId === 'inst-1',
+      isPending: false,
+      isRefetching: false,
+    }));
+    const { renderer, queryClient, unmount } = await mountScreen();
+
+    pressRowControl(
+      renderer.root,
+      [INSTRUCTION_NAME, `.kilocode/rules/${INSTRUCTION_NAME}.md`].join(', ')
+    );
+
+    expect(h.error).toHaveBeenCalledWith(i18n.t('common.couldNotLoad'));
+    expect(sheetInstruction(renderer.root)).toBeNull();
+    expect(h.instruction).toHaveBeenLastCalledWith('profile-1', null);
+
+    h.instruction.mockImplementation((_profileId: string, instructionId: string | null) => {
+      const data = testInstructionDetail(instructionId);
+      return {
+        data,
+        error: undefined,
+        isError: false,
+        isPending: false,
+        isRefetching: false,
+      };
+    });
+    await act(async () => {
+      rerenderScreen(renderer, queryClient);
+      await Promise.resolve();
+    });
+    expect(sheetInstruction(renderer.root)).toBeNull();
 
     unmount();
   });

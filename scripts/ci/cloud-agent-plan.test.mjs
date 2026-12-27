@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 import { load } from 'js-yaml';
 
@@ -291,6 +293,62 @@ test('main push selection is unchanged', () => {
       assert.equal(plan.targetedFromTestOnly, targetedFromTestOnly, changedFiles[0]);
     }
   }
+});
+
+const plannerScript = fileURLToPath(new URL('./cloud-agent-plan.mjs', import.meta.url));
+
+function cliEnv(overrides = {}) {
+  const env = {
+    ...process.env,
+    GITHUB_EVENT_NAME: 'pull_request',
+    CLOUD_AGENT_OWN: 'false',
+    CLOUD_AGENT_NEXT_CHANGED: 'false',
+    CLOUD_AGENT_TARGETED_PARTS: '[]',
+    CLOUD_AGENT_TARGETED_FILES: '[]',
+    CLOUD_AGENT_LABELS: '[]',
+    ...overrides,
+  };
+  for (const [key, value] of Object.entries(env)) {
+    if (value === undefined) delete env[key];
+  }
+  return env;
+}
+
+test('Cloud Agent planner command line fails closed on invalid own flag and affected JSON', () => {
+  for (const value of [undefined, '', 'TRUE', 'yes', '1', ' true ']) {
+    const result = spawnSync(process.execPath, [plannerScript], {
+      input: '{}',
+      encoding: 'utf8',
+      env: cliEnv({ CLOUD_AGENT_OWN: value }),
+    });
+    assert.notEqual(result.status, 0, `CLOUD_AGENT_OWN=${String(value)}`);
+    assert.match(result.stderr, /CLOUD_AGENT_OWN/, `CLOUD_AGENT_OWN=${String(value)}`);
+  }
+  for (const value of ['true', 'false']) {
+    const result = spawnSync(process.execPath, [plannerScript], {
+      input: '{}',
+      encoding: 'utf8',
+      env: cliEnv({ CLOUD_AGENT_OWN: value }),
+    });
+    assert.equal(result.status, 0, value);
+    assert.match(result.stdout, /^parts=\[/m, value);
+  }
+  for (const input of ['', '   ', '[]', '"text"', 'null', '42', '{bad']) {
+    const result = spawnSync(process.execPath, [plannerScript], {
+      input,
+      encoding: 'utf8',
+      env: cliEnv(),
+    });
+    assert.notEqual(result.status, 0, JSON.stringify(input));
+    assert.match(result.stderr, /affected JSON/i, JSON.stringify(input));
+  }
+  const valid = spawnSync(process.execPath, [plannerScript], {
+    input: '{}',
+    encoding: 'utf8',
+    env: cliEnv({ CLOUD_AGENT_OWN: 'true' }),
+  });
+  assert.equal(valid.status, 0);
+  assert.match(valid.stdout, /^parts=\[/m);
 });
 
 test('full expansion is unchanged', () => {

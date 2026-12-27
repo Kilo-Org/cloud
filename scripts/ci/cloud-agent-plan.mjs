@@ -126,13 +126,18 @@ export function planCloudAgentParts({
 
 function readStdinJson() {
   const raw = readFileSync(0, 'utf8').trim();
-  if (!raw) return {};
+  if (!raw) throw new Error('affected JSON on stdin must not be empty');
+  let parsed;
   try {
-    const parsed = JSON.parse(raw);
-    return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? parsed : {};
-  } catch {
-    return { full: true };
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new Error(`affected JSON on stdin is invalid: ${detail}`);
   }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    throw new Error('affected JSON on stdin must be an object');
+  }
+  return parsed;
 }
 
 function parseArray(value) {
@@ -145,24 +150,37 @@ function parseArray(value) {
 }
 
 if (import.meta.main) {
-  const plan = planCloudAgentParts({
-    eventName: process.env.GITHUB_EVENT_NAME ?? '',
-    own: process.env.CLOUD_AGENT_OWN === 'true',
-    changed: process.env.CLOUD_AGENT_NEXT_CHANGED === 'true',
-    targetedParts: parseArray(process.env.CLOUD_AGENT_TARGETED_PARTS),
-    targetedFiles: parseArray(process.env.CLOUD_AGENT_TARGETED_FILES),
-    affected: readStdinJson(),
-  });
-  const valid = isValidCloudAgentParts(plan.parts);
-  const parts = valid ? plan.parts : [...CLOUD_AGENT_FULL_PARTS];
-  const targetedFiles = valid ? plan.targetedFiles : [];
-  const targetedFromTestOnly = valid ? plan.targetedFromTestOnly : false;
-  process.stdout.write(
-    [
-      `parts=${JSON.stringify(parts)}`,
-      `targeted_files=${JSON.stringify(targetedFiles)}`,
-      `targeted_from_test_only=${targetedFromTestOnly}`,
-      '',
-    ].join('\n')
-  );
+  try {
+    const ownValue = process.env.CLOUD_AGENT_OWN;
+    if (ownValue !== 'true' && ownValue !== 'false') {
+      throw new Error(
+        `CLOUD_AGENT_OWN must be "true" or "false"; got ${
+          ownValue === undefined ? 'absent' : JSON.stringify(ownValue)
+        }`
+      );
+    }
+    const plan = planCloudAgentParts({
+      eventName: process.env.GITHUB_EVENT_NAME ?? '',
+      own: ownValue === 'true',
+      changed: process.env.CLOUD_AGENT_NEXT_CHANGED === 'true',
+      targetedParts: parseArray(process.env.CLOUD_AGENT_TARGETED_PARTS),
+      targetedFiles: parseArray(process.env.CLOUD_AGENT_TARGETED_FILES),
+      affected: readStdinJson(),
+    });
+    const valid = isValidCloudAgentParts(plan.parts);
+    const parts = valid ? plan.parts : [...CLOUD_AGENT_FULL_PARTS];
+    const targetedFiles = valid ? plan.targetedFiles : [];
+    const targetedFromTestOnly = valid ? plan.targetedFromTestOnly : false;
+    process.stdout.write(
+      [
+        `parts=${JSON.stringify(parts)}`,
+        `targeted_files=${JSON.stringify(targetedFiles)}`,
+        `targeted_from_test_only=${targetedFromTestOnly}`,
+        '',
+      ].join('\n')
+    );
+  } catch (error) {
+    process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
+    process.exitCode = 1;
+  }
 }

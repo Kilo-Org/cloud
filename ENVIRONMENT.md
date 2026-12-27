@@ -882,6 +882,7 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `ENV_SYNC_VERCEL_OIDC_POLICY_ID` | `github:repo` | — | `pol_313e47d0-dd41-4b77-8cf1-aa1c8413adca` | Production write Vercel OIDC policy ID used by deploy-production.yml sync-vercel-env job. |
 | `EVENT_SERVICE_URL` | `eas:shared` | — | `wss://events.kiloapps.io` | Event service WebSocket URL for the mobile app. |
 | `EXPO_PUBLIC_SENTRY_ENVIRONMENT` | `eas:shared-prod` | — | `production` | Sentry environment label for production mobile builds. |
+| `FACTORY_BLOB_STORE_ID` | `vercel:kilocode-app` | — | `store_h6UeJnixiYrL6zC` | Dedicated Private Vercel Blob store for KFactory on kilocode-app Production. |
 | `FLY_APP_NAME` | `worker:kiloclaw` | — | `kiloclaw-machines` | Cloudflare Worker Wrangler non-secret variable `FLY_APP_NAME`. |
 | `FLY_IMAGE_TAG` | `worker:kiloclaw` | — | `latest` | Cloudflare Worker Wrangler non-secret variable `FLY_IMAGE_TAG`. |
 | `FLY_ORG_SLUG` | `worker:kiloclaw` | — | `kilo-679` | Cloudflare Worker Wrangler non-secret variable `FLY_ORG_SLUG`. |

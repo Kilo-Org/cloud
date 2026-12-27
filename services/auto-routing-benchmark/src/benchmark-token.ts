@@ -10,7 +10,7 @@ import {
   KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
   KILO_GATEWAY_INFERENCE_SCOPE,
   UTS_ACCESS_TOKEN_LIFETIME_SECONDS,
-  UTS_BOT_TOKEN_MINT_SCOPE,
+  UTS_BOT_TOKEN_MINT,
   UTS_BOT_TOKEN_PATH,
   UTS_ENDPOINTS,
 } from '@kilocode/uts-contracts';
@@ -208,12 +208,7 @@ async function mintBotToken(
     cache.delete(cacheKey);
   }
   const mintedAt = Date.now();
-  const credential = await readStsToken(
-    sts,
-    { audience: 'uts', scope: UTS_BOT_TOKEN_MINT_SCOPE },
-    ctx,
-    { brokerProof }
-  );
+  const credential = await readStsToken(sts, UTS_BOT_TOKEN_MINT, ctx, { brokerProof });
   if (credential.kind !== 'token') {
     throw new Error(`Benchmark UTS mint unavailable: ${credential.reason}`);
   }

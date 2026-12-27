@@ -69,6 +69,50 @@ def public_task_fields(row):
     return {key: row[key] for key in PUBLIC_FIELDS}
 
 
+def evaluation_case(evaluation, instance_id):
+    if not isinstance(evaluation, (list, tuple)) or len(evaluation) != 2 or not isinstance(evaluation[1], dict):
+        return {}
+    case = evaluation[1].get(instance_id)
+    return case if isinstance(case, dict) else {}
+
+
+def grade_valid(case):
+    return isinstance(case, dict) and type(case.get("resolved")) is bool
+
+
+def grade_error(case, task, *, expected_resolved=None, require_pass_to_pass=False, require_all_fail_to_pass_fail=False):
+    if not grade_valid(case):
+        return "missing_resolved_flag"
+    if case.get("patch_successfully_applied") is not True:
+        return "patch_not_successfully_applied"
+    if not isinstance(task, dict):
+        return "missing_task_test_expectations"
+    statuses = case.get("tests_status")
+    if not isinstance(statuses, dict):
+        return "missing_test_status"
+    failures = []
+    for kind in ("FAIL_TO_PASS", "PASS_TO_PASS"):
+        expected = task.get(kind)
+        observed = statuses.get(kind)
+        if not isinstance(expected, list) or not all(isinstance(test, str) for test in expected) or not isinstance(observed, dict):
+            return "missing_task_test_expectations_or_status"
+        success, failure = observed.get("success"), observed.get("failure")
+        if not isinstance(success, list) or not isinstance(failure, list) or not all(isinstance(test, str) for test in success + failure):
+            return "invalid_test_status"
+        if sorted(success + failure) != sorted(expected):
+            return "test_coverage_differs_from_task"
+        if kind == "PASS_TO_PASS" and require_pass_to_pass and failure:
+            return "pass_to_pass_failed"
+        if kind == "FAIL_TO_PASS" and require_all_fail_to_pass_fail and (not failure or success):
+            return "fail_to_pass_did_not_fail"
+        failures.extend(failure)
+    if case["resolved"] != (not failures):
+        return "resolved_flag_disagrees_with_tests"
+    if expected_resolved is not None and case["resolved"] is not expected_resolved:
+        return "resolved_flag_disagrees_with_fixture"
+    return None
+
+
 class BudgetLimited(RuntimeError):
     def __init__(self, message, diagnostics=None):
         super().__init__(message)

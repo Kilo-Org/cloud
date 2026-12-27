@@ -114,3 +114,26 @@ export const typeOnly = typeOnlyUseMutation({
     await invalidateReviewCaches();
   },
 });
+
+export const assertedNonInvalidationAwait = useMutation({
+  mutationFn,
+  onSettled: async () => {
+    const value = (await otherWork()) as unknown;
+    void value;
+  },
+});
+
+export const computedIdentifierKey = (() => {
+  const onSettled = 'onMutate';
+  return useMutation({
+    mutationFn,
+    [onSettled]: async () => {
+      await invalidateReviewCaches();
+    },
+  });
+})();
+
+export const voidConciseArrow = useMutation({
+  mutationFn,
+  onSettled: () => void queryClient.invalidateQueries(),
+});

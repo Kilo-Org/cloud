@@ -3183,6 +3183,46 @@
       "KWF_SLACK_ALERT_WEBHOOK_URL"
     ]
   },
+  "ci-kwf-warm-image-bake.yaml": {
+    "workload": "ci-kwf-warm-image-bake",
+    "environments": [
+      "production"
+    ],
+    "identity": {
+      "kind": "github-oidc",
+      "repository": "Kilo-Org/kilo-workflow",
+      "repositoryId": "1318016543",
+      "repositoryOwnerId": "201822503",
+      "environment": "kwf-warm-image-bake",
+      "refs": [
+        "refs/heads/main"
+      ],
+      "requireRefProtected": true,
+      "jobWorkflowRefs": [
+        "Kilo-Org/kilo-workflow/.github/workflows/bake-warm-runner-image.yml@refs/heads/main"
+      ],
+      "directWorkflow": true,
+      "events": [
+        "workflow_run",
+        "workflow_dispatch"
+      ]
+    },
+    "secrets": [],
+    "dynamic": [
+      {
+        "grant": "github-app-token",
+        "installation": "kwf-publisher",
+        "repositories": [
+          "Kilo-Org/kilo-workflow"
+        ],
+        "permissions": {
+          "contents": "write",
+          "pull_requests": "write"
+        },
+        "maxPerHour": 4
+      }
+    ]
+  },
   "ci-meta-janitor-approve.yaml": {
     "workload": "ci-meta-janitor-approve",
     "environments": [

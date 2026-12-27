@@ -925,7 +925,7 @@ ${permissions}
     expect(
       problems(publisherPolicy('kwf-fixer', 'kwf-publisher', publisherPermissions, '[]'))
     ).toContain(
-      `dynamic ${GITHUB_APP_TOKEN_GRANT}: kwf-publisher is only for the kwf-publisher gcp-oidc or ci-kwf-deps-bump github-oidc workloads`
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: kwf-publisher is only for the kwf-publisher gcp-oidc or ci-kwf-deps-bump/ci-kwf-warm-image-bake github-oidc workloads`
     );
     // A workload merely named kwf-publisher under another GCP identity is refused too: the
     // exact service account and subject are pinned.
@@ -946,7 +946,7 @@ ${permissions}
         ),
         `${serviceAccountEmail}/${subject}`
       ).toContain(
-        `dynamic ${GITHUB_APP_TOKEN_GRANT}: kwf-publisher is only for the kwf-publisher gcp-oidc or ci-kwf-deps-bump github-oidc workloads`
+        `dynamic ${GITHUB_APP_TOKEN_GRANT}: kwf-publisher is only for the kwf-publisher gcp-oidc or ci-kwf-deps-bump/ci-kwf-warm-image-bake github-oidc workloads`
       );
     }
     for (const [name, cap] of [
@@ -981,7 +981,7 @@ ${permissions}
     );
   });
 
-  it('admits kwf-publisher only for the pinned ci-kwf-deps-bump GitHub workload and refuses widening', () => {
+  it('admits kwf-publisher for pinned GitHub publishing workflows and refuses widening', () => {
     const depsPolicy = (
       workload = 'ci-kwf-deps-bump',
       environment = 'kwf-deps-bump',
@@ -1012,6 +1012,10 @@ dynamic:
 ${permissions}
     maxPerHour: ${String(maxPerHour)}
 `;
+    const bakePolicy = depsPolicy('ci-kwf-warm-image-bake', 'kwf-warm-image-bake')
+      .replace('weekly-deps-bump.yml', 'bake-warm-runner-image.yml')
+      .replace('schedule', 'workflow_run');
+    expect(problems(bakePolicy)).toEqual([]);
     expect(problems(depsPolicy())).toEqual([]);
     expect(
       loadPolicies({ 'ci-kwf-deps-bump.yaml': depsPolicy() }).get('production', 'ci-kwf-deps-bump')
@@ -1027,7 +1031,25 @@ ${permissions}
         },
       ],
     });
-    const kwfPublisherOnly = `dynamic ${GITHUB_APP_TOKEN_GRANT}: kwf-publisher is only for the kwf-publisher gcp-oidc or ci-kwf-deps-bump github-oidc workloads`;
+    const kwfPublisherOnly = `dynamic ${GITHUB_APP_TOKEN_GRANT}: kwf-publisher is only for the kwf-publisher gcp-oidc or ci-kwf-deps-bump/ci-kwf-warm-image-bake github-oidc workloads`;
+    for (const [from, to] of [
+      ['environment: kwf-warm-image-bake', 'environment: kwf-deps-bump'],
+      ['repository: Kilo-Org/kilo-workflow', 'repository: Kilo-Org/cloud'],
+      ['bake-warm-runner-image.yml', 'weekly-deps-bump.yml'],
+      ['workflow_run', 'schedule'],
+      ['  directWorkflow: true\n', ''],
+      ['pull_requests: write', 'pull_requests: read'],
+      ['maxPerHour: 4', 'maxPerHour: 5'],
+      ['workflow_run, workflow_dispatch', 'workflow_dispatch'],
+    ] as const) {
+      expect(problems(bakePolicy.replace(from, to)), from).toContain(kwfPublisherOnly);
+    }
+    expect(problems(bakePolicy.replace('[Kilo-Org/kilo-workflow]', '[Kilo-Org/cloud]'))).toContain(
+      kwfPublisherOnly
+    );
+    expect(problems(bakePolicy.replace('pull_requests: write', 'issues: write'))).toContain(
+      kwfPublisherOnly
+    );
     expect(problems(depsPolicy('ci-other'))).toContain(kwfPublisherOnly);
     expect(problems(depsPolicy().replace('  requireRefProtected: true\n', ''))).toContain(
       kwfPublisherOnly

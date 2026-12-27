@@ -297,10 +297,14 @@ import {
   isPrivateUseRedirectUri,
 } from './clients';
 import {
+  BENCHMARK_BOT_SCOPES,
   KILO_API_AUDIENCE,
+  KILO_API_AUTO_ROUTING_READ_SCOPE,
+  KILO_API_BENCHMARK_CATALOG_SCOPE,
   KILO_API_HOME_WIDGET_SCOPE,
   KILO_API_UTS_SCOPES,
   KILO_GATEWAY_AUDIENCE,
+  KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
   KILO_GATEWAY_INFERENCE_SCOPE,
   KILO_GATEWAY_PROFILE_READ_SCOPE,
   SESSION_INGEST_INSTANCES_READ_SCOPE,
@@ -2959,6 +2963,17 @@ describe('the grant liveness contract', () => {
     ]) {
       expect(GrantsLiveHeldAnswerSchema.safeParse(body).success).toBe(false);
     }
+  });
+});
+
+describe('the benchmark bot scopes', () => {
+  it('lists the four canonical scopes in order', () => {
+    expect(Object.values(BENCHMARK_BOT_SCOPES)).toEqual([
+      KILO_GATEWAY_INFERENCE_SCOPE,
+      KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
+      KILO_API_BENCHMARK_CATALOG_SCOPE,
+      KILO_API_AUTO_ROUTING_READ_SCOPE,
+    ]);
   });
 });
 

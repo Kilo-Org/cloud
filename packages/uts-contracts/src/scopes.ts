@@ -556,6 +556,14 @@ export const KILO_API_AUTO_ROUTING_READ_SCOPE = 'kilo-api:auto-routing.read';
 /** The web app's custom-router REST writes, including client entries. */
 export const KILO_API_AUTO_ROUTING_WRITE_SCOPE = 'kilo-api:auto-routing.write';
 
+/** The four scopes granted to the auto-routing-benchmark bot, as one canonical allow-list. */
+export const BENCHMARK_BOT_SCOPES = {
+  gatewayInference: KILO_GATEWAY_INFERENCE_SCOPE,
+  gatewayCatalog: KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
+  apiCatalog: KILO_API_BENCHMARK_CATALOG_SCOPE,
+  apiAutoRoutingRead: KILO_API_AUTO_ROUTING_READ_SCOPE,
+} as const;
+
 /**
  * The account-wide live instance roster of `kilo remote` (the web and native instance picker).
  * Explicitly account-wide: the answer lists every CLI attached to the account, including

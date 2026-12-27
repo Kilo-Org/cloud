@@ -2,13 +2,10 @@ import { stsBrokerProof, type AutoRoutingBenchmarkSecretsEnv } from './secrets';
 import {
   BENCHMARK_BOT,
   BENCHMARK_BOT_GRANT,
+  BENCHMARK_BOT_SCOPES,
   BotTokenResponseSchema,
   KILO_API_AUDIENCE,
-  KILO_API_AUTO_ROUTING_READ_SCOPE,
-  KILO_API_BENCHMARK_CATALOG_SCOPE,
   KILO_GATEWAY_AUDIENCE,
-  KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
-  KILO_GATEWAY_INFERENCE_SCOPE,
   UTS_BOT_TOKEN_MINT,
   UTS_BOT_TOKEN_PATH,
   UTS_ENDPOINTS,
@@ -47,11 +44,11 @@ export type BenchmarkTokenDestination = {
  */
 export const DEBUG_CLI_GATEWAY_DESTINATION = {
   audience: KILO_GATEWAY_AUDIENCE,
-  scope: KILO_GATEWAY_INFERENCE_SCOPE,
+  scope: BENCHMARK_BOT_SCOPES.gatewayInference,
 } as const satisfies BenchmarkTokenDestination;
 export const DEBUG_CLI_API_DESTINATION = {
   audience: KILO_API_AUDIENCE,
-  scope: KILO_API_AUTO_ROUTING_READ_SCOPE,
+  scope: BENCHMARK_BOT_SCOPES.apiAutoRoutingRead,
 } as const satisfies BenchmarkTokenDestination;
 
 export type BenchmarkBotTokenEnv = Omit<AutoRoutingBenchmarkSecretsEnv, 'STS'> & {
@@ -60,8 +57,8 @@ export type BenchmarkBotTokenEnv = Omit<AutoRoutingBenchmarkSecretsEnv, 'STS'> &
 };
 
 const CATALOG_SCOPE = {
-  [KILO_API_AUDIENCE]: KILO_API_BENCHMARK_CATALOG_SCOPE,
-  [KILO_GATEWAY_AUDIENCE]: KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
+  [KILO_API_AUDIENCE]: BENCHMARK_BOT_SCOPES.apiCatalog,
+  [KILO_GATEWAY_AUDIENCE]: BENCHMARK_BOT_SCOPES.gatewayCatalog,
 } as const;
 
 const LOCAL_BENCHMARK_HOSTS: Record<string, true> = {

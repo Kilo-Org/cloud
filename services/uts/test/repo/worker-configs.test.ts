@@ -10,6 +10,7 @@ import {
 } from '@kilocode/app-shared/universal-links';
 import { LOCAL_STS_ISSUER, STS_ISSUERS } from '@kilocode/sts-contracts';
 import {
+  BENCHMARK_BOT_SCOPES,
   BITBUCKET_CODE_REVIEW_SCOPES,
   SANDBOX_V1_SCOPES,
   GATEWAY_CI_BOTS,
@@ -994,6 +995,11 @@ describe('the UTS configs themselves', () => {
       ])
     );
     const dev = experimental_readRawConfig({ config: join(repoRoot, MINT_DEV_CONFIG) }).rawConfig;
+    const devPolicies = botTokenPolicies(VarsSchema.parse(dev).vars ?? {}, utsScopeEntry);
+    if (devPolicies.status !== 'on') throw new Error(`development: ${devPolicies.status}`);
+    expect(
+      devPolicies.policies.find(policy => policy.workload === 'auto-routing-benchmark')?.scopes
+    ).toEqual(Object.values(BENCHMARK_BOT_SCOPES));
     const testConfig = experimental_readRawConfig({
       config: join(repoRoot, MINT_TEST_CONFIG),
     }).rawConfig;

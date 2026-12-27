@@ -173,7 +173,8 @@ async function resolveDomain(
   domain: string,
   includeAuthorityVersion = false
 ): Promise<UtsSsoResolveResponse> {
-  const authorityForDomain = await resolveSsoAuthoritySnapshotForDomain(domain, db);
+  const options = { includeAuthorityVersion };
+  const authorityForDomain = await resolveSsoAuthoritySnapshotForDomain(domain, db, options);
   const snapshot: PolicySnapshot =
     authorityForDomain.status === 'not_required'
       ? { kind: 'answered', response: notFound }
@@ -198,7 +199,8 @@ async function resolveOrganization(
   // an uppercase request names the same organization without matching either.
   const snapshot = await resolveOrganizationSsoSnapshot(
     normalizeOrganizationId(appOrganizationId),
-    db
+    db,
+    { includeAuthorityVersion }
   );
   return answerSnapshot(toOrganizationPolicySnapshot(snapshot), workos, includeAuthorityVersion);
 }
@@ -251,7 +253,8 @@ async function resolveConnection(
   // every other case falls through to `getOrganization(id)` and the reverse lookup below.
   const localBinding = await resolveOrganizationSsoSnapshotByWorkosOrganizationId(
     workosOrganizationId,
-    db
+    db,
+    { includeAuthorityVersion }
   );
   let localResolved: UtsSsoResolveResponse | undefined;
   if (localBinding !== null && localBinding.snapshot.status !== 'misconfigured') {

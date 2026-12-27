@@ -174,6 +174,28 @@ function makeNestedRejectionProbeClass() {
   };
 }
 
+class MultiLevelNestedThenableProbe {
+  failure = new TypeError('multi-level-thenable-failure');
+  thenCalls = 0;
+
+  inner(): PromiseLike<never> {
+    return {
+      then: (onFulfilled, onRejected) => {
+        this.thenCalls += 1;
+        return Promise.reject(this.failure).then(onFulfilled, onRejected);
+      },
+    };
+  }
+
+  middle(): PromiseLike<never> {
+    return this.inner();
+  }
+
+  outer(): PromiseLike<never> {
+    return this.middle();
+  }
+}
+
 class NestedCustomThenableProbe {
   failure = new TypeError('nested-rpc-failure');
   thenCalls = 0;
@@ -682,6 +704,26 @@ describe('Durable Object error-only method wrapper', () => {
     expect(probe.thenCalls).toBe(3);
     expect(onError).toHaveBeenCalledTimes(1);
     expect(onError).toHaveBeenCalledWith(probe.failure, context, 'returnsRpcResult');
+  });
+
+  it('attributes a custom thenable returned through multiple nested helpers to the outer method', async () => {
+    const onError = vi.fn();
+    wrapDurableObjectPrototype(MultiLevelNestedThenableProbe.prototype, onError);
+    const probe = new MultiLevelNestedThenableProbe();
+    registerDurableObjectSentryContext(probe, context);
+
+    const result = probe.outer();
+    expect(probe.thenCalls).toBe(0);
+
+    const error = await result.then(
+      () => undefined,
+      (reason: unknown) => reason
+    );
+    expect(error).toBe(probe.failure);
+    expect(probe.thenCalls).toBe(1);
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledWith(probe.failure, context, 'outer');
+    expect(rpcMethodForError(probe.failure)).toBe('outer');
   });
 
   it('captures detached nested rejections without labeling the outer call', async () => {

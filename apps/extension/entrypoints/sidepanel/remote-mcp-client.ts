@@ -883,6 +883,7 @@ const withoutBackgroundSse = (serverUrl: string, fetchFn: FetchLike): FetchLike 
     if (
       method === 'GET' &&
       headers.get('accept') === 'text/event-stream' &&
+      !headers.has('last-event-id') &&
       requestUrl(input).href === targetHref
     ) {
       // eslint-disable-next-line promise/prefer-await-to-then -- synthetic 405 short-circuits the optional SSE stream.

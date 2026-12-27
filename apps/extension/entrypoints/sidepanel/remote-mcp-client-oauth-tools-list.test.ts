@@ -377,4 +377,80 @@ describe('remote MCP OAuth completion on tools/list 401 (real MCP SDK)', () => {
     expect(result.lastError).toBe('Sign-in did not complete. Start it again with Connect.');
     expect(result.cachedTools).toStrictEqual([]);
   });
+
+  it('forwards Last-Event-ID GET requests when resuming a closed tools/list SSE stream', async () => {
+    const server: RemoteMcpServer = { ...oauthServer(), auth: { type: 'none' } };
+    let pendingListId: number | string | undefined = undefined;
+    const resumedIds: (string | null)[] = [];
+
+    const handleResumable = (init?: RequestInit): Response => {
+      const headers = new Headers(init?.headers);
+      if ((init?.method ?? 'GET') === 'GET') {
+        const lastEventId = headers.get('last-event-id');
+        resumedIds.push(lastEventId);
+        if (lastEventId === 'evt-1') {
+          const payload = JSON.stringify({
+            id: pendingListId,
+            jsonrpc: '2.0',
+            result: {
+              tools: [
+                {
+                  description: 'Delivered on resumed SSE',
+                  inputSchema: { type: 'object' },
+                  name: 'resumed_tool',
+                },
+              ],
+            },
+          });
+          return new Response(`id: evt-2\ndata: ${payload}\n\n`, {
+            headers: { 'Content-Type': 'text/event-stream' },
+            status: 200,
+          });
+        }
+        return new Response(null, { status: 405 });
+      }
+
+      const bodyText = typeof init?.body === 'string' ? init.body : '';
+      const rpc = JSON.parse(bodyText) as JsonRpcRequest;
+      if (rpc.method === 'initialize') {
+        const requestedVersion = rpc.params?.['protocolVersion'];
+        return jsonResponse({
+          id: rpc.id,
+          jsonrpc: '2.0',
+          result: {
+            capabilities: { tools: {} },
+            protocolVersion: typeof requestedVersion === 'string' ? requestedVersion : '2025-06-18',
+            serverInfo: { name: 'resumable-mcp', version: '1.0.0' },
+          },
+        });
+      }
+      if (rpc.method === 'notifications/initialized') {
+        return new Response(null, { status: 202 });
+      }
+      if (rpc.method === 'tools/list') {
+        pendingListId = rpc.id;
+        return new Response('id: evt-1\nretry: 5\ndata: \n\n', {
+          headers: { 'Content-Type': 'text/event-stream' },
+          status: 200,
+        });
+      }
+      return new Response('unexpected rpc', { status: 400 });
+    };
+
+    const resumableFetch = ((_input: RequestInfo | URL, init?: RequestInit): Promise<Response> =>
+      // eslint-disable-next-line promise/prefer-await-to-then -- synchronous wire fixture returns a resolved Response.
+      Promise.resolve(handleResumable(init))) as unknown as typeof fetch;
+
+    const result = await connectRemoteMcpServer({ fetch: resumableFetch, server });
+
+    expect(resumedIds).toStrictEqual(['evt-1']);
+    expect(result.status).toBe('connected');
+    expect(result.cachedTools).toStrictEqual([
+      {
+        description: 'Delivered on resumed SSE',
+        inputSchema: { type: 'object' },
+        name: 'resumed_tool',
+      },
+    ]);
+  });
 });

@@ -758,6 +758,128 @@ test('scanCommitRange suppresses unverified findings whose exact tuple already e
   );
 });
 
+test('scanCommitRange inherits added schema snapshot findings from the latest base snapshot', t => {
+  const repo = makeRepo(t);
+  const olderIdent = ['older', 'coverage', 'identifier'].join('_');
+  commitFile(
+    repo,
+    'packages/db/src/migrations/meta/0590_snapshot.json',
+    `{"table": "${olderIdent}"}\n`,
+    'add oldest snapshot'
+  );
+  const base = commitFile(
+    repo,
+    'packages/db/src/migrations/meta/0591_snapshot.json',
+    `{"provider": "${GL_KEYWORD}", "table": "${SAMPLE_IDENT}"}\n`,
+    'add previous snapshot'
+  );
+  const head = commitFile(
+    repo,
+    'packages/db/src/migrations/meta/0592_snapshot.json',
+    `{"provider": "${GL_KEYWORD}", "table": "${SAMPLE_IDENT}", "added": "index"}\n`,
+    'add next snapshot'
+  );
+  const fakeBin = fakeContentScannerBin(t, {
+    patterns: [
+      {
+        require: [GL_KEYWORD, SAMPLE_IDENT],
+        raw: SAMPLE_IDENT,
+        rawV2: `${SAMPLE_IDENT}https://example.test`,
+      },
+    ],
+  });
+  assert.equal(
+    scanCommitRange({
+      repoDir: repo,
+      base,
+      head,
+      excludePaths: '',
+      results: 'verified,unknown',
+      noVerification: true,
+      trufflehogBin: fakeBin,
+    }),
+    0,
+    'unchanged findings copied from the latest base snapshot must be suppressed'
+  );
+});
+
+test('scanCommitRange keeps findings new to an added schema snapshot', t => {
+  const repo = makeRepo(t);
+  const newIdent = ['added', 'provider', 'identifier'].join('_');
+  const base = commitFile(
+    repo,
+    'packages/db/src/migrations/meta/0591_snapshot.json',
+    `{"provider": "${GL_KEYWORD}", "table": "${SAMPLE_IDENT}"}\n`,
+    'add previous snapshot'
+  );
+  const head = commitFile(
+    repo,
+    'packages/db/src/migrations/meta/0592_snapshot.json',
+    `{"provider": "${GL_KEYWORD}", "table": "${SAMPLE_IDENT}", "added": "${newIdent}"}\n`,
+    'add next snapshot with new identifier'
+  );
+  const fakeBin = fakeContentScannerBin(t, {
+    patterns: [
+      {
+        require: [GL_KEYWORD, SAMPLE_IDENT],
+        raw: SAMPLE_IDENT,
+        rawV2: `${SAMPLE_IDENT}https://example.test`,
+      },
+      {
+        require: [newIdent],
+        raw: newIdent,
+        rawV2: `${newIdent}https://example.test`,
+      },
+    ],
+  });
+  assert.equal(
+    scanCommitRange({
+      repoDir: repo,
+      base,
+      head,
+      excludePaths: '',
+      results: 'verified,unknown',
+      noVerification: true,
+      trufflehogBin: fakeBin,
+    }),
+    183,
+    'findings absent from the latest base snapshot must still fail the scan'
+  );
+});
+
+test('scanCommitRange keeps findings in an added schema snapshot without a base sibling', t => {
+  const repo = makeRepo(t);
+  const base = commitFile(repo, 'README.md', 'base\n', 'init');
+  const head = commitFile(
+    repo,
+    'packages/db/src/migrations/meta/0592_snapshot.json',
+    `{"provider": "${GL_KEYWORD}", "table": "${SAMPLE_IDENT}"}\n`,
+    'add first snapshot'
+  );
+  const fakeBin = fakeContentScannerBin(t, {
+    patterns: [
+      {
+        require: [GL_KEYWORD, SAMPLE_IDENT],
+        raw: SAMPLE_IDENT,
+        rawV2: `${SAMPLE_IDENT}https://example.test`,
+      },
+    ],
+  });
+  assert.equal(
+    scanCommitRange({
+      repoDir: repo,
+      base,
+      head,
+      excludePaths: '',
+      results: 'verified,unknown',
+      noVerification: true,
+      trufflehogBin: fakeBin,
+    }),
+    183,
+    'an added snapshot with no previous base snapshot has no inherited findings'
+  );
+});
+
 test('scanCommitRange stages all base paths for a single base scan', t => {
   const repo = makeRepo(t);
   commitFile(repo, 'src/one.ts', `export const one = ${SAMPLE_IDENT};\n`, 'init one');
@@ -1199,5 +1321,33 @@ test('scanCommitRange achieves full parity with real trufflehog (multi-line PEM,
     }),
     183,
     'multi-part AWS finding with a new RawV2 value must still fail the scan'
+  );
+
+  // 7. A new generated schema snapshot copies the previous snapshot, so its
+  // pre-existing unverified identifiers are inherited and suppressed.
+  const snapshotBase = commitFile(
+    repo,
+    'packages/db/src/migrations/meta/0591_snapshot.json',
+    `{"provider": "${GL_KEYWORD}", "table": "${SAMPLE_IDENT}"}\n`,
+    'add previous schema snapshot'
+  );
+  const snapshotHead = commitFile(
+    repo,
+    'packages/db/src/migrations/meta/0592_snapshot.json',
+    `{"provider": "${GL_KEYWORD}", "table": "${SAMPLE_IDENT}", "added": "index"}\n`,
+    'add next schema snapshot'
+  );
+  assert.equal(
+    scanCommitRange({
+      repoDir: repo,
+      base: snapshotBase,
+      head: snapshotHead,
+      excludePaths: 'exclude.txt',
+      results: 'verified,unknown',
+      noVerification: true,
+      trufflehogBin: thBin,
+    }),
+    0,
+    'findings inherited by a new schema snapshot from the previous base snapshot must be suppressed'
   );
 });

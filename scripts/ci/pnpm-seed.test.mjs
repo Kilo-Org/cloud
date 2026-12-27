@@ -132,10 +132,7 @@ test('delegated pnpm configuration and encoded workspace keys fail closed', t =>
     ['.npmrc', 'global-pnpmfile=scripts/hook.cjs\n'],
     ['.npmrc', 'configDependencies=x\n'],
     ['pnpm-workspace.yaml', '\uFEFFpackages:\n  - packages/*\nconfigDependencies:\n  x: "1"\n'],
-    [
-      'pnpm-workspace.yaml',
-      'packages:\n  - packages/*\n"\\x63onfigDependencies":\n  x: "1"\n',
-    ],
+    ['pnpm-workspace.yaml', 'packages:\n  - packages/*\n"\\x63onfigDependencies":\n  x: "1"\n'],
     ['pnpm-workspace.yaml', '{configDependencies: {x: "1"}}\n'],
     ['pnpm-workspace.yaml', 'packages:\n  - packages/*\nuserconfig: /tmp/x\n'],
     ['pnpm-workspace.yaml', 'packages:\n  - packages/*\n\'configDependencies\':\n  x: "1"\n'],

@@ -285,6 +285,81 @@ describe('preview session SSO verification', () => {
     }
   });
 
+  it('enforces the role rule from the canonical preview scope registry entry', async () => {
+    vi.resetModules();
+    const sentinel = 'sentinel-preview-scope';
+    vi.doMock('@kilocode/uts-contracts', async importOriginal => {
+      const original = await importOriginal<typeof UtsContracts>();
+      return {
+        ...original,
+        CLOUD_AGENT_NEXT_SESSIONS_PREVIEW_SCOPE: sentinel,
+        utsScopeEntry: (scope: string) =>
+          scope === sentinel
+            ? {
+                ...original.UTS_SCOPE_REGISTRY[original.CLOUD_AGENT_NEXT_SESSIONS_PREVIEW_SCOPE],
+                subjects: { kind: 'org_member', roles: ['owner'] as const },
+              }
+            : original.utsScopeEntry(scope),
+      };
+    });
+    try {
+      const fresh = await import('../../src/local-credentials/preview-session-store');
+      const { db } = database(query => {
+        if (isJoinedPreviewSelect(query)) return [joinedRowValues(CONNECTION, WORKOS_ORG)];
+        return fenceResponder(query);
+      });
+
+      await expect(
+        fresh.verifyPreviewSession(
+          db,
+          HASH,
+          HOST,
+          authority,
+          { accountId: ACCOUNT, orgId: ORG },
+          undefined
+        )
+      ).resolves.toBeNull();
+    } finally {
+      vi.doUnmock('@kilocode/uts-contracts');
+      vi.resetModules();
+    }
+  });
+
+  it('fails closed when the canonical preview scope is missing from the registry', async () => {
+    vi.resetModules();
+    vi.doMock('@kilocode/uts-contracts', async importOriginal => {
+      const original = await importOriginal<typeof UtsContracts>();
+      return {
+        ...original,
+        utsScopeEntry: (scope: string) =>
+          scope === original.CLOUD_AGENT_NEXT_SESSIONS_PREVIEW_SCOPE
+            ? null
+            : original.utsScopeEntry(scope),
+      };
+    });
+    try {
+      const fresh = await import('../../src/local-credentials/preview-session-store');
+      const { db } = database(query => {
+        if (isJoinedPreviewSelect(query)) return [joinedRowValues(CONNECTION, WORKOS_ORG)];
+        return fenceResponder(query);
+      });
+
+      await expect(
+        fresh.verifyPreviewSession(
+          db,
+          HASH,
+          HOST,
+          authority,
+          { accountId: ACCOUNT, orgId: ORG },
+          undefined
+        )
+      ).resolves.toBeNull();
+    } finally {
+      vi.doUnmock('@kilocode/uts-contracts');
+      vi.resetModules();
+    }
+  });
+
   it('honors personal-domain SSO mode for personal preview inspect, issue, and verify (observe allows with telemetry, enforce blocks)', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const domainSso = {

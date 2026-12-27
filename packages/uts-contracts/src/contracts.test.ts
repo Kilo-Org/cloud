@@ -71,6 +71,7 @@ import {
 import {
   isDynamicThirdPartyClientId,
   isPreregisteredThirdPartyClientId,
+  KILO_WEB_CLIENT_ID,
   UTS_DYNAMIC_THIRD_PARTY_CLIENT_ID_PREFIX,
   UTS_PREREGISTERED_THIRD_PARTY_CLIENT_IDS,
 } from './clients';
@@ -98,6 +99,7 @@ import {
   BFF_RESOURCE_SCOPES,
   BROWSER_SESSION_COALESCABLE_SCOPES,
   BROWSER_SESSION_MINT_SCOPES,
+  CLOUD_AGENT_NEXT_SESSIONS_PREVIEW_SCOPE,
   CLOUD_AGENT_NEXT_SESSIONS_READ_SCOPE,
   EVENT_SERVICE_SUBSCRIBE_SCOPE,
   KILO_MCP_AUDIENCE,
@@ -430,6 +432,17 @@ describe('cloud-agent-next sessions.read scope', () => {
     expect(entry?.requiresSession).toBe(true);
     expect(entry?.browserSessionMint).toBe(true);
     expect(entry?.browserSessionCoalescable).toBe(true);
+  });
+});
+
+describe('cloud-agent-next sessions.preview scope', () => {
+  it('keeps the canonical wire value and registry metadata on the shared constant', () => {
+    expect(CLOUD_AGENT_NEXT_SESSIONS_PREVIEW_SCOPE).toBe('cloud-agent-next:sessions.preview');
+    const entry = UTS_SCOPE_REGISTRY[CLOUD_AGENT_NEXT_SESSIONS_PREVIEW_SCOPE];
+    expect(entry?.audience).toBe('cloud-agent-next');
+    expect(entry?.allowedClients).toEqual([KILO_WEB_CLIENT_ID]);
+    expect(entry?.requiresSession).toBe(true);
+    expect(entry?.browserSessionMint).toBe(true);
   });
 });
 

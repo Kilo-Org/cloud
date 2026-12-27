@@ -1,9 +1,11 @@
 import {
+  CLOUD_AGENT_NEXT_SESSIONS_PREVIEW_SCOPE,
   PreviewSessionBindingSchema,
   PreviewSessionClaimsSchema,
   PreviewSessionOwnerSchema,
   UTS_PREVIEW_TICKET_AUDIENCE,
   previewTicketResource,
+  utsScopeEntry,
   type PreviewSessionIssueSchema,
 } from '@kilocode/uts-contracts';
 import { and, eq, gt, gte, isNotNull, isNull, lt, notExists, or, sql } from 'drizzle-orm';
@@ -16,7 +18,7 @@ import {
   personalGrantSsoAllows,
   type PersonalGrantSso,
 } from '../grants/personal-sso';
-import { roleAllowsScopes } from '../grants/refresh-queries';
+import { roleAllowsScope } from '../scopes/policy';
 import type { OrgAuthority, OrgAuthorityAnswer } from '../sso-authority/ports';
 import {
   authorityForBoundRow,
@@ -72,7 +74,8 @@ function canPreview(
   personal: PersonalGrantSso = noPersonalGrantSso
 ) {
   authorityForBoundRow(row.organizationId, authority);
-  if (!roleAllowsScopes(['cloud-agent-next:sessions.preview'], orgAuthorityRole(authority))) {
+  const previewScope = utsScopeEntry(CLOUD_AGENT_NEXT_SESSIONS_PREVIEW_SCOPE);
+  if (previewScope === null || !roleAllowsScope(previewScope, orgAuthorityRole(authority))) {
     return false;
   }
   const proof = {

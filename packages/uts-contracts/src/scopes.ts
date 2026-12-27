@@ -327,6 +327,8 @@ export const CLOUD_AGENT_STREAM_TICKET_SCOPE = 'cloud-agent-next:stream';
 export const CLOUD_AGENT_TERMINAL_TICKET_SCOPE = 'cloud-agent-next:terminal';
 /** The control-token scope to read a Cloud Agent session. */
 export const CLOUD_AGENT_NEXT_SESSIONS_READ_SCOPE = 'cloud-agent-next:sessions.read';
+/** The control-token scope to preview a Cloud Agent session. */
+export const CLOUD_AGENT_NEXT_SESSIONS_PREVIEW_SCOPE = 'cloud-agent-next:sessions.preview';
 
 /**
  * The exact scopes of an extension grant for one selected organization's Cloud Agents. Kept in
@@ -1240,7 +1242,7 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     requiresSession: true,
     browserSessionMint: true,
   }),
-  'cloud-agent-next:sessions.preview': firstPartyScope('cloud-agent-next', [BFF], {
+  [CLOUD_AGENT_NEXT_SESSIONS_PREVIEW_SCOPE]: firstPartyScope('cloud-agent-next', [BFF], {
     requiresSession: true,
     browserSessionMint: true,
   }),

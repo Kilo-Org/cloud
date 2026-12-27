@@ -2,12 +2,12 @@ import { Container } from '@cloudflare/containers';
 import {
   BENCHMARK_CASE_PROTOCOL_ENV,
   BENCHMARK_CASE_TTL_MS,
+  BENCHMARK_CONTAINER_DELIVERY_WINDOW_MS,
   benchmarkCaseProtocolConfig,
 } from '@kilocode/auto-routing-contracts';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { BenchRunnerContainer } from './bench-runner-container';
 import {
-  CONTAINER_DELIVERY_WINDOW_MS,
   CONTAINER_SCOPE_HEADER,
   DECIDER_CLI_TIMEOUT_MS,
   containerScopeKey,
@@ -31,7 +31,7 @@ afterEach(() => {
 it('derives the idle sleep timeout from the CLI and delivery windows', () => {
   const container = createContainer();
   expect(container.sleepAfter).toBe(
-    `${(DECIDER_CLI_TIMEOUT_MS + CONTAINER_DELIVERY_WINDOW_MS) / 1000}s`
+    `${(DECIDER_CLI_TIMEOUT_MS + BENCHMARK_CONTAINER_DELIVERY_WINDOW_MS) / 1000}s`
   );
 });
 
@@ -1408,8 +1408,12 @@ it('refuses a cross-scope recycle after a caller aborted a running case', async 
   const destroy = vi.mocked(Container.prototype.destroy);
   destroy.mockClear();
   const container = createContainer({ storage });
+  const startedAt = Date.now();
 
   await expect(container.fetch(paidRunRequest({}, caller.signal))).rejects.toThrow();
+  const workUntil = await storage.get('container-work-until');
+  expect(workUntil).toBeGreaterThanOrEqual(startedAt + DECIDER_CLI_TIMEOUT_MS + 420_000);
+  expect(workUntil).toBeLessThanOrEqual(Date.now() + DECIDER_CLI_TIMEOUT_MS + 420_000);
   const refused = await container.fetch(paidRunRequest({ runId: 'run-2' }));
 
   expect(refused.status).toBe(503);

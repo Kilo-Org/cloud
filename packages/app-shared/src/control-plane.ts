@@ -35,11 +35,15 @@ export {
  */
 export {
   isActiveUserDataExportStatus,
+  isLeasedUserDataExportStatus,
   USER_DATA_EXPORT_ACTIVE_STATUS_SQL,
   USER_DATA_EXPORT_ACTIVE_STATUSES,
+  USER_DATA_EXPORT_LEASED_STATUS_SQL,
+  USER_DATA_EXPORT_LEASED_STATUSES,
   USER_DATA_EXPORT_STATUS_SQL,
   USER_DATA_EXPORT_STATUSES,
   type UserDataExportActiveStatus,
+  type UserDataExportLeasedStatus,
   type UserDataExportStatus,
 } from './user-data-export-status';
 

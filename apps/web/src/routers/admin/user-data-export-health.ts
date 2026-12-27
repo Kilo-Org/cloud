@@ -1,13 +1,16 @@
 import { sql, type SQL } from 'drizzle-orm';
 import {
   isActiveUserDataExportStatus,
-  USER_DATA_EXPORT_MAX_EMAIL_ATTEMPTS,
+  isLeasedUserDataExportStatus,
   USER_DATA_EXPORT_ACTIVE_STATUS_SQL,
+  USER_DATA_EXPORT_LEASED_STATUS_SQL,
+  USER_DATA_EXPORT_MAX_EMAIL_ATTEMPTS,
+  USER_DATA_EXPORT_MAX_LEASE_ATTEMPTS,
   type UserDataExportEmailStatus,
   type UserDataExportStatus,
 } from '@kilocode/uts-contracts';
 
-export const EXPORT_LEASE_MAX_ATTEMPTS = 5;
+export const EXPORT_LEASE_MAX_ATTEMPTS = USER_DATA_EXPORT_MAX_LEASE_ATTEMPTS;
 export const EXPORT_EMAIL_MAX_ATTEMPTS = USER_DATA_EXPORT_MAX_EMAIL_ATTEMPTS;
 
 export type LegacyGeneratorStateInput = {
@@ -116,12 +119,12 @@ export function classifyExportHealth(input: ExportHealthInput, asOf: string): Ex
   else if (expiryDue) execution = 'expiry_due';
   else if (input.status === 'ready') execution = 'ready';
   else if (
-    (input.status === 'processing' || input.status === 'finalizing') &&
+    isLeasedUserDataExportStatus(input.status) &&
     expiredLease &&
     input.attemptCount >= EXPORT_LEASE_MAX_ATTEMPTS
   )
     execution = 'lease_attempts_exhausted';
-  else if ((input.status === 'processing' || input.status === 'finalizing') && expiredLease)
+  else if (isLeasedUserDataExportStatus(input.status) && expiredLease)
     execution = 'lease_recovery_due';
   else if (input.status === 'processing' && !input.hasWorkerLease) execution = 'inconsistent';
   else if (input.status === 'processing') execution = 'processing';
@@ -196,11 +199,11 @@ export function classifyExportHealth(input: ExportHealthInput, asOf: string): Ex
     automaticWork: {
       workerClaim: active && (!input.leaseExpiresAt || expiredLease),
       reconcileToQueued:
-        (input.status === 'processing' || input.status === 'finalizing') &&
+        isLeasedUserDataExportStatus(input.status) &&
         expiredLease &&
         input.attemptCount < EXPORT_LEASE_MAX_ATTEMPTS,
       reconcileToFailed:
-        (input.status === 'processing' || input.status === 'finalizing') &&
+        isLeasedUserDataExportStatus(input.status) &&
         expiredLease &&
         input.attemptCount >= EXPORT_LEASE_MAX_ATTEMPTS,
       dispatchCurrentOutbox:
@@ -216,10 +219,11 @@ export function classifyExportHealth(input: ExportHealthInput, asOf: string): Ex
 }
 
 const activeStatusesSql = sql.raw(USER_DATA_EXPORT_ACTIVE_STATUS_SQL);
+const leasedStatusesSql = sql.raw(USER_DATA_EXPORT_LEASED_STATUS_SQL);
 
 export function buildExportHealthSql(asOf: SQL) {
   const active = sql`(e.status IN (${activeStatusesSql}))`;
-  const staleLease = sql`(e.status IN ('processing', 'finalizing') AND e.lease_expires_at IS NOT NULL AND e.lease_expires_at < ${asOf})`;
+  const staleLease = sql`(e.status IN (${leasedStatusesSql}) AND e.lease_expires_at IS NOT NULL AND e.lease_expires_at < ${asOf})`;
   const pendingDispatch = sql`(e.status IN (${activeStatusesSql}) AND o.id IS NOT NULL AND o.sent_at IS NULL AND o.available_at IS NOT NULL AND o.available_at <= ${asOf})`;
   const failed = sql`(e.status = 'failed')`;
   const failedMultipartCleanupDue = sql`(e.status = 'failed' AND e.multipart_upload_id IS NOT NULL)`;

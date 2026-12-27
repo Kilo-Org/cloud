@@ -2,7 +2,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { databaseTypeParsers } from '@kilocode/db/client';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import type { SQL } from 'drizzle-orm';
-import { USER_DATA_EXPORT_MAX_EMAIL_ATTEMPTS } from '@kilocode/worker-uts-auth';
+import {
+  USER_DATA_EXPORT_LEASED_STATUS_SQL,
+  USER_DATA_EXPORT_MAX_EMAIL_ATTEMPTS,
+  USER_DATA_EXPORT_MAX_LEASE_ATTEMPTS,
+} from '@kilocode/worker-uts-auth';
 import { createReplicaDatabase, createStateDb } from './databases';
 
 const { execute } = vi.hoisted(() => ({ execute: vi.fn() }));
@@ -159,6 +163,34 @@ it('queues the archive key in the same statement that fails an export', async ()
     expect(statement).toContain('INSERT INTO user_data_export_object_deletions');
     expect(statement).toContain('ON CONFLICT (object_key) DO UPDATE');
   }
+});
+
+it('uses the shared leased-status subset and lease-attempt limit in lifecycle queries', async () => {
+  const state = createStateDb({ connectionString: 'postgres://state.invalid/export_fixture' });
+  execute.mockResolvedValue({ rows: [] });
+
+  await state.markLeasedExportFailed({
+    exportId: 'export-id',
+    generation: 3,
+    leaseToken: 'lease',
+    failureCode: 'code',
+    redactedMessage: 'message',
+  });
+  await state.releaseForRetry('export-id', 3, 'lease');
+  await state.reconcile();
+
+  const dialect = new PgDialect();
+  const queries = execute.mock.calls.map(([statement]) => dialect.sqlToQuery(statement as SQL));
+  expect(queries).toHaveLength(4);
+  for (const query of queries) {
+    expect(query.sql).toContain(`status IN (${USER_DATA_EXPORT_LEASED_STATUS_SQL})`);
+  }
+  expect(USER_DATA_EXPORT_LEASED_STATUS_SQL).toBe("'processing', 'finalizing'");
+  expect(USER_DATA_EXPORT_MAX_LEASE_ATTEMPTS).toBe(5);
+  expect(queries[2]?.params).toEqual([USER_DATA_EXPORT_MAX_LEASE_ATTEMPTS]);
+  expect(queries[3]?.params).toContain(USER_DATA_EXPORT_MAX_LEASE_ATTEMPTS);
+  expect(queries[2]?.sql).not.toContain('attempt_count >= 5');
+  expect(queries[3]?.sql).not.toContain('attempt_count < 5');
 });
 
 it('returns without querying when batch outbox or deletion inputs are empty', async () => {

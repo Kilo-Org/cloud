@@ -11,6 +11,7 @@ import {
 import {
   DEFAULT_NOTIFICATION_PREVIEW_MODE,
   USER_DATA_EXPORT_ACTIVE_STATUS_SQL,
+  USER_DATA_EXPORT_LEASED_STATUS_SQL,
   USER_DATA_EXPORT_STATUS_SQL,
   type NotificationPreviews,
   type UserDataExportStatus,
@@ -1129,7 +1130,7 @@ export const user_data_exports = pgTable(
       .where(sql`${table.organization_id} IS NOT NULL`),
     index('IDX_user_data_exports_lease_expiry')
       .on(table.lease_expires_at, table.id)
-      .where(sql`${table.status} IN ('processing', 'finalizing')`),
+      .where(sql`${table.status} IN (${sql.raw(USER_DATA_EXPORT_LEASED_STATUS_SQL)})`),
     index('IDX_user_data_exports_ready_expiry')
       .on(table.expires_at, table.id)
       .where(sql`${table.status} = 'ready'`),

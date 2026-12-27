@@ -1,11 +1,14 @@
 import { z } from 'zod';
-import { sessionIdSchema } from '../../session-ingest-contracts/src/kilo-session-id';
-import { storedCloudAgentSessionIdSchema } from '../../session-ingest-contracts/src/cloud-agent-session-scope';
 
 /**
  * Internal contract for reading a scoped security-analysis result from session-ingest.
  * The security-auto-analysis caller and session-ingest receiver share these paths and schemas so
  * their request and response shapes cannot drift.
+ *
+ * The session-id fields mirror the canonical `sessionIdSchema` and
+ * `storedCloudAgentSessionIdSchema` from `@kilocode/session-ingest-contracts`. They stay inline
+ * because this package does not depend on that package, and reaching into its source files would
+ * resolve their bare `zod` imports through an undeclared sibling package.
  */
 
 export const SECURITY_ANALYSIS_RESULT_RESOURCE_PATH = '/internal/security-analysis';
@@ -16,8 +19,8 @@ export const SECURITY_ANALYSIS_RESULT_MAX_TEXT_BYTES = 256 * 1024;
 export const SecurityAnalysisResultRequestSchema = z.strictObject({
   findingId: z.uuid(),
   claim: z.uuidv4(),
-  cloudAgentSessionId: storedCloudAgentSessionIdSchema,
-  kiloSessionId: sessionIdSchema,
+  cloudAgentSessionId: z.string().min(1).max(256),
+  kiloSessionId: z.string().startsWith('ses_').length(30),
 });
 export type SecurityAnalysisResultRequest = z.infer<typeof SecurityAnalysisResultRequestSchema>;
 

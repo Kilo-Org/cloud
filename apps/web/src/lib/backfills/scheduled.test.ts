@@ -22,6 +22,7 @@ const backfillOrder = [
   'blocked_at',
   'blocked_user_pepper',
   'safety_identifiers',
+  'app_reported_messages_ownership',
   'bot_identity_ttl',
 ];
 
@@ -74,6 +75,12 @@ describe('runScheduledBackfills', () => {
       { name: 'blocked_at', status: 'completed', processed: 1, remaining: false },
       { name: 'blocked_user_pepper', status: 'completed', processed: 1, remaining: false },
       { name: 'safety_identifiers', status: 'completed', processed: 3, remaining: false },
+      {
+        name: 'app_reported_messages_ownership',
+        status: 'completed',
+        processed: 0,
+        remaining: false,
+      },
       { name: 'bot_identity_ttl', status: 'completed', processed: 0, remaining: false },
     ]);
 

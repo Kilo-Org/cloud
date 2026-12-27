@@ -9916,6 +9916,10 @@ export const app_reported_messages = pgTable(
       .default(sql`pg_catalog.gen_random_uuid()`)
       .primaryKey()
       .notNull(),
+    kilo_user_id: text().references(() => kilocode_users.id, {
+      onDelete: 'set null',
+      onUpdate: 'cascade',
+    }),
     report_type: text().notNull(),
     signature: jsonb().$type<Record<string, unknown>>().notNull(),
     message: jsonb().$type<Record<string, unknown>>().notNull(),
@@ -9926,7 +9930,11 @@ export const app_reported_messages = pgTable(
     mode: text(),
     model: text(),
   },
-  table => [index('idx_app_reported_messages_cli_session_id').on(table.cli_session_id)]
+  table => [
+    index('idx_app_reported_messages_cli_session_id').on(table.cli_session_id),
+    index('idx_app_reported_messages_kilo_user_id').on(table.kilo_user_id).concurrently(),
+    index('idx_app_reported_messages_created_at').on(table.created_at).concurrently(),
+  ]
 );
 
 export type AppReportedMessage = typeof app_reported_messages.$inferSelect;

@@ -34,6 +34,7 @@ jobs:
       kwf_reused: ${{ steps.kwf_receipt.outputs.reused }}
       kwf_verified_scopes: ${{ steps.kwf_verified.outputs.scopes || '[]' }}
       kilocode_backend: ${{ steps.filters.outputs.kilocode_backend }}
+      cloud_agent_own: ${{ steps.filters.outputs.cloud_agent_own }}
       cloud_agent_next: ${{ steps.filters.outputs.cloud_agent_next }}
       harness_sdk: ${{ steps.filters.outputs.harness_sdk }}
       ttsc_plugin_missing: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.ttsc_probe.outputs.cache-matched-key == '' && 'true' || 'false' }}
@@ -63,9 +64,9 @@ jobs:
       typecheck_groups_non_trpc: ${{ steps.affected.outputs.typecheck_groups_non_trpc }}
       lint_groups: ${{ steps.affected.outputs.lint_groups }}
       lint_groups_non_trpc: ${{ steps.affected.outputs.lint_groups_non_trpc }}
-      cloud_agent_next_parts: ${{ steps.affected.outputs.cloud_agent_next_parts }}
-      cloud_agent_next_targeted_files: ${{ steps.affected.outputs.cloud_agent_next_targeted_files != '' && steps.affected.outputs.cloud_agent_next_targeted_files || steps.filters.outputs.cloud_agent_next_targeted_files }}
-      cloud_agent_next_targeted_from_test_only: ${{ steps.affected.outputs.cloud_agent_next_targeted_from_test_only }}
+      cloud_agent_next_parts: ${{ steps.cloud_agent.outputs.parts }}
+      cloud_agent_next_targeted_files: ${{ steps.cloud_agent.outputs.targeted_files }}
+      cloud_agent_next_targeted_from_test_only: ${{ steps.cloud_agent.outputs.targeted_from_test_only }}
     steps:
       # Shallow checkout (fetch-depth: 2) already carries HEAD, HEAD^1, and
       # HEAD^2 for pull_request merge commits without paying a 24s+10s promisor
@@ -294,9 +295,6 @@ jobs:
         env:
           BASE_SHA: ${{ steps.base.outputs.base_sha }}
           SKIP_HEAVY: ${{ steps.main_reuse.outputs.reused == 'true' || steps.kwf_receipt.outputs.reused == 'true' }}
-          CLOUD_AGENT_NEXT_CHANGED: ${{ steps.filters.outputs.cloud_agent_next }}
-          CLOUD_AGENT_NEXT_TARGETED_PARTS: ${{ steps.filters.outputs.cloud_agent_next_targeted_parts }}
-          CLOUD_AGENT_NEXT_TARGETED_FILES: ${{ steps.filters.outputs.cloud_agent_next_targeted_files }}
           TEST_SCRIPTS_DB: ${{ steps.filters.outputs.test_scripts_db }}
           KWF_VERIFIED_SCOPES: ${{ steps.kwf_verified.outputs.scopes || '[]' }}
         run: |
@@ -309,9 +307,6 @@ jobs:
               echo "typecheck_groups_non_trpc=[]"
               echo "lint_groups=[]"
               echo "lint_groups_non_trpc=[]"
-              echo "cloud_agent_next_parts=[]"
-              echo "cloud_agent_next_targeted_files=[]"
-              echo "cloud_agent_next_targeted_from_test_only=false"
               echo "test_scripts_db_suites=[]"
               echo "web_test_from_test_only=false"
             } >> "$GITHUB_OUTPUT"
@@ -343,20 +338,6 @@ jobs:
               lint_groups_non_trpc='[]'
             fi
           fi
-          cloud_agent_next_parts=$(jq -c --arg changed "$CLOUD_AGENT_NEXT_CHANGED" --argjson targeted "${CLOUD_AGENT_NEXT_TARGETED_PARTS:-[]}" '
-            ["unit-1", "unit-2", "unit-3", "unit-4", "unit-5", "unit-6", "unit-7", "unit-8", "workers-1", "workers-2", "workers-3", "workers-4", "workers-5", "workers-6", "workers-7", "workers-8", "workers-9", "workers-10", "workers-11", "workers-12", "workers-13", "workers-14", "workers-15", "workers-16", "workers-17", "workers-18", "workers-19", "workers-20", "workers-21", "workers-22", "workers-23", "workers-24", "workers-25", "workers-26", "workers-27", "workers-28", "workers-29", "workers-30", "workers-31", "workers-32", "workers-33", "workers-34", "workers-35", "workers-36", "workers-37", "workers-38", "workers-39", "workers-40", "workers-41", "workers-42", "workers-43", "workers-44", "workers-45", "workers-46", "workers-47", "workers-48", "wrapper-process", "wrapper-other-1", "wrapper-other-2", "wrapper-other-3", "wrapper-other-4", "wrapper-other-5", "wrapper-other-6", "wrapper-other-7", "wrapper-other-8", "other", "other-pg-1", "other-pg-2", "other-pg-3"] as $all |
-            if ($targeted | length) > 0 then $targeted
-            elif .full == true or $changed == "true" or (.deploy_dirs | index("services/cloud-agent-next")) then $all
-            elif [.test_only_files[] | select(startswith("services/cloud-agent-next/") and (test("^services/cloud-agent-next/(src|scripts|test/unit)/.+\\.test\\.ts$") | not))] | length > 0 then $all
-            elif ((.config_test_dirs // []) | index("services/cloud-agent-next")) then ["unit-1", "unit-2", "unit-3", "unit-4", "unit-5", "unit-6", "unit-7", "unit-8"]
-            elif ([.test_only_files[] | select(startswith("services/cloud-agent-next/"))] | length) > 0 then ["unit-targeted"]
-            else [] end' <<< "$affected")
-          cloud_agent_next_targeted_files="$CLOUD_AGENT_NEXT_TARGETED_FILES"
-          cloud_agent_next_targeted_from_test_only=false
-          if [ "$cloud_agent_next_parts" = '["unit-targeted"]' ] && [ "${CLOUD_AGENT_NEXT_TARGETED_PARTS:-[]}" = '[]' ]; then
-            cloud_agent_next_targeted_files=$(jq -c '[.test_only_files[] | select(test("^services/cloud-agent-next/(src|scripts|test/unit)/.+\\.test\\.ts$"))]' <<< "$affected")
-            cloud_agent_next_targeted_from_test_only=true
-          fi
           if [ "$TEST_SCRIPTS_DB" = "true" ]; then
             test_scripts_db_suites='["container-usage","session-ingest-do","session-ingest-pg","worker-utils"]'
           else
@@ -378,12 +359,60 @@ jobs:
             echo "typecheck_groups_non_trpc=$typecheck_groups_non_trpc"
             echo "lint_groups=$(jq -c .lint_groups <<< "$groups")"
             echo "lint_groups_non_trpc=$lint_groups_non_trpc"
-            echo "cloud_agent_next_parts=$cloud_agent_next_parts"
-            echo "cloud_agent_next_targeted_files=$cloud_agent_next_targeted_files"
-            echo "cloud_agent_next_targeted_from_test_only=$cloud_agent_next_targeted_from_test_only"
             echo "test_scripts_db_suites=$test_scripts_db_suites"
             echo "web_test_from_test_only=$web_test_from_test_only"
           } >> "$GITHUB_OUTPUT"
+
+      - name: Read pull request labels
+        id: pr_labels
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          EVENT_LABELS: ${{ toJSON(github.event.pull_request.labels) }}
+        run: |
+          set -uo pipefail
+          body_file=$(mktemp)
+          status=$(curl -sS -L --max-time 10 -o "$body_file" -w '%{http_code}' -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28" -H "User-Agent: kilo-ci" "https://api.github.com/repos/${REPO}/issues/${PR_NUMBER}/labels?per_page=100" 2>/dev/null || true)
+          status="${status:-000}"
+          labels=''
+          source="event payload (api status ${status})"
+          if [ "$status" = "200" ]; then
+            labels=$(jq -ce 'if type != "array" then error("not-array") else [.[] | .name | select(type == "string")] end' "$body_file" 2>/dev/null) || labels=''
+            if [ -n "$labels" ]; then
+              source='api'
+            else
+              source='event payload (api status 200 invalid response)'
+            fi
+          fi
+          rm -f "$body_file"
+          if [ -z "$labels" ]; then
+            labels=$(jq -ce 'if type != "array" then error("not-array") else [.[] | .name | select(type == "string")] end' <<< "${EVENT_LABELS:-[]}" 2>/dev/null) || labels='[]'
+          fi
+          echo "labels: ${source}"
+          echo "labels=${labels}" >> "$GITHUB_OUTPUT"
+
+      # Pull requests select Cloud Agent only for own-file changes unless the
+      # ci:full label requests all parts; merge_group and push keep today's
+      # dependency selection.
+      - name: Plan Cloud Agent parts
+        id: cloud_agent
+        env:
+          CLOUD_AGENT_OWN: ${{ steps.filters.outputs.cloud_agent_own }}
+          CLOUD_AGENT_NEXT_CHANGED: ${{ steps.filters.outputs.cloud_agent_next }}
+          CLOUD_AGENT_TARGETED_PARTS: ${{ steps.filters.outputs.cloud_agent_next_targeted_parts }}
+          CLOUD_AGENT_TARGETED_FILES: ${{ steps.filters.outputs.cloud_agent_next_targeted_files }}
+          CLOUD_AGENT_LABELS: ${{ steps.pr_labels.outputs.labels }}
+          AFFECTED: ${{ steps.affected.outputs.affected }}
+        run: |
+          set -euo pipefail
+          plan=$(printf '%s' "${AFFECTED:-}" | node scripts/ci/cloud-agent-plan.mjs)
+          case "$plan" in
+            parts=\[*) ;;
+            *) echo "::error::The Cloud Agent planner wrote no parts line" >&2; exit 1 ;;
+          esac
+          printf '%s\n' "$plan" >> "$GITHUB_OUTPUT"
 
       - name: Detect changed workspaces with tests
         id: workspaces
@@ -605,6 +634,7 @@ jobs:
           scripts/ci/verify-kwf-receipt.test.mjs
           scripts/ci/verify-kwf-verified-pr.test.mjs
           scripts/ci/match-path-filters.test.mjs
+          scripts/ci/cloud-agent-plan.test.mjs
           scripts/pnpm-store-node-cache.test.mjs
           scripts/ci/check-cache-key.test.mjs
           scripts/ci/check-uts-migrations-needed.test.mjs
@@ -2644,12 +2674,9 @@ jobs:
 
   cloud-agent-next:
     needs: changes
-    # Dependency changes reach cloud-agent-next through the affected detector's
-    # cloud_agent_next_parts (all parts when the service or its dependency
-    # closure is affected; selected test parts for a data-only PR change).
-    if: >-
-      needs.changes.outputs.cloud_agent_next == 'true' ||
-      needs.changes.outputs.cloud_agent_next_parts != '[]'
+    # cloud_agent_next_parts is the validated plan: pull requests run only
+    # own-file changes; merge_group and push keep the dependency selection.
+    if: needs.changes.outputs.cloud_agent_next_parts != '[]'
     # The suite fans out into parallel parts; test:all chains the same suites.
     strategy:
       fail-fast: false

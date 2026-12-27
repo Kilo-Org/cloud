@@ -1331,7 +1331,7 @@ describe('credential removal authority', () => {
     expect((await deviceExchange(oauthCode)).outcome).toBe('issued');
     expect((await refresh(rotated, randomBytes(32))).outcome).toBe('invalid_grant');
     expect(await removal(subject, email, 1)).toMatchObject({ outcome: 'already_applied' });
-    expect(await accountRow(subject)).toMatchObject({ status: 'active' });
+    expect(await accountRow(subject)).toMatchObject({ status: 'active', revoked_before: null });
   });
 
   it.each([true, false])(

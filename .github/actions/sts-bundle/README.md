@@ -16,7 +16,7 @@ a port of Kilo-Org/kilocode's `.github/actions/kilo-credentials` with this repos
 | `Kilo-Org/community-contributions-dashboard/.github/workflows/cron-sync.yml` | `sync` | `ci-community-dashboard-cron` | `COMMUNITY_CONTRIBUTIONS_APP_KEY`, `COMMUNITY_CONTRIBUTIONS_SUPABASE_SECRET_KEY`, `COMMUNITY_CONTRIBUTIONS_CRON_SECRET` |
 | `Kilo-Org/bouncer/.github/workflows/deploy.yml` | `plan` | `ci-deploy-bouncer-plan` | `BOUNCER_DEPLOY_AXIOM_QUERY_TOKEN` |
 | `Kilo-Org/bouncer/.github/workflows/deploy.yml` | `deploy` | `ci-deploy-bouncer` | `BOUNCER_DEPLOY_AXIOM_QUERY_TOKEN`, `KWF_SLACK_ALERT_WEBHOOK_URL` |
-| `Kilo-Org/bouncer/.github/workflows/deploy.yml` | `alarm` | `ci-deploy-bouncer` | `KWF_SLACK_ALERT_WEBHOOK_URL` |
+| `Kilo-Org/bouncer/.github/workflows/deploy.yml` | `alarm` | `ci-bouncer-alarm` | `KWF_SLACK_ALERT_WEBHOOK_URL` |
 | `Kilo-Org/bouncer/.github/workflows/infra-apply.yml` | `apply` | `ci-infra-bouncer-apply` | one per run: `BOUNCER_INFRA_AXIOM_TOKEN`, `BOUNCER_INFRA_STRIPE_KEY` or `BOUNCER_INFRA_SUPABASE_TOKEN` |
 | `Kilo-Org/byok_lambda/.github/workflows/infra-apply.yml` | `notify` | `ci-infra-byok-apply` | `KWF_SLACK_ALERT_WEBHOOK_URL` |
 | `Kilo-Org/bouncer/.github/workflows/infra-drift.yml` | `drift` | `ci-infra-bouncer-drift` | one per step: `BOUNCER_INFRA_AXIOM_TOKEN`, `BOUNCER_INFRA_STRIPE_KEY`, `BOUNCER_INFRA_SUPABASE_TOKEN` |
@@ -35,7 +35,8 @@ These callers are outside this repository:
   (`community-contributions-dashboard`) reads the same value, so there is no `/ci` copy.
 - `Kilo-Org/bouncer/.github/workflows/deploy.yml` must run directly on protected `main`.
   The scheduled `bouncer-plan` job can read only the health query token from
-  `/ci/ci-deploy-bouncer-plan`. The `production` jobs use `/ci/ci-deploy-bouncer` for health
+  `/ci/ci-deploy-bouncer-plan`. The scheduled `bouncer-alarm` job can read only the alert
+  webhook from `/shared`. The `production` jobs use `/ci/ci-deploy-bouncer` for health
   queries and `/shared` for alerts. During the transition only `production` also accepts `push`.
 - `Kilo-Org/bouncer/.github/workflows/infra-apply.yml` pins this action from `Kilo-Org/cloud` at a
   `main` SHA. A person runs one OpenTofu root, and the run requests only the key of that root:
@@ -44,8 +45,8 @@ These callers are outside this repository:
   `BOUNCER_INFRA_INFISICAL_TOKEN` (`infra/infisical`); the bouncer apply and drift callers will
   request it in a later change. STS delivers all available keys in the bundle; the
   action masks them and sets only the requested one as an output. The policy
-  `ci-infra-bouncer-apply` pins `refs/heads/main`, the GitHub environment `production` and the
-  `workflow_dispatch` event. The values live only in `/ci/ci-infra-bouncer-apply`.
+  `ci-infra-bouncer-apply` pins `refs/heads/main`, the GitHub environment `production-infra-apply`
+  and the `workflow_dispatch` event. The values live only in `/ci/ci-infra-bouncer-apply`.
 - `Kilo-Org/byok_lambda/.github/workflows/infra-apply.yml` pins this action from `Kilo-Org/cloud` at a
   `main` SHA in its `notify` job and requests `KWF_SLACK_ALERT_WEBHOOK_URL`. Its policy
   `ci-infra-byok-apply` pins `refs/heads/main`, the GitHub environment `production` and the

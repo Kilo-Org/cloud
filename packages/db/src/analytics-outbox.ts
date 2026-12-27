@@ -29,6 +29,7 @@
 import { and, eq, inArray, ne, not, or, sql } from 'drizzle-orm';
 
 import type { LedgerDatabase } from './operation-ledger';
+import { purgeTerminalOutboxRows } from './outbox-retention';
 import {
   OPERATION_NON_TERMINAL_STATUSES,
   OPERATION_STATUS_FAILED,
@@ -341,25 +342,18 @@ export async function purgeExpired(
   limit: number = OUTBOX_PURGE_LIMIT
 ): Promise<PurgeExpiredResult> {
   const boundedLimit = Math.min(Math.max(Math.floor(limit), 1), OUTBOX_PURGE_LIMIT);
-  const delivered = await database.delete(analytics_event_outbox)
-    .where(sql`${analytics_event_outbox.id} IN (
-      SELECT ${analytics_event_outbox.id}
-      FROM ${analytics_event_outbox}
-      WHERE ${analytics_event_outbox.status} = 'delivered'
-        AND ${analytics_event_outbox.delivered_at} < now() - make_interval(days => ${OUTBOX_DELIVERED_RETENTION_DAYS})
-      ORDER BY ${analytics_event_outbox.delivered_at} ASC
-      LIMIT ${boundedLimit}
-    )`);
-
-  const failed = await database.delete(analytics_event_outbox)
-    .where(sql`${analytics_event_outbox.id} IN (
-      SELECT ${analytics_event_outbox.id}
-      FROM ${analytics_event_outbox}
-      WHERE ${analytics_event_outbox.status} = 'failed'
-        AND ${analytics_event_outbox.created_at} < now() - make_interval(days => ${OUTBOX_FAILED_RETENTION_DAYS})
-      ORDER BY ${analytics_event_outbox.created_at} ASC
-      LIMIT ${boundedLimit}
-    )`);
+  const outboxDeliveredPurged = await purgeTerminalOutboxRows(database, {
+    table: analytics_event_outbox,
+    status: 'delivered',
+    retentionDays: OUTBOX_DELIVERED_RETENTION_DAYS,
+    limit: boundedLimit,
+  });
+  const outboxFailedPurged = await purgeTerminalOutboxRows(database, {
+    table: analytics_event_outbox,
+    status: 'failed',
+    retentionDays: OUTBOX_FAILED_RETENTION_DAYS,
+    limit: boundedLimit,
+  });
 
   await database.delete(operation_ledgers).where(
     and(
@@ -391,8 +385,8 @@ export async function purgeExpired(
     );
 
   return {
-    outboxDeliveredPurged: delivered.rowCount ?? 0,
-    outboxFailedPurged: failed.rowCount ?? 0,
+    outboxDeliveredPurged,
+    outboxFailedPurged,
     expiredUnsettledLedgerSettled: backstop.rowCount ?? 0,
   };
 }

@@ -573,7 +573,7 @@ async function canRevokeWorkflowAndRuntime(tx: UtsDb): Promise<boolean> {
   return rows[0]?.allowed === true;
 }
 
-async function endRuntimeLeases(tx: UtsDb, subject: string, feedOut?: string[]) {
+export async function endRuntimeLeases(tx: UtsDb, subject: string, feedOut?: string[]) {
   const parents = sessionIngestRuntimeParents;
   const endedParents = await tx
     .update(parents)

@@ -1226,6 +1226,20 @@
       "when": 1800008000000,
       "tag": "0174_validate_authority_hold_recovery_required",
       "breakpoints": true
+    },
+    {
+      "idx": 175,
+      "version": "7",
+      "when": 1800008000001,
+      "tag": "0175_bouncer_review_bot",
+      "breakpoints": true
+    },
+    {
+      "idx": 176,
+      "version": "7",
+      "when": 1800008400000,
+      "tag": "0176_guard_web_mirror_version_imported",
+      "breakpoints": true
     }
   ]
 }

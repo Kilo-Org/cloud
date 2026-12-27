@@ -639,9 +639,9 @@ describe('credit expiration reconciliation scans', () => {
     },
     {
       label: 'organization',
-      owner: { type: 'organization', id: 'org-1' } as Owner,
+      owner: { type: 'organization', id: 'ORG-1' } as Owner,
       expectedActor: ORGANIZATION_CREDIT_ACTOR,
-      expectedOrganizationId: 'org-1',
+      expectedOrganizationId: 'ORG-1',
     },
   ])('loads due and never-expiring positive lots for a $label owner', async scenario => {
     const entity = {
@@ -668,6 +668,15 @@ describe('credit expiration reconciliation scans', () => {
           : '"credit_transactions"."expiry_date" is null'
       );
       expect(lotQuery.params).not.toContain(0);
+      if (scenario.owner.type === 'organization') {
+        expect(lotQuery.sql).toContain('"credit_transactions"."organization_id" = $');
+        expect(lotQuery.sql).not.toContain('"credit_transactions"."kilo_user_id"');
+        expect(lotQuery.params).toContain('ORG-1');
+      } else {
+        expect(lotQuery.sql).toContain('"credit_transactions"."kilo_user_id" = $');
+        expect(lotQuery.sql).toContain('"credit_transactions"."organization_id" is null');
+        expect(lotQuery.params).toContain('user-1');
+      }
     }
     expect(state.selects).toBe(3);
     expect(state.lotScans).toBe(2);

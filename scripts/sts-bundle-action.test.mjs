@@ -224,6 +224,7 @@ test('serves the external callers keys declared in action.yml', () => {
     ['ci-deploy-bouncer-plan', 'BOUNCER_DEPLOY_AXIOM_QUERY_TOKEN'],
     ['ci-deploy-bouncer', 'BOUNCER_DEPLOY_AXIOM_QUERY_TOKEN'],
     ['ci-deploy-bouncer', 'KWF_SLACK_ALERT_WEBHOOK_URL'],
+    ['ci-bouncer-alarm', 'KWF_SLACK_ALERT_WEBHOOK_URL'],
     ['ci-infra-bouncer-apply', 'BOUNCER_INFRA_AXIOM_TOKEN'],
     ['ci-infra-bouncer-apply', 'BOUNCER_INFRA_INFISICAL_TOKEN'],
     ['ci-infra-bouncer-apply', 'BOUNCER_INFRA_STRIPE_KEY'],

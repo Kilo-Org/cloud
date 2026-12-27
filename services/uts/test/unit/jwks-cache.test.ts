@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   currentJwksCommitSeq,
   invalidateJwks,
+  loadBackchannelJwks,
   loadIssuerJwks,
   loadProviderJwks,
   peekJwks,
@@ -1220,6 +1221,148 @@ describe('canonical isolate JWKS cache', () => {
       expect(unexpected).not.toHaveBeenCalled();
       vi.restoreAllMocks();
     }
+  });
+
+  it('clears cached keys on a refused refresh and blocks non-forced consumers until expiry', async () => {
+    const oldKeys: JwkKey[] = [{ kty: 'RSA', kid: 'old' }];
+    const newKeys: JwkKey[] = [{ kty: 'RSA', kid: 'new' }];
+    let now = 1_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    let jwksCalls = 0;
+    const fetcher = (async (input: string | URL | Request) => {
+      const url = input instanceof Request ? input.url : input.toString();
+      if (url.endsWith('/.well-known/openid-configuration')) {
+        return Response.json({ issuer: ISSUER, jwks_uri: JWKS_URL });
+      }
+      jwksCalls += 1;
+      return jsonKeys([oldKeys[0] as JWK]);
+    }) as typeof fetch;
+
+    await fetchIssuerJwksWithStatus(ISSUER, { fetcher, now: () => now });
+    expect(jwksCalls).toBe(1);
+    const before = peekJwks(JWKS_URL);
+    expect(before.keys).toEqual(oldKeys);
+
+    now += 1_000;
+    const refused = await loadProviderJwks(JWKS_URL, {
+      forceRefresh: true,
+      fetch: async () => ({ ok: false, kind: 'refused', reason: 'jwks_invalid' }),
+    });
+    expect(refused).toEqual({ ok: false, kind: 'refused', reason: 'jwks_invalid' });
+    const after = peekJwks(JWKS_URL);
+    expect(after.keys).toBeNull();
+    expect(after.expiresAt).toBe(0);
+    expect(after.fetchedAt).toBe(0);
+    expect(after.generation).toBeGreaterThan(before.generation);
+
+    const unexpected = vi.fn(async () => {
+      throw new Error('unexpected JWKS fetch');
+    });
+    await expect(
+      loadProviderJwks(JWKS_URL, {
+        fetch: async () => {
+          await unexpected();
+          return { ok: true, keys: newKeys };
+        },
+      })
+    ).resolves.toEqual({ ok: false, kind: 'refused', reason: 'jwks_invalid' });
+    await expect(loadBackchannelJwks(JWKS_URL, false, unexpected)).resolves.toEqual({
+      ok: false,
+      reason: 'jwks_negative_cache',
+      cachedFailure: true,
+    });
+    await expect(
+      loadIssuerJwks(JWKS_URL, { now: () => now, fetch: unexpected })
+    ).resolves.toMatchObject({ ok: false, cachedFailure: true });
+    await expect(
+      fetchIssuerJwksWithStatus(ISSUER, {
+        fetcher: (async () => {
+          await unexpected();
+          throw new Error('unreachable');
+        }) as typeof fetch,
+        now: () => now,
+      })
+    ).rejects.toThrow('cached failure');
+    expect(unexpected).not.toHaveBeenCalled();
+
+    now += 30_000 + 1;
+    const refreshed = await loadProviderJwks(JWKS_URL, {
+      fetch: async () => ({ ok: true, keys: newKeys }),
+    });
+    expect(refreshed).toMatchObject({ ok: true, keys: newKeys });
+  });
+
+  it('returns a refusal to a yielding cache-hit validation after a refused refresh', async () => {
+    const oldKeys: JwkKey[] = [{ kty: 'RSA', kid: 'old' }];
+    const seeded = await loadProviderJwks<string>(JWKS_URL, {
+      fetch: async () => ({ ok: true, keys: oldKeys }),
+      validate: () => 'seed-view',
+    });
+    if (!seeded.ok) throw new Error('expected seeded keys');
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const pending = loadProviderJwks<string>(JWKS_URL, {
+      fetch: async () => {
+        throw new Error('unexpected JWKS fetch');
+      },
+      validate: async (_keys, meta) => {
+        if (meta !== null && meta.generation === seeded.generation) {
+          started.resolve();
+          await release.promise;
+        }
+        return 'stale-view';
+      },
+    });
+    await started.promise;
+    await expect(
+      loadProviderJwks(JWKS_URL, {
+        forceRefresh: true,
+        fetch: async () => ({ ok: false, kind: 'refused', reason: 'jwks_invalid' }),
+      })
+    ).resolves.toEqual({ ok: false, kind: 'refused', reason: 'jwks_invalid' });
+    release.resolve();
+    await expect(pending).resolves.toEqual({
+      ok: false,
+      kind: 'refused',
+      reason: 'jwks_invalid',
+    });
+    expect(peekJwks(JWKS_URL).keys).toBeNull();
+  });
+
+  it('keeps cached keys serving non-forced reads during a retryable backoff', async () => {
+    const oldKeys: JwkKey[] = [{ kty: 'RSA', kid: 'old' }];
+    let now = 1_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const seeded = await loadProviderJwks<string>(JWKS_URL, {
+      fetch: async () => ({ ok: true, keys: oldKeys }),
+      validate: () => 'seed-view',
+    });
+    if (!seeded.ok) throw new Error('expected seeded keys');
+    const before = peekJwks(JWKS_URL);
+
+    now += 1_000;
+    const failed = await loadProviderJwks(JWKS_URL, {
+      forceRefresh: true,
+      fetch: async () => ({ ok: false, kind: 'retryable', reason: 'jwks_503' }),
+    });
+    expect(failed).toMatchObject({ ok: false, kind: 'retryable' });
+    expect(peekJwks(JWKS_URL)).toEqual(before);
+
+    const unexpected = vi.fn(async () => {
+      throw new Error('unexpected JWKS fetch');
+    });
+    await expect(
+      loadProviderJwks(JWKS_URL, {
+        fetch: unexpected,
+        validate: (_keys, meta) => (meta === null ? null : 'cached-view'),
+      })
+    ).resolves.toMatchObject({ ok: true, keys: oldKeys, view: 'cached-view' });
+    await expect(loadBackchannelJwks(JWKS_URL, false, unexpected)).resolves.toEqual({
+      ok: true,
+      keys: oldKeys,
+      refreshed: false,
+    });
+    expect(unexpected).not.toHaveBeenCalled();
   });
 
   it('signals a retryable cooldown when a forced provider refresh is suppressed', async () => {

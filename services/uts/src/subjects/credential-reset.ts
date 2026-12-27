@@ -100,17 +100,21 @@ export async function syncCredentialReset(
   const stale = account.importVersion !== null && BigInt(account.importVersion) > BigInt(version);
   const managed = account.importedAt !== null;
   const conflicts = await mailboxConflicts(tx, subject, mailbox);
-  // The reset keeps or adds the mailbox method only for the account's own, unclaimed address;
-  // otherwise it leaves the account no method at all, not even one for the mailbox Web named.
-  const mailboxKept =
+  // The reset keeps or adds the mailbox method only for the account's own, unclaimed address on a
+  // domain whose live policy does not require SSO; otherwise it leaves the account no method at
+  // all, not even one for the mailbox Web named.
+  const mailboxEligible =
     managed &&
     account.primaryEmail === mailbox &&
     !conflicts.anyPending &&
     !conflicts.holder &&
     !conflicts.otherMethod;
+  // A failed policy read fails closed before any write whenever the mailbox could still be kept,
+  // including for an account already in recovery.
+  if (!stale && mailboxEligible && required === null) throw remainingAuthorityUnavailable();
+  const mailboxKept = mailboxEligible && required?.kind === 'not_required';
   const settled = stale || account.recovery;
-  if (!settled && mailboxKept && required === null) throw remainingAuthorityUnavailable();
-  const quarantine = !settled && !(mailboxKept && required?.kind === 'not_required');
+  const quarantine = !settled && !mailboxKept;
   if (effect.kind === 'held') await restoreHeldAccount(tx, subject, effect.intentId);
 
   await revokeEverything(

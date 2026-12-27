@@ -56,4 +56,5 @@ export const CI_BOT_DEFAULT_DAILY_LIMIT_USD: Record<GatewayCiBot['slug'], number
   'ci-kilo-bench-smoke': 20,
   'ci-handbook-weekly-digest': 20,
   'ci-handbook-kilo-review': 20,
+  'ci-bouncer-review': 10,
 };

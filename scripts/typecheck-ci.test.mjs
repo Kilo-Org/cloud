@@ -37,6 +37,7 @@ import {
   startPrivatePostgres,
   stopPrivatePostgres,
 } from './ci/private-postgres.mjs';
+import { CLOUD_AGENT_FULL_PARTS, planCloudAgentParts } from './ci/cloud-agent-plan.mjs';
 import { evaluateFilters } from './ci/match-path-filters.mjs';
 
 // GitHub resolves `$/path` (self-repository syntax) and `./path` to the same
@@ -1133,6 +1134,117 @@ test('native build prerequisites and the source SBOM skip checkout mirror refres
   ]) {
     const checkout = job.steps.find(step => step.uses?.startsWith('useblacksmith/checkout@'));
     assert.equal(checkout?.env?.BLACKSMITH_VM_ID, '');
+  }
+});
+
+// Every job that checks out on a runner that can be a kwf-spot warm VM reads
+// git objects from the host mirror through the gated warm step, and leaves the
+// Blacksmith checkout to the other runners. Jobs without a checkout step (the
+// result aggregators) and jobs whose runs-on never selects a warm label stay
+// outside this list. The number is the fetch depth the job needs: a pull
+// request merge commit or any job that reads HEAD's parents needs 2.
+const warmCheckoutJobs = {
+  'kilo-app-ci.yml': [
+    ['mobile-changes', 2],
+    ['prepare-harness-sdk', 1],
+    ['prepare-trpc', 2],
+    ['mobile-typecheck', 1],
+    ['mobile-lint', 1],
+    ['i18n-leftover', 1],
+    ['i18n-catalogs', 1],
+    ['check-unused', 1],
+    ['mobile-test', 1],
+  ],
+  'extension-ci.yml': [
+    ['changes', 2],
+    ['verify', 1],
+  ],
+};
+const canSelectWarmRunner = job =>
+  /startsWith\(vars\.KWF(?:_PR)?_(?:FAST|WARM)_RUNNER_LABEL, 'kwf-'\)/.test(
+    String(job['runs-on'] ?? '')
+  );
+
+test('every warm-runner checkout job runs the warm step before the Blacksmith fallback', () => {
+  for (const [file, entries] of Object.entries(warmCheckoutJobs)) {
+    const found = [];
+    for (const [name, job] of Object.entries(workflows[file].jobs)) {
+      if (!canSelectWarmRunner(job)) continue;
+      const steps = job.steps ?? [];
+      const checkouts = steps.filter(
+        step =>
+          step.name === 'Fast warm checkout' ||
+          String(step.uses ?? '').startsWith('useblacksmith/checkout@')
+      );
+      if (checkouts.length === 0) continue;
+      found.push(name);
+      const warm = steps.filter(step => step.name === 'Fast warm checkout');
+      const blacksmith = steps.filter(step =>
+        String(step.uses ?? '').startsWith('useblacksmith/checkout@')
+      );
+      assert.equal(warm.length, 1, `${file}:${name} has one Fast warm checkout`);
+      assert.equal(blacksmith.length, 1, `${file}:${name} has one Blacksmith checkout`);
+      assert.equal(
+        warm[0].if,
+        "${{ startsWith(runner.name, 'kwf-spot-') }}",
+        `${file}:${name} warm step runs only on kwf-spot runners`
+      );
+      assert.equal(
+        blacksmith[0].if,
+        "${{ !startsWith(runner.name, 'kwf-spot-') }}",
+        `${file}:${name} Blacksmith checkout runs only off kwf-spot runners`
+      );
+      assert.ok(
+        steps.indexOf(warm[0]) < steps.indexOf(blacksmith[0]),
+        `${file}:${name} warm step precedes the Blacksmith checkout`
+      );
+    }
+    assert.deepEqual(
+      found,
+      entries.map(([name]) => name),
+      `${file} warm-runner checkout jobs`
+    );
+  }
+});
+
+test('kilo-app and extension warm checkout steps equal the canonical copy for their depth', () => {
+  const ci = workflows['ci.yml'].jobs;
+  const canonical = {
+    1: ci['repo-guards'].steps.find(step => step.name === 'Fast warm checkout'),
+    2: ci['changes'].steps.find(step => step.name === 'Fast warm checkout'),
+  };
+  for (const [file, entries] of Object.entries(warmCheckoutJobs)) {
+    for (const [name, depth] of entries) {
+      const step = workflows[file].jobs[name].steps.find(
+        candidate => candidate.name === 'Fast warm checkout'
+      );
+      assert.deepEqual(step, canonical[depth], `${file}:${name} depth-${depth} warm checkout copy`);
+    }
+  }
+});
+
+test('depth-2 warm checkouts fetch HEAD parents and keep the shallow boundary', () => {
+  for (const [file, entries] of Object.entries(warmCheckoutJobs)) {
+    for (const [name, depth] of entries) {
+      if (depth !== 2) continue;
+      const job = workflows[file].jobs[name];
+      const warm = job.steps.find(step => step.name === 'Fast warm checkout');
+      const checkout = job.steps.find(step =>
+        String(step.uses ?? '').startsWith('useblacksmith/checkout@')
+      );
+      assert.equal(checkout.with['fetch-depth'], 2, `${file}:${name} Blacksmith keeps depth 2`);
+      assert.ok(
+        warm.run.includes('for p in $(git -C "$CACHE" show -s --format=%P "$SHA" 2>/dev/null); do'),
+        `${file}:${name} checks HEAD's parents are present and not shallow`
+      );
+      assert.ok(
+        warm.run.includes(
+          'for p in "$SHA" $(git -C "$CACHE" show -s --format=%P "$SHA" 2>/dev/null); do'
+        ),
+        `${file}:${name} writes HEAD and its parents to the checkout shallow file`
+      );
+      assert.ok(warm.run.includes('--depth=2'), `${file}:${name} fetches depth 2`);
+    }
   }
 });
 
@@ -2324,10 +2436,25 @@ test('the cloud-agent-next parts install the closures their suites read', () => 
     '${{ fromJSON(needs.changes.outputs.cloud_agent_next_parts) }}',
     'the parts still fan out'
   );
-  const affected = ciJobs.changes.steps.find(step => step.id === 'affected');
-  assert.match(
-    affected.run,
-    /\["unit-1", "unit-2", "unit-3", "unit-4", "unit-5", "unit-6", "unit-7", "unit-8", "workers-1", "workers-2", "workers-3", "workers-4", "workers-5", "workers-6", "workers-7", "workers-8", "workers-9", "workers-10", "workers-11", "workers-12", "workers-13", "workers-14", "workers-15", "workers-16", "workers-17", "workers-18", "workers-19", "workers-20", "workers-21", "workers-22", "workers-23", "workers-24", "workers-25", "workers-26", "workers-27", "workers-28", "workers-29", "workers-30", "workers-31", "workers-32", "workers-33", "workers-34", "workers-35", "workers-36", "workers-37", "workers-38", "workers-39", "workers-40", "workers-41", "workers-42", "workers-43", "workers-44", "workers-45", "workers-46", "workers-47", "workers-48", "wrapper-process", "wrapper-other-1", "wrapper-other-2", "wrapper-other-3", "wrapper-other-4", "wrapper-other-5", "wrapper-other-6", "wrapper-other-7", "wrapper-other-8", "other", "other-pg-1", "other-pg-2", "other-pg-3"\] as \$all/
+  assert.equal(
+    job.if,
+    "needs.changes.outputs.cloud_agent_next_parts != '[]'",
+    'the job runs only for a validated nonempty parts array'
+  );
+  const planStep = ciJobs.changes.steps.find(candidate => candidate.id === 'cloud_agent');
+  assert.ok(planStep, 'the Cloud Agent plan step exists');
+  assert.match(planStep.run, /node scripts\/ci\/cloud-agent-plan\.mjs/);
+  assert.equal(
+    ciJobs.changes.outputs.cloud_agent_next_parts,
+    '${{ steps.cloud_agent.outputs.parts }}'
+  );
+  assert.equal(
+    ciJobs.changes.outputs.cloud_agent_next_targeted_files,
+    '${{ steps.cloud_agent.outputs.targeted_files }}'
+  );
+  assert.equal(
+    ciJobs.changes.outputs.cloud_agent_next_targeted_from_test_only,
+    '${{ steps.cloud_agent.outputs.targeted_from_test_only }}'
   );
   for (const part of [
     'unit-1',
@@ -2352,14 +2479,19 @@ test('the cloud-agent-next parts install the closures their suites read', () => 
     'other-pg-2',
     'other-pg-3',
   ]) {
-    assert.match(affected.run, new RegExp(`"${part}"`), `${part} is selected`);
+    assert.ok(CLOUD_AGENT_FULL_PARTS.includes(part), `${part} is selected`);
   }
-  assert.doesNotMatch(
-    affected.run,
-    /"workers-49"|"workers-50"/,
+  assert.ok(
+    !CLOUD_AGENT_FULL_PARTS.includes('workers-49') &&
+      !CLOUD_AGENT_FULL_PARTS.includes('workers-50'),
     'only the 48 worker shards are listed'
   );
-  assert.doesNotMatch(affected.run, /"wrapper-other"/, 'the unsharded wrapper-other part is gone');
+  assert.ok(
+    !CLOUD_AGENT_FULL_PARTS.includes('wrapper-other'),
+    'the unsharded wrapper-other part is gone'
+  );
+  assert.ok(!CLOUD_AGENT_FULL_PARTS.includes('unit'), 'the single unit part is gone');
+  assert.ok(!CLOUD_AGENT_FULL_PARTS.includes('other-pg'), 'the unsharded other-pg part is gone');
   const other = job.steps.find(step => step.name === 'Run the other wrapper tests');
   assert.equal(other.if, "startsWith(matrix.part, 'wrapper-other-')");
   assert.match(other.run, /find src -name '\*\.test\.ts' ! -name 'process\.test\.ts' \| sort/);
@@ -2367,10 +2499,8 @@ test('the cloud-agent-next parts install the closures their suites read', () => 
   assert.match(other.run, /bun test "\$\{files\[@\]\}"/);
 
   for (let shard = 1; shard <= 48; shard += 1) {
-    assert.match(affected.run, new RegExp(`"workers-${shard}"`), `workers-${shard} is selected`);
+    assert.ok(CLOUD_AGENT_FULL_PARTS.includes(`workers-${shard}`), `workers-${shard} is selected`);
   }
-  assert.doesNotMatch(affected.run, /"unit"/, 'the single unit part is gone');
-  assert.doesNotMatch(affected.run, /"other-pg"/, 'the unsharded other-pg part is gone');
   const workers = job.steps.find(step => step.name === 'Run cloud-agent-next Workers tests');
   assert.equal(workers.if, "startsWith(matrix.part, 'workers-')");
   assert.match(workers.run, /--shard="\$SHARD\/48"/);
@@ -6275,28 +6405,9 @@ test('cloud-agent-next keeps a standalone typecheck that covers its wrapper', ()
   assert.notEqual(combined.length, 0, 'a script typechecks the service and its wrapper');
 });
 
-test('cloud-agent-next parts select all for non-unit test-only files before unit shards', t => {
-  const ci = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');
-  const call = ci.indexOf('cloud_agent_next_parts=$(jq');
-  assert.notEqual(call, -1, 'ci.yml computes cloud_agent_next_parts with jq');
-  const start = ci.indexOf("'", call);
-  const end = ci.indexOf(`' <<< "$affected")`, start);
-  assert.notEqual(start, -1);
-  assert.notEqual(end, -1);
-  const program = ci.slice(start + 1, end);
-  const partsFor = affected => {
-    const result = spawnSync(
-      'jq',
-      ['-c', '--arg', 'changed', 'false', '--argjson', 'targeted', '[]', program],
-      { input: JSON.stringify(affected), encoding: 'utf8' }
-    );
-    if (result.error?.code === 'ENOENT') {
-      t.skip('jq not installed');
-      return null;
-    }
-    assert.equal(result.status, 0, result.stderr);
-    return JSON.parse(result.stdout);
-  };
+test('cloud-agent-next main push selects dependency parts from affected files', () => {
+  const partsFor = affected =>
+    planCloudAgentParts({ eventName: 'push', own: false, changed: false, affected });
   const envTest = 'services/cloud-agent-next/src/shared/environment-build-status.test.ts';
   const reportTest = 'services/cloud-agent-next/src/telemetry/report-consumer.glanceable.test.ts';
 
@@ -6311,24 +6422,23 @@ test('cloud-agent-next parts select all for non-unit test-only files before unit
       'services/cloud-agent-next/test/integration/scm-broker-parity.test.ts',
     ],
   });
-  if (gitToken === null) return;
-  assert.ok(gitToken.includes('workers-1'));
-  assert.ok(gitToken.includes('workers-48'));
-  assert.ok(gitToken.includes('wrapper-process'));
-  assert.ok(gitToken.includes('other-pg-3'));
+  assert.ok(gitToken.parts.includes('workers-1'));
+  assert.ok(gitToken.parts.includes('workers-48'));
+  assert.ok(gitToken.parts.includes('wrapper-process'));
+  assert.ok(gitToken.parts.includes('other-pg-3'));
 
   // An unrelated web edit names no cloud-agent-next package: only the
   // environment-build-status suite the scan reads runs, targeted.
-  assert.deepEqual(
-    partsFor({
-      full: false,
-      deploy_dirs: ['apps/web'],
-      packages: ['web'],
-      config_test_dirs: [],
-      test_only_files: [envTest],
-    }),
-    ['unit-targeted']
-  );
+  const webEdit = partsFor({
+    full: false,
+    deploy_dirs: ['apps/web'],
+    packages: ['web'],
+    config_test_dirs: [],
+    test_only_files: [envTest],
+  });
+  assert.deepEqual(webEdit.parts, ['unit-targeted']);
+  assert.deepEqual(webEdit.targetedFiles, [envTest]);
+  assert.equal(webEdit.targetedFromTestOnly, true);
 
   // A config-level trigger with only unit test files attributed runs the
   // full unit suite across shards, never a targeted subset.
@@ -6339,7 +6449,7 @@ test('cloud-agent-next parts select all for non-unit test-only files before unit
       packages: ['cloud-agent-next', 'web'],
       config_test_dirs: ['services/cloud-agent-next'],
       test_only_files: [envTest, reportTest],
-    }),
+    }).parts,
     ['unit-1', 'unit-2', 'unit-3', 'unit-4', 'unit-5', 'unit-6', 'unit-7', 'unit-8']
   );
 
@@ -6350,7 +6460,7 @@ test('cloud-agent-next parts select all for non-unit test-only files before unit
     packages: [],
     test_only_files: [envTest],
   });
-  assert.ok(full.includes('workers-48'));
+  assert.ok(full.parts.includes('workers-48'));
 });
 
 test('every workflow service container image is pinned to a digest', () => {

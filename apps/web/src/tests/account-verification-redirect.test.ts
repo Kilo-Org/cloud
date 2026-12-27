@@ -46,15 +46,10 @@ jest.mock('@/lib/stytch', () => ({
     mockHandleSignupPromotion(...args),
 }));
 
-// Mock the DB-backed campaign lookup. The page calls this to confirm that a
-// /c/<slug> callback refers to a real campaign before attributing the
-// signup; tests stub it per-case via `mockLookupCampaignBySlug`.
-const mockLookupCampaignBySlug = jest.fn<Promise<unknown>, [string]>();
+// Keep the pure campaign callback helpers real without loading server-only
+// modules in the test environment.
 jest.mock('@/lib/credit-campaigns', () => ({
-  // Re-export the pure helpers so `isCreditCampaignCallback` still runs in
-  // the page. Only the DB-touching function needs mocking.
   ...jest.requireActual('@/lib/credit-campaigns-shared'),
-  lookupCampaignBySlug: (slug: string) => mockLookupCampaignBySlug(slug),
 }));
 
 // Mock React components that aren't relevant to redirect testing
@@ -319,13 +314,7 @@ describe('account-verification redirect logic', () => {
   // award a signup bonus without completing the real flow.
   // ---------------------------------------------------------------
   describe('credit-campaign signupSource attribution', () => {
-    beforeEach(() => {
-      // Default: slug lookup succeeds with a minimal campaign stub. Tests
-      // that exercise the "dead callback" path override with null.
-      mockLookupCampaignBySlug.mockResolvedValue({ slug: 'mocked', id: 1 });
-    });
-
-    it('attributes a new user with callbackPath=/c/<slug> when campaign exists and strips the callback', async () => {
+    it('attributes a new user with callbackPath=/c/<slug> and strips the callback', async () => {
       // A /c/<slug> URL is a one-shot signup entry — once the bonus is
       // granted, sending the user back to /c/<slug> just shows them the
       // "for new accounts" message. Always strip the callback so they
@@ -338,7 +327,6 @@ describe('account-verification redirect logic', () => {
 
       const result = await runCompleteVerification(user, '/c/summit');
 
-      expect(mockLookupCampaignBySlug).toHaveBeenCalledWith('summit');
       expect(mockHandleSignupPromotion).toHaveBeenCalledWith(user, true, {
         kind: 'credit-campaign',
         slug: 'summit',
@@ -352,7 +340,6 @@ describe('account-verification redirect logic', () => {
 
       const result = await runCompleteVerification(user, '/c/summit');
 
-      expect(mockLookupCampaignBySlug).not.toHaveBeenCalled();
       expect(mockHandleSignupPromotion).toHaveBeenCalledWith(user, true, null);
       expect(result.redirectUrl).toBe('/get-started');
     });
@@ -369,11 +356,7 @@ describe('account-verification redirect logic', () => {
       });
     });
 
-    it('does NOT attribute when the slug format is valid but the campaign is not in DB', async () => {
-      // Prevents phantom `credit-campaign` analytics tags; strip still
-      // fires on the callback so signup lands on /get-started instead of
-      // the dead /c/<slug> URL.
-      mockLookupCampaignBySlug.mockResolvedValue(null);
+    it('forwards a valid campaign slug for the single promotion lookup and strips the callback', async () => {
       const user = makeUser({
         has_validation_stytch: null,
         customer_source: 'Reddit',
@@ -382,7 +365,10 @@ describe('account-verification redirect logic', () => {
 
       const result = await runCompleteVerification(user, '/c/doesnotexist');
 
-      expect(mockHandleSignupPromotion).toHaveBeenCalledWith(user, true, null);
+      expect(mockHandleSignupPromotion).toHaveBeenCalledWith(user, true, {
+        kind: 'credit-campaign',
+        slug: 'doesnotexist',
+      });
       expect(result.redirectUrl).toBe('/get-started');
     });
 

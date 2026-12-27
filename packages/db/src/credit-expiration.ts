@@ -540,6 +540,15 @@ export function computeExpiration(
   return { newTransactions, newBaselines };
 }
 export type CreditOwner = { type: 'user' | 'organization'; id: string };
+
+export function creditOwnerCondition(owner: CreditOwner) {
+  return owner.type === 'organization'
+    ? eq(creditTransactionsTable.organization_id, owner.id)
+    : and(
+        eq(creditTransactionsTable.kilo_user_id, owner.id),
+        isNull(creditTransactionsTable.organization_id)
+      );
+}
 export type CreditExpirationOwnerState = OrganizationForExpiration;
 
 export async function reconcileCreditExpirationsInTransaction(
@@ -577,13 +586,7 @@ export async function reconcileCreditExpirationsInTransaction(
     .where(eq(closures.original_transaction_id, creditTransactionsTable.id))
     .limit(1)
     .as('expired_credits');
-  const ownerCondition =
-    owner.type === 'user'
-      ? and(
-          eq(creditTransactionsTable.kilo_user_id, owner.id),
-          isNull(creditTransactionsTable.organization_id)
-        )
-      : eq(creditTransactionsTable.organization_id, owner.id);
+  const ownerCondition = creditOwnerCondition(owner);
   // Load never-expiring lots only when a lot is due: they matter only for
   // baseline propagation from usage claimed by due lots, and loading them on
   // every not-due scan would pull each owner's full positive history. The

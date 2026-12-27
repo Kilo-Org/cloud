@@ -7,7 +7,6 @@ import * as z from 'zod';
 import { REASONING_EFFORTS } from '@kilocode/app-shared/model-variants';
 import {
   AutoRouterSchema,
-  BenchmarkCatalogVariantsSchema,
   estimateRequestCostUsd,
   getReasoningVariantKeys,
   BenchmarkPairSchema,
@@ -54,15 +53,6 @@ import {
 
 const ScreeningModelSchema = BenchmarkModelCatalogSchema.shape.data.element.extend({
   autoRouting: z.unknown().optional(),
-  opencode: z
-    .object({
-      variants: z
-        .record(z.string(), BenchmarkCatalogVariantsSchema.valueType.passthrough())
-        .optional(),
-      reasoning_options: z.array(z.unknown()).nullable().catch(null).optional(),
-      ai_sdk_provider: z.string().nullable().catch(null).optional(),
-    })
-    .optional(),
 });
 export const ScreeningCatalogSchema = z.object({ data: z.array(ScreeningModelSchema) });
 type ScreeningModel = z.infer<typeof ScreeningModelSchema>;

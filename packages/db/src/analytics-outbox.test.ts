@@ -4,6 +4,7 @@ import type { SQL } from 'drizzle-orm';
 
 import { OUTBOX_PURGE_LIMIT, purgeExpired } from './analytics-outbox';
 import type { LedgerDatabase } from './operation-ledger';
+import { operation_ledgers } from './schema';
 
 type RecordedQuery = {
   kind: 'delete' | 'update';
@@ -74,7 +75,7 @@ function recordingPurgeDb(rowCounts: (number | null)[]) {
 
 describe('purgeExpired', () => {
   it('reports rowCount results without requesting returned UUID rows', async () => {
-    const recorder = recordingPurgeDb([3, 2, 1, 4]);
+    const recorder = recordingPurgeDb([3, 2, 0, 1, 4]);
 
     await expect(purgeExpired(recorder.db)).resolves.toEqual({
       outboxDeliveredPurged: 3,
@@ -83,14 +84,14 @@ describe('purgeExpired', () => {
     });
 
     expect(recorder.returningCalls).toBe(0);
-    expect(recorder.deleteCalls).toBe(3);
+    expect(recorder.deleteCalls).toBe(4);
     expect(recorder.updateCalls).toBe(1);
-    expect(recorder.queries).toHaveLength(4);
+    expect(recorder.queries).toHaveLength(5);
     expect(recorder.queries.every(query => !('returning' in query))).toBe(true);
   });
 
   it('returns zero for a count when node-postgres reports a null rowCount', async () => {
-    const recorder = recordingPurgeDb([null, 5, 0, null]);
+    const recorder = recordingPurgeDb([null, 5, 0, 0, null]);
 
     await expect(purgeExpired(recorder.db)).resolves.toEqual({
       outboxDeliveredPurged: 0,
@@ -101,7 +102,7 @@ describe('purgeExpired', () => {
   });
 
   it('keeps bounded literal-predicate purges in timestamp index order', async () => {
-    const recorder = recordingPurgeDb([1, 1, 0, 0]);
+    const recorder = recordingPurgeDb([1, 1, 0, 0, 0]);
 
     await purgeExpired(recorder.db);
 
@@ -122,13 +123,35 @@ describe('purgeExpired', () => {
   });
 
   it('clamps the purge limit to the bounded batch range', async () => {
-    const high = recordingPurgeDb([0, 0, 0, 0]);
+    const high = recordingPurgeDb([0, 0, 0, 0, 0]);
     await purgeExpired(high.db, OUTBOX_PURGE_LIMIT * 10);
     expect(high.queries[0]?.params).toContain(OUTBOX_PURGE_LIMIT);
 
-    const low = recordingPurgeDb([0, 0, 0, 0]);
+    const low = recordingPurgeDb([0, 0, 0, 0, 0]);
     await purgeExpired(low.db, 0);
     expect(low.queries[0]?.params).toContain(1);
     expect(low.queries[1]?.params).toContain(1);
+  });
+
+  it('deletes expired terminal non-sandbox ledger rows before the backstop', async () => {
+    const recorder = recordingPurgeDb([0, 0, 0, 0, 0]);
+
+    await purgeExpired(recorder.db);
+
+    const terminalDelete = recorder.queries[3];
+    if (!terminalDelete) throw new Error('expected terminal ledger delete query');
+    expect(terminalDelete.kind).toBe('delete');
+    expect(terminalDelete.table).toBe(operation_ledgers);
+    expect(terminalDelete.sql).toContain('<>');
+    expect(terminalDelete.sql).toContain("'sandbox_v1'");
+    expect(terminalDelete.sql).toMatch(/"status" in \(/i);
+    expect(terminalDelete.sql).toContain('"expires_at" < now()');
+    for (const status of ['completed', 'failed', 'no_op', 'interrupted', 'superseded']) {
+      expect(terminalDelete.params).toContain(status);
+    }
+
+    const backstop = recorder.queries[4];
+    expect(backstop?.kind).toBe('update');
+    expect(backstop?.table).toBe(operation_ledgers);
   });
 });

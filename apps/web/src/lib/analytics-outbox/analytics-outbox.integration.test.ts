@@ -5,7 +5,7 @@
  * in `packages/db/src/operation-ledger.ts`.
  */
 import { randomUUID } from 'crypto';
-import { eq, sql } from 'drizzle-orm';
+import { eq, inArray, sql } from 'drizzle-orm';
 
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -604,29 +604,77 @@ describe('analytics outbox (integration)', () => {
     expect(settledReconcile[0]?.status).toBe('failed');
     expect(settledReconcile[0]?.outcome_code).toBe(EXPIRED_UNSETTLED_OUTCOME_CODE);
     expect(untouched[0]?.status).toBe('admitted');
+
+    const nextPass = await purgeExpired(db);
+    expect(nextPass.expiredUnsettledLedgerSettled).toBe(0);
+    expect(
+      await db
+        .select()
+        .from(operation_ledgers)
+        .where(inArray(operation_ledgers.id, [expiredAdmitted.id, expiredReconcile.id]))
+    ).toHaveLength(0);
+    expect(
+      await db.select().from(operation_ledgers).where(eq(operation_ledgers.id, future.id))
+    ).toHaveLength(1);
   });
 
-  it('does not settle terminal ledger rows in the backstop', async () => {
+  it('purges expired terminal non-sandbox ledger rows and retains unexpired ones', async () => {
     const now = new Date();
     const leaseExpiresAt = new Date(now.getTime() + HOUR_MS).toISOString();
     const expiredAt = new Date(now.getTime() - DAY_MS).toISOString();
+    const futureExpiresAt = new Date(now.getTime() + DAY_MS).toISOString();
 
-    const [terminal] = await db
-      .insert(operation_ledgers)
-      .values({
-        operation_key: 'already-settled',
+    const expiredStatuses = ['completed', 'failed', 'no_op', 'interrupted', 'superseded'] as const;
+    await db.insert(operation_ledgers).values([
+      ...expiredStatuses.map(status => ({
+        operation_key: `expired-${status}`,
+        domain: 'session',
+        intent: 'create',
+        kilo_user_id: 'backstop-user',
+        taxonomy: 'safe-retry',
+        status,
+        lease_expires_at: leaseExpiresAt,
+        expires_at: expiredAt,
+      })),
+      {
+        operation_key: 'future-terminal',
         domain: 'session',
         intent: 'create',
         kilo_user_id: 'backstop-user',
         taxonomy: 'safe-retry',
         status: 'completed',
         outcome_code: 'ok',
-        settled_at: new Date(now.getTime() - HOUR_MS).toISOString(),
         lease_expires_at: leaseExpiresAt,
+        expires_at: futureExpiresAt,
+      },
+    ]);
+
+    const result = await purgeExpired(db);
+    expect(result.expiredUnsettledLedgerSettled).toBe(0);
+
+    const rows = await db.select().from(operation_ledgers).orderBy(operation_ledgers.operation_key);
+    expect(rows.map(row => row.operation_key)).toEqual(['future-terminal']);
+  });
+
+  it('preserves expired non-terminal generation-pinned session delete rows', async () => {
+    const now = new Date();
+    const expiredAt = new Date(now.getTime() - DAY_MS).toISOString();
+    const [pinned] = await db
+      .insert(operation_ledgers)
+      .values({
+        operation_key: 'pinned-session-delete',
+        domain: 'session',
+        intent: 'delete_workspace_session',
+        kilo_user_id: 'backstop-user',
+        taxonomy: 'safe-retry',
+        status: 'admitted',
+        lease_expires_at: expiredAt,
         expires_at: expiredAt,
+        organization_id: null,
+        canonical_result: { generation: randomUUID() },
       })
       .returning();
-    if (!terminal) throw new Error('Ledger fixture insert failed');
+    if (!pinned) throw new Error('Ledger fixture insert failed');
 
     const result = await purgeExpired(db);
     expect(result.expiredUnsettledLedgerSettled).toBe(0);
@@ -634,7 +682,8 @@ describe('analytics outbox (integration)', () => {
     const [row] = await db
       .select()
       .from(operation_ledgers)
-      .where(eq(operation_ledgers.id, terminal.id));
-    expect(row?.status).toBe('completed');
+      .where(eq(operation_ledgers.id, pinned.id));
+    expect(row?.status).toBe('admitted');
+    expect(row?.outcome_code).toBeNull();
   });
 });

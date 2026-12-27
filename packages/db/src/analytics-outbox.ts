@@ -17,10 +17,12 @@
  * mark from a sender whose claim was reclaimed and re-claimed is a no-op.
  *
  * `purgeExpired` enforces DEC-01 retention (delivered rows after 7 days,
- * failed rows after 30 days) and deletes expired `sandbox_v1` receipts without a live claim.
+ * failed rows after 30 days), deletes expired terminal ledger rows outside
+ * `sandbox_v1`, and deletes expired `sandbox_v1` receipts without a live claim.
  * The ledger backstop settles other non-terminal ledger rows past
  * `expires_at` as `failed` with `outcome_code:
- * 'expired_unsettled'` (operational residue, never a user outcome event).
+ * 'expired_unsettled'` (operational residue, never a user outcome event);
+ * those settled terminal rows are deleted on a later retention pass.
  *
  * Delivery is at-least-once; duplicates are possible only in the crash window
  * between send and mark, deduplicated by PostHog on the deterministic
@@ -33,6 +35,7 @@ import {
   GENERATION_PINNED_SESSION_DELETE_INTENTS,
   OPERATION_NON_TERMINAL_STATUSES,
   OPERATION_STATUS_FAILED,
+  OPERATION_TERMINAL_STATUSES,
   SESSION_DELETE_CANONICAL_KEYS,
   canonicalResultKeySql,
 } from './operation-ledger';
@@ -335,6 +338,7 @@ export async function reclaimStaleSendingEvents(
  * - deletes `delivered` outbox rows older than `OUTBOX_DELIVERED_RETENTION_DAYS` (7);
  * - deletes `failed` outbox rows older than `OUTBOX_FAILED_RETENTION_DAYS` (30);
  * - deletes expired `sandbox_v1` receipts without a live claim;
+ * - deletes expired terminal ledger rows outside `sandbox_v1`;
  * - settles expired non-terminal ledger rows without a dedicated reconciler
  *   as `failed` with `outcome_code: 'expired_unsettled'` and no outbox event.
  */
@@ -374,6 +378,16 @@ export async function purgeExpired(
       )
     )
   );
+
+  await database
+    .delete(operation_ledgers)
+    .where(
+      and(
+        sql`${operation_ledgers.domain} <> 'sandbox_v1'`,
+        inArray(operation_ledgers.status, OPERATION_TERMINAL_STATUSES),
+        sql`${operation_ledgers.expires_at} < now()`
+      )
+    );
 
   const backstop = await database
     .update(operation_ledgers)

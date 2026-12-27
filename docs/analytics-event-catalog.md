@@ -93,9 +93,13 @@ not a terminal outcome.
 ## Retention and deletion (DEC-01)
 
 - Ledger rows (`operation_ledgers`): expire 30 days after `admitted_at`.
+  The cron deletes expired terminal ledger rows outside `sandbox_v1` and
+  settles expired non-terminal ledger rows outside `sandbox_v1` as `failed`
+  (`expired_unsettled`, no outbox event); those settled rows are deleted on a
+  later pass. Expired non-terminal generation-pinned session delete rows stay
+  until runtime reconciliation completes.
 - Outbox rows (`analytics_event_outbox`): delivered rows purge after 7 days,
-  terminal-failed after 30 days. The cron purges both and settles expired
-  non-terminal ledger rows as `failed` (`expired_unsettled`, no outbox event).
+  terminal-failed after 30 days. The cron purges both.
 - User deletion: `softDeleteUser` in `apps/web/src/lib/user/index.ts` deletes
   `operation_ledgers` rows by `kilo_user_id` and `analytics_event_outbox`
   rows by `distinct_id` **before** email anonymization (the server outbox

@@ -11,6 +11,7 @@
 import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
+import { isLiveProcess } from './process-liveness.mjs';
 import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
@@ -363,7 +364,7 @@ function processesUsingDirectory(dir) {
   for (const entry of entries) {
     if (!/^\d+$/.test(entry)) continue;
     const pid = Number(entry);
-    if (pid === process.pid) continue;
+    if (pid === process.pid || !isLiveProcess(pid)) continue;
     let matched = false;
     try {
       const args = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0');

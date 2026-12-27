@@ -19,6 +19,7 @@ import type { PrivatePostgresSession } from '../../../../scripts/ci/private-post
 import {
   createRunSecrets,
   issuanceEnv,
+  PG_HBA_FILE_RULES_QUERY,
   run,
   runSuite,
   startPreflightedPostgres,
@@ -70,32 +71,13 @@ type FakePgOptions = {
   adminPassword?: string;
 };
 
-const PG_HBA_FILE_RULES_COLUMNS = new Set([
-  'rule_number',
-  'file_name',
-  'line_number',
-  'type',
-  'database',
-  'user_name',
-  'address',
-  'netmask',
-  'auth_method',
-  'options',
-  'error',
-]);
-
-function assertRealHbaColumns(sql: string): void {
-  const match = /\bselect\s+([\s\S]+?)\s+from\s+pg_hba_file_rules\b/i.exec(sql);
-  if (match === null) return;
-  for (const part of match[1].split(',')) {
-    const column = part.trim().split(/\s+/)[0]?.replaceAll('"', '');
-    if (column === undefined || column === '') continue;
-    if (!PG_HBA_FILE_RULES_COLUMNS.has(column)) {
-      const error = new Error(`column "${column}" does not exist`) as Error & { code?: string };
-      error.code = '42703';
-      throw error;
-    }
-  }
+function assertExportedHbaQuery(sql: string): void {
+  if (sql === PG_HBA_FILE_RULES_QUERY) return;
+  const error = new Error(
+    `preflight query does not match PG_HBA_FILE_RULES_QUERY: ${JSON.stringify(sql)}`
+  ) as Error & { code?: string };
+  error.code = '42703';
+  throw error;
 }
 
 function fakePgConnect(session: PrivatePostgresSession, options: FakePgOptions = {}) {
@@ -135,7 +117,7 @@ function fakePgConnect(session: PrivatePostgresSession, options: FakePgOptions =
       async query(sql: string) {
         queries.push(sql);
         if (sql.includes('pg_hba_file_rules')) {
-          assertRealHbaColumns(sql);
+          assertExportedHbaQuery(sql);
           return { rows: hba, rowCount: hba.length };
         }
         if (sql.includes('pg_roles') || sql.includes('pg_database')) {
@@ -360,7 +342,10 @@ describe('preflightPrivatePostgres', () => {
         ),
         error => {
           assert.equal((error as Error & { code?: string }).code, '42703');
-          assert.match((error as Error).message, /column "not_a_real_column" does not exist/);
+          assert.match(
+            (error as Error).message,
+            /preflight query does not match PG_HBA_FILE_RULES_QUERY/
+          );
           return true;
         }
       );
@@ -510,7 +495,7 @@ it('exits 143 and stops the server when the wrapper receives SIGTERM', async () 
   const marker = join(root, 'stopped');
   const script = `
 import fs from 'node:fs';
-import { registerSignalHandlers, runSuite } from ${JSON.stringify(
+import { PG_HBA_FILE_RULES_QUERY, registerSignalHandlers, runSuite } from ${JSON.stringify(
     pathToFileURL(fileURLToPath(new URL('../../scripts/ci-postgres.ts', import.meta.url).href)).href
   )};
 const root = ${JSON.stringify(root)};
@@ -540,8 +525,13 @@ const connect = config => {
       }
     },
     async query(sql) {
-      if (sql.includes('pg_hba_file_rules')) {
+      if (sql === PG_HBA_FILE_RULES_QUERY) {
         return { rows: [{ rule_number: 1, auth_method: 'scram-sha-256' }], rowCount: 1 };
+      }
+      if (sql.includes('pg_hba_file_rules')) {
+        const error = new Error('unexpected pg_hba_file_rules query');
+        error.code = '42703';
+        throw error;
       }
       if (sql.includes('pg_roles') || sql.includes('pg_database')) {
         return { rows: [], rowCount: 0 };
@@ -615,7 +605,7 @@ it('waits for startup to resolve and stops the server when signalled during star
   const release = join(root, 'release');
   const script = `
 import fs from 'node:fs';
-import { registerSignalHandlers, runSuite } from ${JSON.stringify(
+import { PG_HBA_FILE_RULES_QUERY, registerSignalHandlers, runSuite } from ${JSON.stringify(
     pathToFileURL(fileURLToPath(new URL('../../scripts/ci-postgres.ts', import.meta.url).href)).href
   )};
 const root = ${JSON.stringify(root)};
@@ -647,8 +637,13 @@ const connect = config => {
       }
     },
     async query(sql) {
-      if (sql.includes('pg_hba_file_rules')) {
+      if (sql === PG_HBA_FILE_RULES_QUERY) {
         return { rows: [{ rule_number: 1, auth_method: 'scram-sha-256' }], rowCount: 1 };
+      }
+      if (sql.includes('pg_hba_file_rules')) {
+        const error = new Error('unexpected pg_hba_file_rules query');
+        error.code = '42703';
+        throw error;
       }
       if (sql.includes('pg_roles') || sql.includes('pg_database')) {
         return { rows: [], rowCount: 0 };

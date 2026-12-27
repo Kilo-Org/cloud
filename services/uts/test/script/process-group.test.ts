@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { it } from 'vitest';
 import { processGroupAlive, stopProcessGroup } from '../../scripts/process-group';
@@ -152,25 +154,95 @@ import { spawn } from 'node:child_process';
 import { stopProcessGroup } from ${JSON.stringify(moduleUrl)};
 const leader = spawn('bash', ['-c', 'exit 0'], { detached: true, stdio: 'ignore' });
 await new Promise(resolve => leader.once('exit', resolve));
-const started = Date.now();
 await stopProcessGroup(leader.pid, Promise.resolve(), { termTimeoutMs: 6000, killTimeoutMs: 500 });
-console.log('inner=' + (Date.now() - started));
+const timeouts = process.getActiveResourcesInfo().filter(name => name === 'Timeout').length;
+console.log('timeouts=' + timeouts);
+process.exit(0);
 `;
-  const started = Date.now();
   const result = spawnSync(
     process.execPath,
     ['--import', 'tsx', '--input-type=module', '-e', script],
     {
       cwd: fileURLToPath(new URL('../..', import.meta.url).href),
       encoding: 'utf8',
-      timeout: 12_000,
+      timeout: 20_000,
     }
   );
-  const elapsed = Date.now() - started;
   assert.equal(result.status, 0, `stdout=${result.stdout} stderr=${result.stderr}`);
-  assert.match(result.stdout, /inner=\d+/);
+  const match = /timeouts=(\d+)/.exec(result.stdout);
   assert.ok(
-    elapsed < 4_000,
-    `the caller process exited after ${elapsed}ms; without clearing the losing timer it waits the full 6000ms deadline; stdout=${JSON.stringify(result.stdout)}`
+    match,
+    `stdout=${JSON.stringify(result.stdout)} stderr=${JSON.stringify(result.stderr)}`
   );
+  assert.equal(
+    Number(match[1]),
+    0,
+    `expected no pending Timeout resources after stopProcessGroup; stdout=${JSON.stringify(result.stdout)}`
+  );
+});
+
+function procState(pid: number): string {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+    const close = stat.lastIndexOf(')');
+    return close === -1 ? 'unknown' : stat.slice(close + 2, close + 3);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return 'gone';
+    throw error;
+  }
+}
+
+it('ignores an unreaped zombie group leader', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'process-group-zombie-'));
+  const pidFile = join(dir, 'zombie.pid');
+  const parent = spawn(
+    'python3',
+    [
+      '-c',
+      `import os, pathlib, time
+child = os.fork()
+if child == 0:
+    os.setsid()
+    os._exit(0)
+pathlib.Path(os.environ["ZOMBIE_PID_FILE"]).write_text(str(child))
+time.sleep(60)
+`,
+    ],
+    {
+      env: { ...process.env, ZOMBIE_PID_FILE: pidFile },
+      stdio: 'ignore',
+    }
+  );
+  try {
+    let raw = '';
+    const pidDeadline = Date.now() + 5_000;
+    while (Date.now() < pidDeadline) {
+      try {
+        raw = readFileSync(pidFile, 'utf8').trim();
+        if (/^[1-9]\d*$/.test(raw)) break;
+      } catch {
+        // The helper parent has not published the pid yet.
+      }
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    assert.match(raw, /^[1-9]\d*$/, 'helper parent recorded a positive zombie pid');
+    const pid = Number(raw);
+    let state = 'not read';
+    const zombieDeadline = Date.now() + 5_000;
+    while (Date.now() < zombieDeadline) {
+      state = procState(pid);
+      if (state === 'Z') break;
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    assert.equal(state, 'Z', `forked child ${pid} is a zombie; last state ${state}`);
+    assert.equal(
+      processGroupAlive(pid),
+      false,
+      'an unreaped zombie group leader does not keep the group alive'
+    );
+    await stopProcessGroup(pid, Promise.resolve(), { termTimeoutMs: 100, killTimeoutMs: 100 });
+  } finally {
+    parent.kill('SIGKILL');
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

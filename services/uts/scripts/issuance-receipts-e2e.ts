@@ -20,7 +20,7 @@ import { developmentScopes } from '../src/scopes/development-fixtures';
 import { isLoopbackHost } from './connection';
 import { dpopKey } from './dpop';
 import { localDatabaseUrl } from './e2e-store';
-import { applyCleanupResult, cleanupFailure, portLeftListening } from './issuance-cleanup';
+import { buildCleanupFailure, finalizeIssuanceRun, portLeftListening } from './issuance-cleanup';
 import { processGroupAlive, stopProcessGroup } from './process-group';
 import { registerStopSignals } from './register-stop-signals';
 
@@ -304,15 +304,15 @@ function beginCleanup(): Promise<void> {
       } catch (error) {
         errors.push(error instanceof Error ? error.message : String(error));
       }
-      const leftovers: string[] = [];
-      if (workerPid !== undefined && processGroupAlive(workerPid)) {
-        leftovers.push(`worker process group ${workerPid} is still running`);
-      }
-      for (const port of [Number(base.port), inspector]) {
-        if (await portLeftListening(port)) leftovers.push(`port ${port} is still listening`);
-      }
-      if (existsSync(persist)) leftovers.push(`persist directory ${persist} still exists`);
-      const failure = cleanupFailure(leftovers, errors);
+      const failure = await buildCleanupFailure({
+        workerPid,
+        ports: [Number(base.port), inspector],
+        persistDir: persist,
+        errors,
+        workerGroupAlive: processGroupAlive,
+        portListening: portLeftListening,
+        directoryExists: existsSync,
+      });
       if (failure !== undefined) throw failure;
     })();
   }
@@ -539,11 +539,5 @@ try {
 } catch (error) {
   if (!cancelled) runError = error;
 }
-let cleanupError: unknown;
-try {
-  await beginCleanup();
-} catch (error) {
-  cleanupError = error;
-}
-applyCleanupResult({ cancelled, runError, cleanupError });
+await finalizeIssuanceRun({ cancelled, runError, cleanup: beginCleanup() });
 if (cancelled) await new Promise(() => {});

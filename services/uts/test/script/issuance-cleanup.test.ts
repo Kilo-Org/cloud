@@ -5,7 +5,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { it } from 'vitest';
 import {
   applyCleanupResult,
+  buildCleanupFailure,
   cleanupFailure,
+  finalizeIssuanceRun,
   portLeftListening,
 } from '../../scripts/issuance-cleanup';
 
@@ -164,4 +166,52 @@ it('portLeftListening reports a real listener and a closed port', async () => {
     await new Promise<void>(resolve => server.close(() => resolve()));
   }
   assert.equal(await portLeftListening(address.port), false);
+});
+
+it('finalizeIssuanceRun reports leftover group, port and directory for a non-cancelled run and returns for a cancelled one', async () => {
+  const resources = {
+    workerPid: 4321,
+    ports: [9291, 9292],
+    persistDir: '/tmp/uts-persist',
+    errors: [],
+    workerGroupAlive: (pid: number) => pid === 4321,
+    portListening: async (port: number) => port === 9291,
+    directoryExists: (dir: string) => dir === '/tmp/uts-persist',
+  };
+  await assert.rejects(
+    finalizeIssuanceRun({
+      cancelled: false,
+      cleanup: buildCleanupFailure(resources).then(failure => {
+        if (failure !== undefined) throw failure;
+      }),
+    }),
+    error => {
+      assert.match((error as Error).message, /worker process group 4321 is still running/);
+      assert.match((error as Error).message, /port 9291 is still listening/);
+      assert.doesNotMatch((error as Error).message, /port 9292/);
+      assert.match((error as Error).message, /persist directory \/tmp\/uts-persist still exists/);
+      return true;
+    }
+  );
+  await assert.doesNotReject(
+    finalizeIssuanceRun({
+      cancelled: true,
+      cleanup: buildCleanupFailure(resources).then(failure => {
+        if (failure !== undefined) throw failure;
+      }),
+    })
+  );
+  await assert.doesNotReject(
+    finalizeIssuanceRun({
+      cancelled: false,
+      cleanup: buildCleanupFailure({
+        ...resources,
+        workerPid: undefined,
+        portListening: async () => false,
+        directoryExists: () => false,
+      }).then(failure => {
+        if (failure !== undefined) throw failure;
+      }),
+    })
+  );
 });

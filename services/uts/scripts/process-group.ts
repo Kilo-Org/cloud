@@ -1,12 +1,8 @@
 import { setTimeout as delay } from 'node:timers/promises';
+import { processGroupHasLiveMember } from '../../../scripts/ci/process-liveness.mjs';
 
 export function processGroupAlive(pid: number): boolean {
-  try {
-    process.kill(-pid, 0);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException)?.code !== 'ESRCH';
-  }
+  return processGroupHasLiveMember(pid);
 }
 
 export type StopProcessGroupOptions = {

@@ -60,3 +60,45 @@ export async function portLeftListening(
     await delay(50);
   }
 }
+
+export type CleanupResources = {
+  workerPid?: number;
+  ports: readonly number[];
+  persistDir: string;
+  errors: readonly string[];
+  workerGroupAlive: (pid: number) => boolean;
+  portListening: (port: number) => Promise<boolean>;
+  directoryExists: (dir: string) => boolean;
+};
+
+export async function buildCleanupFailure(resources: CleanupResources): Promise<Error | undefined> {
+  const leftovers: string[] = [];
+  if (resources.workerPid !== undefined && resources.workerGroupAlive(resources.workerPid)) {
+    leftovers.push(`worker process group ${resources.workerPid} is still running`);
+  }
+  for (const port of resources.ports) {
+    if (await resources.portListening(port)) leftovers.push(`port ${port} is still listening`);
+  }
+  if (resources.directoryExists(resources.persistDir)) {
+    leftovers.push(`persist directory ${resources.persistDir} still exists`);
+  }
+  return cleanupFailure(leftovers, resources.errors);
+}
+
+export async function finalizeIssuanceRun({
+  cancelled,
+  runError,
+  cleanup,
+}: {
+  cancelled: boolean;
+  runError?: unknown;
+  cleanup: Promise<void>;
+}): Promise<void> {
+  let cleanupError: unknown;
+  try {
+    await cleanup;
+  } catch (error) {
+    cleanupError = error;
+  }
+  applyCleanupResult({ cancelled, runError, cleanupError });
+}

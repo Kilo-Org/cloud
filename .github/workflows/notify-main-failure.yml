@@ -22,18 +22,23 @@ permissions: {}
 
 jobs:
   notify:
-    # Alert on watched pushes and scheduled mobile releases, variable syncs
-    # and secret scans. Manual failures are visible to the person who started them.
+    # An interrupted scheduled history scan also needs attention: unlike a
+    # superseded push, it has no replacement run until the next schedule.
     if: >-
       github.repository == 'Kilo-Org/cloud' &&
       github.ref == 'refs/heads/main' &&
-      github.event.workflow_run.conclusion == 'failure' &&
       (
-        github.event.workflow_run.event == 'push' ||
-        (github.event.workflow_run.event == 'schedule' &&
-        (github.event.workflow_run.name == 'kilo-app Release' ||
-        github.event.workflow_run.name == 'Sync Non-Secret Env Vars' ||
-        github.event.workflow_run.name == 'Secret Scanning'))
+        (github.event.workflow_run.event == 'push' &&
+         github.event.workflow_run.conclusion == 'failure') ||
+        (github.event.workflow_run.event == 'schedule' && (
+          (github.event.workflow_run.conclusion == 'failure' &&
+           (github.event.workflow_run.name == 'kilo-app Release' ||
+            github.event.workflow_run.name == 'Sync Non-Secret Env Vars')) ||
+          (github.event.workflow_run.name == 'Secret Scanning' &&
+           (github.event.workflow_run.conclusion == 'failure' ||
+            github.event.workflow_run.conclusion == 'cancelled' ||
+            github.event.workflow_run.conclusion == 'timed_out'))
+        ))
       ) &&
       github.event.workflow_run.head_branch == 'main' &&
       github.event.workflow_run.head_repository.full_name == github.repository

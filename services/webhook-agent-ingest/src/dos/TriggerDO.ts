@@ -13,9 +13,11 @@ import {
   hasExistingChatWorkspaceSettings,
   skipIfRunningUnsupported,
   supportsSkipIfRunning,
+  triggerActivationModeSchema,
   triggerChatIdSchema,
   triggerConfigSchema,
   webhookTriggerTargetSchema,
+  type TriggerActivationMode,
   type TriggerConfig as SharedTriggerConfig,
   type TriggerConfigResponse,
   type WebhookTriggerTarget,
@@ -177,7 +179,7 @@ type ConfigureInput = {
   condenseOnComplete?: boolean;
   skipIfRunning?: boolean;
   webhookAuth?: WebhookAuthInput;
-  activationMode?: 'webhook' | 'scheduled';
+  activationMode?: TriggerActivationMode;
   cronExpression?: string;
   cronTimezone?: string;
 };
@@ -563,7 +565,7 @@ export class TriggerDO extends DurableObject<Env> {
       skipIfRunning: record.skip_if_running === 1 && supportsSkipIfRunning(targetType),
       webhookAuthHeader: record.webhook_auth_header ?? undefined,
       webhookAuthSecretHash: record.webhook_auth_secret_hash ?? undefined,
-      activationMode: record.activation_mode === 'scheduled' ? 'scheduled' : 'webhook',
+      activationMode: triggerActivationModeSchema.catch('webhook').parse(record.activation_mode),
       cronExpression: record.cron_expression ?? null,
       cronTimezone: record.cron_timezone ?? 'UTC',
       lastScheduledAt: record.last_scheduled_at ?? null,

@@ -7,8 +7,12 @@ import {
   isActiveWebhookProcessStatus,
   TERMINAL_WEBHOOK_PROCESS_STATUSES,
   TRIGGER_PROMPT_TEMPLATE_MAX_LENGTH,
+  TRIGGER_ACTIVATION_MODES,
+  triggerActivationModeSchema,
   WEBHOOK_PROCESS_STATUSES,
   webhookProcessStatusSchema,
+  WEBHOOK_TRIGGER_TARGETS,
+  webhookTriggerTargetSchema,
   triggerConfigErrors,
   triggerConfigResponseSchema,
   triggerConfigSchema,
@@ -376,5 +380,26 @@ describe('webhook process status contract', () => {
       ...ACTIVE_WEBHOOK_PROCESS_STATUSES,
     ]);
     expect(isActiveWebhookProcessStatus(null)).toBe(false);
+  });
+});
+
+describe('webhook trigger contract', () => {
+  it('defines the canonical trigger target and activation mode tuples', () => {
+    expect(WEBHOOK_TRIGGER_TARGETS).toEqual(['cloud_agent', 'cloud_agent_chat', 'kiloclaw_chat']);
+    expect(TRIGGER_ACTIVATION_MODES).toEqual(['webhook', 'scheduled']);
+  });
+
+  it('validates targets and activation modes with the shared schemas', () => {
+    expect(webhookTriggerTargetSchema.options).toEqual([...WEBHOOK_TRIGGER_TARGETS]);
+    expect(triggerActivationModeSchema.options).toEqual([...TRIGGER_ACTIVATION_MODES]);
+    for (const target of WEBHOOK_TRIGGER_TARGETS) {
+      expect(webhookTriggerTargetSchema.parse(target)).toBe(target);
+    }
+    expect(webhookTriggerTargetSchema.safeParse('unknown').success).toBe(false);
+    for (const mode of TRIGGER_ACTIVATION_MODES) {
+      expect(triggerActivationModeSchema.parse(mode)).toBe(mode);
+    }
+    expect(triggerActivationModeSchema.safeParse('unknown').success).toBe(false);
+    expect(triggerActivationModeSchema.catch('webhook').parse('unknown')).toBe('webhook');
   });
 });

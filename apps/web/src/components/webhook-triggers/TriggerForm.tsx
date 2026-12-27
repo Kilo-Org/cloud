@@ -69,6 +69,8 @@ import {
   TRIGGER_PROMPT_TEMPLATE_MAX_LENGTH,
   triggerChatIdSchema,
   WEBHOOK_SECRET_LENGTH_MESSAGE,
+  type TriggerActivationMode,
+  type WebhookTriggerTarget,
 } from '@kilocode/worker-utils/webhook-trigger-target';
 import { ExistingChatField } from './ExistingChatField';
 import { TimezoneSelector } from './TimezoneSelector';
@@ -96,14 +98,14 @@ const TRIGGER_MODE_OPTIONS = [
   },
 ];
 
-type CloudAgentTarget = 'cloud_agent' | 'cloud_agent_chat';
+type CloudAgentTarget = Exclude<WebhookTriggerTarget, 'kiloclaw_chat'>;
 
 export type TriggerFormData = {
   triggerId: string;
   targetType?: CloudAgentTarget;
   cloudAgentSessionId?: ReturnType<typeof triggerChatIdSchema.parse>;
   runAsCreator?: boolean;
-  activationMode: 'webhook' | 'scheduled';
+  activationMode: TriggerActivationMode;
   cronExpression?: string;
   cronTimezone?: string;
   githubRepo?: string;
@@ -134,7 +136,7 @@ export type TriggerFormProps = {
     targetType?: CloudAgentTarget;
     cloudAgentSessionId?: string | null;
     executionUserId?: string | null;
-    activationMode?: 'webhook' | 'scheduled';
+    activationMode?: TriggerActivationMode;
     cronExpression?: string | null;
     cronTimezone?: string | null;
     githubRepo: string;
@@ -229,7 +231,7 @@ export function TriggerForm({
     : viewer.name || viewer.email || 'Your account';
 
   // Form state
-  const [activationMode, setActivationMode] = useState<'webhook' | 'scheduled'>(
+  const [activationMode, setActivationMode] = useState<TriggerActivationMode>(
     initialData?.activationMode ?? 'webhook'
   );
   const [cronExpression, setCronExpression] = useState(initialData?.cronExpression ?? '');

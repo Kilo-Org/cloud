@@ -24,7 +24,7 @@ import {
   thirdPartyConsents,
   thirdPartyGrantFamilies,
 } from '../db/schema';
-import { recentSignInInterval, subjectNotRevoked } from '../bff/session-queries';
+import { freshGateStepUp, subjectNotRevoked } from '../bff/session-queries';
 import { recordThirdPartyFamilyRevocations } from '../grants/end';
 import type { FeedEntry } from '../revocation/entries';
 import { feedEntriesOfTransaction } from '../revocation/store';
@@ -709,12 +709,7 @@ function identityStoreThirdPartyWithRunner(
         ? sql`EXISTS (
             SELECT 1
             FROM ${stepUps}
-            WHERE ${stepUps.accountId} = ${input.accountId}
-              AND ${stepUps.browserSessionId} = ${input.browserSessionId}
-              AND ${stepUps.deviceSessionId} IS NULL
-              AND ${stepUps.purpose} = 'gate'
-              AND ${stepUps.completedAt} > now() - ${recentSignInInterval}
-              AND ${stepUps.expiresAt} > now()
+            WHERE ${freshGateStepUp(input.accountId, input.browserSessionId)}
           )`
         : sql`false`;
       if (input.freshGateStepUp) {
@@ -822,16 +817,7 @@ function identityStoreThirdPartyWithRunner(
         const [row] = await db
           .select({ accountId: stepUps.accountId })
           .from(stepUps)
-          .where(
-            and(
-              eq(stepUps.accountId, accountId),
-              eq(stepUps.browserSessionId, browserSessionId),
-              isNull(stepUps.deviceSessionId),
-              eq(stepUps.purpose, 'gate'),
-              gt(stepUps.completedAt, sql`now() - ${recentSignInInterval}`),
-              gt(stepUps.expiresAt, sql`now()`)
-            )
-          )
+          .where(freshGateStepUp(accountId, browserSessionId))
           .limit(1);
         return row !== undefined;
       }),

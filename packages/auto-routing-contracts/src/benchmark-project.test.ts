@@ -46,10 +46,30 @@ import {
   BenchmarkPayerTypeSchema,
   BenchmarkUsageReceiptSchema,
   benchmarkCaseProtocolConfig,
+  exceedsUtf8ByteLimit,
   isBenchmarkCaseStopReason,
 } from './benchmark-inference';
 
 const ROUTER_ID = '6f1c2f3a-1111-4a2b-8c3d-4e5f60718293';
+
+describe('exceedsUtf8ByteLimit', () => {
+  it('matches TextEncoder at and around each UTF-8 encoding width', () => {
+    expect(exceedsUtf8ByteLimit('', 0)).toBe(false);
+    for (const value of [
+      'a',
+      '\u00e9',
+      '\u20ac',
+      '\u{1f600}',
+      '\ud800',
+      '\udc00',
+      '\ud83d\u{1f600}',
+    ]) {
+      const bytes = new TextEncoder().encode(value).byteLength;
+      expect(exceedsUtf8ByteLimit(value, bytes)).toBe(false);
+      expect(exceedsUtf8ByteLimit(value, bytes - 1)).toBe(true);
+    }
+  });
+});
 
 describe('benchmark inference wire contract', () => {
   it('keeps the case-stop header and reasons canonical', () => {

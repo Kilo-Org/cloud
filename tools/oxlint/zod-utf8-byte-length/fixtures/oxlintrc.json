@@ -1,0 +1,7 @@
+{
+  "jsPlugins": [{ "name": "zod-utf8-byte-length", "specifier": "../index.ts" }],
+  "categories": { "correctness": "off" },
+  "rules": {
+    "zod-utf8-byte-length/require-utf8-byte-length": "error"
+  }
+}

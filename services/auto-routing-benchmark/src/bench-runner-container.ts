@@ -14,6 +14,7 @@ import {
   BenchmarkInferenceApiSchema,
   DEFAULT_BENCHMARK_ORG_ID,
   benchmarkCaseProtocolConfig,
+  exceedsUtf8ByteLimit,
 } from '@kilocode/auto-routing-contracts';
 import * as z from 'zod';
 import { withCallerCancellation } from './caller-cancellation';
@@ -88,7 +89,10 @@ const ProbeRequestSchema = z.object({
   execution: PaidCaseGenerationSchema,
   endpoint: BenchmarkInferenceApiSchema,
   inference: CaseInferenceSchema,
-  body: z.string().max(BENCHMARK_PROBE_BODY_MAX_BYTES),
+  body: z
+    .string()
+    .max(BENCHMARK_PROBE_BODY_MAX_BYTES)
+    .refine(value => !exceedsUtf8ByteLimit(value, BENCHMARK_PROBE_BODY_MAX_BYTES)),
   timeoutMs: z
     .number()
     .int()

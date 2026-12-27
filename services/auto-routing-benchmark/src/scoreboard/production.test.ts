@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 import {
   AUTO_MODEL_ALLOWLIST,
   estimateShadowMetrics,
+  PRODUCTION_AGGREGATE_COLUMNS,
   productionAggregateQuery,
   ShadowDecisionGroupSchema,
   shadowOutcomesQuery,
@@ -155,6 +156,16 @@ describe('productionAggregateQuery', () => {
       'sum(usage.cache_hit_tokens)::double precision / nullif(sum(usage.input_tokens), 0) AS cache_share'
     );
     expect(aggregateSql.trim()).toMatch(/ROLLBACK;$/);
+  });
+
+  it('emits SELECT aliases matching the canonical aggregate column order', () => {
+    const aggregateSql = productionAggregateQuery(window);
+    const selectBlock = aggregateSql.slice(
+      aggregateSql.indexOf('SELECT\n'),
+      aggregateSql.indexOf('\nFROM microdollar_usage_metadata')
+    );
+    const aliases = [...selectBlock.matchAll(/ AS (\w+)(?:,|\n|$)/g)].map(match => match[1]);
+    expect(aliases).toEqual([...PRODUCTION_AGGREGATE_COLUMNS]);
   });
 
   it('keeps SQL string quoting and escaping for window bounds unchanged', () => {

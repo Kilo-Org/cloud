@@ -3,7 +3,7 @@ declare function parseTimestamp(value: string | null | undefined): Date;
 declare const capturedAt: string;
 declare const dataUpdatedAt: number;
 declare const errorUpdatedAt: number;
-declare const checkedAt: number;
+declare const checkedAtMs: number;
 declare const staleAt: number;
 declare const confirmedAt: number;
 declare const someDate: Date;
@@ -17,7 +17,7 @@ export const validConstructs = () => [
   new Date(2026, 0, 1),
   new Date(dataUpdatedAt),
   new Date(errorUpdatedAt),
-  new Date(checkedAt),
+  new Date(checkedAtMs),
   new Date(staleAt),
   new Date(confirmedAt),
   new Date(someDate),

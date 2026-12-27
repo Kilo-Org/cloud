@@ -3,16 +3,19 @@ import type { ESTree } from '@oxlint/plugins';
 
 import { isDateObject, memberPropertyName, unwrap } from './no-date-parse.ts';
 
-const EPOCH_MS_FIELD_NAMES = new Set([
-  'dataUpdatedAt',
-  'errorUpdatedAt',
-  'checkedAt',
-  'staleAt',
-  'confirmedAt',
+const EPOCH_MS_FIELD_NAMES = new Set(['dataUpdatedAt', 'errorUpdatedAt', 'staleAt', 'confirmedAt']);
+
+const DATE_ONLY_FIELD_NAMES = new Set([
+  'retiresOn',
+  'retires_on',
+  'expiryDate',
+  'expiry_date',
+  'inviteDate',
+  'invite_date',
 ]);
 
 const TIMESTAMP_FIELD_PATTERN =
-  /^(?:[a-z][A-Za-z0-9]*At|[a-z][a-z0-9_]*_at|statusSince|status_since)$/;
+  /^(?:[a-z][A-Za-z0-9_]*(?:At|On|Timestamp)|[a-z][A-Za-z0-9_]*(?:_at|_date|_timestamp)|statusSince|status_since|timestamp)$/;
 
 function timestampFieldName(expression: ESTree.Expression): string | null {
   const target = unwrap(expression);
@@ -30,7 +33,7 @@ function isBackendTimestampField(expression: ESTree.Expression): boolean {
   if (name === null || EPOCH_MS_FIELD_NAMES.has(name)) {
     return false;
   }
-  return TIMESTAMP_FIELD_PATTERN.test(name);
+  return DATE_ONLY_FIELD_NAMES.has(name) || TIMESTAMP_FIELD_PATTERN.test(name);
 }
 
 /**

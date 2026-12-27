@@ -103,7 +103,7 @@ test('reports direct new Date calls on backend timestamp fields', async () => {
       .sort((left, right) => left - right),
     expected
   );
-  assert.equal(expected.length, 10);
+  assert.equal(expected.length, 18);
   assert.equal(exitCode, 1);
 });
 

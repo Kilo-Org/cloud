@@ -285,14 +285,14 @@ export function endAllSessionCards(): void {
 /** Update the followed notifications from the foreground tray. */
 export function syncFollowedSessionCards(
   rows: readonly SessionLiveActivityRow[],
-  checkedAt: number = Date.now()
+  checkedAtMs: number = Date.now()
 ): void {
   // Every publish is a chance to land a registration a network failure left pending.
   void retryAndroidSessionTokens();
   if (followed.size === 0) {
     return;
   }
-  const updatedAt = new Date(checkedAt).toISOString();
+  const updatedAt = new Date(checkedAtMs).toISOString();
   for (const [sessionId, stored] of followed) {
     const row = rows.find(candidate => candidate.id === sessionId);
     if (row !== undefined) {

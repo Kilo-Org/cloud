@@ -78,7 +78,15 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
   // Same normalization as parseTimestamp() in @/lib/utils, inlined because the
   // widget process cannot import app helpers. Hermes cannot reliably parse
   // PostgreSQL timestamps or date-only strings through the Date constructor.
-  const parseWidgetTimestamp = (value: string): Date => {
+  const parseWidgetTimestamp = (value: unknown): Date => {
+    // eslint-disable-next-line anti-slop/no-runtime-typeof -- the widget process renders raw pushed content state, not the typed props
+    if (typeof value === 'number') {
+      return new Date(value);
+    }
+    // eslint-disable-next-line anti-slop/no-runtime-typeof -- the widget process renders raw pushed content state, not the typed props
+    if (typeof value !== 'string' || value.length === 0) {
+      return new Date(Number.NaN);
+    }
     if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
       const year = Number(value.slice(0, 4));
       const month = Number(value.slice(5, 7));

@@ -332,12 +332,12 @@ export function endAllSessionCards(): void {
  */
 export function syncFollowedSessionCards(
   rows: readonly SessionLiveActivityRow[],
-  checkedAt: number = Date.now()
+  checkedAtMs: number = Date.now()
 ): void {
   if (cards.size === 0) {
     return;
   }
-  const updatedAt = new Date(checkedAt > 0 ? checkedAt : Date.now()).toISOString();
+  const updatedAt = new Date(checkedAtMs > 0 ? checkedAtMs : Date.now()).toISOString();
   for (const [sessionId, activity] of cards) {
     const row = rows.find(candidate => candidate.id === sessionId);
     const current = activity.getProps();

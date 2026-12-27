@@ -1,4 +1,9 @@
-import type { NormalizedClassifierInput } from '@kilocode/auto-routing-contracts';
+import {
+  classifierPromptPrefix,
+  SYSTEM_PROMPT_PREFIX_MAX_LENGTH,
+  USER_PROMPT_PREFIX_MAX_LENGTH,
+  type NormalizedClassifierInput,
+} from '@kilocode/auto-routing-contracts';
 
 // Identity scheme for the decision cache: which conversation a mirrored
 // request belongs to, and which exact classifier input it carries. Owning
@@ -55,10 +60,13 @@ export async function computeContentHashes(
   const stableFields = [
     input.apiKind,
     input.hasTools,
-    input.systemPromptPrefix?.slice(0, 200) ?? '',
-    input.userPromptPrefix?.slice(0, 800) ?? '',
+    classifierPromptPrefix(input.systemPromptPrefix, SYSTEM_PROMPT_PREFIX_MAX_LENGTH) ?? '',
+    classifierPromptPrefix(input.userPromptPrefix, USER_PROMPT_PREFIX_MAX_LENGTH) ?? '',
   ];
-  const exactFields = [...stableFields, input.latestUserPromptPrefix?.slice(0, 800) ?? ''];
+  const exactFields = [
+    ...stableFields,
+    classifierPromptPrefix(input.latestUserPromptPrefix, USER_PROMPT_PREFIX_MAX_LENGTH) ?? '',
+  ];
   const [loose, exact] = await Promise.all([
     sha256Hex16(JSON.stringify(stableFields)),
     sha256Hex16(JSON.stringify([...exactFields, messageCountBucket(input.messageCount)])),

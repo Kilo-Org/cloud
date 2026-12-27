@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the Language row's cross-mode and loading states share this screen's harness. */
 import { act } from '@/test/renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -10,6 +11,8 @@ import {
   mountVoiceInputSettingsScreen,
   unmountVoiceInputSettingsScreen,
 } from '@/components/voice-input-settings-screen.test-helpers';
+import { __resetVoiceInputLanguageTagCacheForTests } from '@/lib/voice-input/voice-input-language';
+import { waitFor } from '@/test/render-with-providers';
 import { expectRenderedSettingsTargets } from '@/test/settings-search-targets';
 
 type SelectionStatus = 'off' | 'loading' | 'error' | 'empty' | 'unavailable' | 'ready';
@@ -45,6 +48,13 @@ const selection = vi.hoisted(() => ({ current: emptySelection() }));
 const selectionArgs = vi.hoisted(() => ({ organizationId: undefined as string | undefined }));
 const organization = vi.hoisted(() => ({ organizationId: 'org-1' as string | null }));
 const voiceLanguage = vi.hoisted(() => ({ chosen: null as string | null, loaded: true }));
+type LocaleLists = { locales: string[]; installedLocales: string[] };
+const getSupportedLocalesMock = vi.hoisted(() =>
+  vi.fn<() => Promise<LocaleLists>>().mockResolvedValue({
+    locales: [],
+    installedLocales: [],
+  })
+);
 
 vi.mock('@/lib/haptics', () => ({ selectionHaptic: vi.fn() }));
 vi.mock('react-native', () => ({
@@ -86,7 +96,7 @@ vi.mock('expo-localization', () => ({
   getLocales: () => [{ languageTag: 'en-US' }],
 }));
 vi.mock('expo-speech-recognition', () => ({
-  ExpoSpeechRecognitionModule: { getSupportedLocales: vi.fn() },
+  ExpoSpeechRecognitionModule: { getSupportedLocales: getSupportedLocalesMock },
 }));
 vi.mock('@/lib/voice-input/voice-input-language-preference', () => ({
   useVoiceInputLanguage: () => voiceLanguage.chosen,
@@ -118,6 +128,8 @@ function setSelection(patch: Partial<SelectionState>): void {
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.resetAllMocks();
+  __resetVoiceInputLanguageTagCacheForTests();
+  getSupportedLocalesMock.mockResolvedValue({ locales: [], installedLocales: [] });
   gatewayTranscription.enabled = false;
   gatewayTranscription.hasLoaded = true;
   organization.organizationId = 'org-1';
@@ -309,6 +321,9 @@ describe('VoiceInputSettingsScreen', () => {
     voiceLanguage.chosen = chosen;
     voiceLanguage.loaded = loaded;
     const renderer = await mountVoiceInputSettingsScreen();
+    await waitFor(
+      () => findConfigureRow(renderer, 'Language').props.subtitle === expected.subtitle
+    );
 
     const row = findConfigureRow(renderer, 'Language');
     expect(row.props).toMatchObject(expected);
@@ -318,6 +333,117 @@ describe('VoiceInputSettingsScreen', () => {
       });
       expect(push).toHaveBeenCalledWith('/(app)/voice-language-picker');
     }
+  });
+
+  it('names the device locale the picker selects for a stored gateway tag', async () => {
+    voiceLanguage.chosen = 'zh-Hans';
+    getSupportedLocalesMock.mockResolvedValue({
+      locales: ['cmn-Hant-TW'],
+      installedLocales: [],
+    });
+    const renderer = await mountVoiceInputSettingsScreen();
+    await waitFor(() => findConfigureRow(renderer, 'Language').props.subtitle === '繁體中文');
+
+    expect(findConfigureRow(renderer, 'Language').props).toMatchObject({
+      subtitle: '繁體中文',
+      disabled: false,
+    });
+  });
+
+  it('shows Automatic in gateway mode for a stored tag with no matching app language', async () => {
+    gatewayTranscription.enabled = true;
+    voiceLanguage.chosen = 'tl-PH';
+    const renderer = await mountVoiceInputSettingsScreen();
+
+    expect(findConfigureRow(renderer, 'Language').props).toMatchObject({
+      subtitle: 'Automatic',
+      disabled: false,
+    });
+    expect(getSupportedLocalesMock).not.toHaveBeenCalled();
+  });
+
+  it('names the app language the picker selects for a stored device locale in gateway mode', async () => {
+    gatewayTranscription.enabled = true;
+    voiceLanguage.chosen = 'de-DE';
+    const renderer = await mountVoiceInputSettingsScreen();
+
+    expect(findConfigureRow(renderer, 'Language').props).toMatchObject({
+      subtitle: 'Deutsch',
+      disabled: false,
+    });
+    expect(getSupportedLocalesMock).not.toHaveBeenCalled();
+  });
+
+  it('shows the loading caption while reconciling an explicit choice against device locales', async () => {
+    voiceLanguage.chosen = 'zh-Hans';
+    let resolveLocales: (value: LocaleLists) => void = () => undefined;
+    const pendingLocales = new Promise<LocaleLists>(resolve => {
+      resolveLocales = resolve;
+    });
+    getSupportedLocalesMock.mockImplementation(() => pendingLocales);
+    const renderer = await mountVoiceInputSettingsScreen();
+
+    expect(findConfigureRow(renderer, 'Language').props).toMatchObject({
+      subtitle: 'Loading…',
+      disabled: false,
+    });
+
+    await act(async () => {
+      resolveLocales({ locales: ['cmn-Hant-TW'], installedLocales: [] });
+      await Promise.resolve();
+    });
+    await waitFor(() => findConfigureRow(renderer, 'Language').props.subtitle === '繁體中文');
+    expect(findConfigureRow(renderer, 'Language').props).toMatchObject({
+      subtitle: '繁體中文',
+      disabled: false,
+    });
+  });
+
+  it('shows Automatic for the Automatic choice while device locales load', async () => {
+    voiceLanguage.chosen = null;
+    getSupportedLocalesMock.mockImplementation(() => new Promise<LocaleLists>(() => undefined));
+    const renderer = await mountVoiceInputSettingsScreen();
+
+    expect(findConfigureRow(renderer, 'Language').props).toMatchObject({
+      subtitle: 'Automatic',
+      disabled: false,
+    });
+  });
+
+  it('keeps an explicit stored tag named as stored when the device locale probe rejects', async () => {
+    voiceLanguage.chosen = 'zh-Hans';
+    getSupportedLocalesMock.mockRejectedValue(new Error('service unavailable'));
+    const renderer = await mountVoiceInputSettingsScreen();
+    await waitFor(() => findConfigureRow(renderer, 'Language').props.subtitle === '简体中文');
+
+    expect(findConfigureRow(renderer, 'Language').props).toMatchObject({
+      subtitle: '简体中文',
+      disabled: false,
+    });
+  });
+
+  it('keeps an explicit stored tag named as stored when the device locale list is empty', async () => {
+    voiceLanguage.chosen = 'zh-Hans';
+    getSupportedLocalesMock.mockResolvedValue({ locales: [], installedLocales: [] });
+    const renderer = await mountVoiceInputSettingsScreen();
+    await waitFor(() => findConfigureRow(renderer, 'Language').props.subtitle === '简体中文');
+
+    expect(findConfigureRow(renderer, 'Language').props).toMatchObject({
+      subtitle: '简体中文',
+      disabled: false,
+    });
+  });
+
+  it('keeps the language row loading and disabled while the gateway preference has not settled', async () => {
+    gatewayTranscription.hasLoaded = false;
+    voiceLanguage.chosen = 'de-DE';
+    const renderer = await mountVoiceInputSettingsScreen();
+
+    expect(findConfigureRow(renderer, 'Language').props).toMatchObject({
+      subtitle: 'Loading…',
+      disabled: true,
+    });
+    expect(getSupportedLocalesMock).not.toHaveBeenCalled();
   });
 
   it('renders the voice testing field below the model states', async () => {

@@ -1,5 +1,7 @@
+import { sessionSyncTenantSchema as canonicalSessionSyncTenantSchema } from '@kilocode/session-ingest-contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { sessionSyncTenantSchema } from './session-sync-internal-contract';
 import {
   createSessionSyncInternalClient,
   type SessionSyncInternalClientConfig,
@@ -242,6 +244,31 @@ describe('Session Sync internal client', () => {
         sessionIds: ['ses_1'],
       })
     ).resolves.toMatchObject({ ok: false, code: 'invalid_response' });
+  });
+
+  it('reuses the canonical Session Sync tenant schema', () => {
+    expect(sessionSyncTenantSchema).toBe(canonicalSessionSyncTenantSchema);
+  });
+
+  it('rejects malformed tenant identifiers in summary responses', async () => {
+    const invalidOrganizationTenant = {
+      ...summary,
+      tenant: { type: 'organization' as const, id: 'organization-1' },
+    };
+    const overlongUserTenant = {
+      ...summary,
+      tenant: { type: 'user' as const, id: 'u'.repeat(257) },
+    };
+    for (const malformedSummary of [invalidOrganizationTenant, overlongUserTenant]) {
+      const { api } = client(Response.json({ summaries: [malformedSummary] }));
+      await expect(
+        api.getSessionSummaries('user-1', {
+          version: 1,
+          tenant: principal.tenant,
+          sessionIds: ['ses_1'],
+        })
+      ).resolves.toMatchObject({ ok: false, code: 'invalid_response' });
+    }
   });
 
   it('classifies post-header body disconnects and timeouts as transport/timeout errors, not invalid_response', async () => {

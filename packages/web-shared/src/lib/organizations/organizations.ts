@@ -77,6 +77,7 @@ import {
   resolveEffectiveOrganizationSsoPolicy,
 } from './organization-sso-policy';
 import { invalidateOrganizationSsoPolicyCache } from './organization-sso-policy-cache';
+import { invalidateOpenAiChatGptConnectorCache } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/connector-cache';
 import { isSeatConsumingRoleSql } from './seat-roles';
 import { defaultOrganizationOrderBy, isSalesDemoSettings } from './sales-demo-settings';
 import { loadEffectiveMembershipRows } from './effective-membership';
@@ -1066,6 +1067,12 @@ export class OrganizationRoleUpdateLimitError extends Error {
   }
 }
 
+/**
+ * Updates an organization role or invitation. A caller that supplies `tx` owns
+ * the commit boundary: when the result reports a membership update it carries
+ * `postCommitInvalidation`, which the caller runs after committing so cached
+ * shared-services connector checks observe the new role.
+ */
 export async function updateUserRoleInOrganization(
   organizationId: Organization['id'],
   userId: User['id'],
@@ -1088,6 +1095,7 @@ export async function updateUserRoleInOrganization(
   updated: 'membership' | 'invitation' | 'none';
   revokedChildOrganizationIds?: Organization['id'][];
   destroyedInstances?: { instanceId: string; sandboxId: string }[];
+  postCommitInvalidation?: () => void;
 }> {
   const memberWhere = and(
     eq(organization_memberships.organization_id, organizationId),
@@ -1439,7 +1447,15 @@ export async function updateUserRoleInOrganization(
     return { success: false, updated: 'none' };
   };
 
-  if (options?.tx) return run(options.tx);
+  if (options?.tx) {
+    const result = await run(options.tx);
+    return result.updated === 'membership'
+      ? {
+          ...result,
+          postCommitInvalidation: () => invalidateOpenAiChatGptConnectorCache(userId),
+        }
+      : result;
+  }
   if (await requiresWebAuthorityHold(userId)) {
     // Only a demotion owes the enrolled subject an event; a plan without one falls through to the
     // ordinary writer, whose enqueue still refuses a demotion that appears after this read.
@@ -1470,9 +1486,14 @@ export async function updateUserRoleInOrganization(
         return { value, effects };
       },
     });
-    if (demoted) return demoted;
+    if (demoted) {
+      if (demoted.updated === 'membership') invalidateOpenAiChatGptConnectorCache(userId);
+      return demoted;
+    }
   }
-  return withWebAuthorityWriter(tx => run(tx));
+  const result = await withWebAuthorityWriter(tx => run(tx));
+  if (result.updated === 'membership') invalidateOpenAiChatGptConnectorCache(userId);
+  return result;
 }
 
 /**

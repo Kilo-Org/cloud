@@ -12,6 +12,7 @@ import {
 } from '@kilocode/db/schema';
 import { eq, and, lt, isNull, gt, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
+import { isUniqueViolation } from '@/lib/db-errors';
 import {
   appAttestClientDataHash,
   verifyAppleAttestation,
@@ -644,17 +645,6 @@ async function consolidateAttestedKeyRows(
     );
   await deleteAttestedKeyDuplicates(executor, rows, target.key_id, platform);
   return canonicalKeyId;
-}
-
-/** Whether `error` (or a cause it wraps) is a Postgres unique violation. */
-function isUniqueViolation(error: unknown): boolean {
-  let current: unknown = error;
-  while (current !== null && typeof current === 'object') {
-    if ('code' in current && current.code === '23505') return true;
-    if (!('cause' in current)) return false;
-    current = current.cause;
-  }
-  return false;
 }
 
 /**

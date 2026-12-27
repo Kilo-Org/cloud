@@ -506,8 +506,27 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
   /** Cleanup delay after review completion (7 days) */
   private static readonly CLEANUP_DELAY_MS = 7 * 24 * 60 * 60 * 1000;
 
-  /** Fallback alarm for queued reviews accepted by the Worker but not run via waitUntil. */
-  private static readonly RUN_REVIEW_FALLBACK_DELAY_MS = 30_000;
+  /**
+   * When a stored terminal review becomes eligible for cleanup. Deriving the deadline from
+   * the persisted completion time keeps an alarm retry from deleting the review early when
+   * scheduling the cleanup alarm failed. A missing or unparseable `completedAt` falls back
+   * to the required `updatedAt`; if neither parses, the review is treated as already due so
+   * credentials are not retained indefinitely.
+   */
+  private static cleanupDueAt(state: Pick<CodeReview, 'completedAt' | 'updatedAt'>): number {
+    const timestamps = [state.completedAt, state.updatedAt];
+    for (const timestamp of timestamps) {
+      if (!timestamp) continue;
+      const timestampMs = Date.parse(timestamp);
+      if (Number.isFinite(timestampMs)) {
+        return timestampMs + CodeReviewOrchestrator.CLEANUP_DELAY_MS;
+      }
+    }
+    return 0;
+  }
+
+  /** Default delay before a queued review starts on its durable alarm. */
+  private static readonly RUN_REVIEW_DELAY_MS = 0;
 
   /** Jitter range before automatic infra retries start a fresh cloud-agent-next session. */
   private static readonly AUTO_RETRY_MIN_DELAY_MS = 2 * 60_000;
@@ -701,6 +720,26 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
         this.state.status === 'failed' ||
         this.state.status === 'cancelled'
       ) {
+        const cleanupDueAt = CodeReviewOrchestrator.cleanupDueAt(this.state);
+        if (Date.now() < cleanupDueAt) {
+          // A retried alarm can reload a persisted terminal review before the cleanup delay
+          // elapses (for example after a failed cleanup re-arm). Keep the stored review and
+          // reschedule instead of deleting it early.
+          const scheduledAlarm = await this.ctx.storage.getAlarm();
+          if (scheduledAlarm === null || scheduledAlarm < cleanupDueAt) {
+            await this.ctx.storage.setAlarm(cleanupDueAt);
+          }
+          console.warn(
+            '[CodeReviewOrchestrator] Deferred terminal cleanup until cleanup delay elapses',
+            {
+              reviewId: this.state.reviewId,
+              status: this.state.status,
+              cleanupAt: new Date(cleanupDueAt).toISOString(),
+            }
+          );
+          return;
+        }
+
         // Cleanup: Delete all DO storage after 7 days
         console.log('[CodeReviewOrchestrator] Cleaning up completed review', {
           reviewId: this.state.reviewId,
@@ -715,7 +754,45 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
           reviewId: this.state.reviewId,
           ...traceLogFields(this.state.traceContext),
         });
-        await this.runReview();
+        try {
+          await this.runReview();
+        } catch (error) {
+          // Only a review that is still queued can make progress on a runtime alarm retry.
+          // If runReview persisted a terminal state before throwing (for example, a failed
+          // DB status callback), a retried alarm would take the cleanup branch and delete
+          // the review well before CLEANUP_DELAY_MS instead of retrying that write.
+          const failedState = this.reviewState;
+          if (failedState && failedState.status !== 'queued') {
+            // updateStatus() and setLocalTerminalStateFromDB() persist the terminal state before
+            // scheduling cleanup, so a setAlarm() failure leaves a terminal review with no alarm.
+            // Re-arm cleanup before suppressing the error; a failed re-arm still propagates so
+            // the runtime retries instead of retaining the stored review indefinitely.
+            if (isTerminalStatus(failedState.status)) {
+              const scheduledAlarm = await this.ctx.storage.getAlarm();
+              if (scheduledAlarm === null || scheduledAlarm <= Date.now()) {
+                await this.ctx.storage.setAlarm(CodeReviewOrchestrator.cleanupDueAt(failedState));
+                console.warn(
+                  '[CodeReviewOrchestrator] Re-armed cleanup alarm after terminal review failure',
+                  {
+                    reviewId: failedState.reviewId,
+                    status: failedState.status,
+                  }
+                );
+              }
+            }
+            console.error(
+              '[CodeReviewOrchestrator] Queued review alarm failed after leaving queued state',
+              {
+                reviewId: failedState.reviewId,
+                status: failedState.status,
+                errorType: (error as Error)?.constructor?.name,
+                errorMessage: error instanceof Error ? error.message : String(error),
+              }
+            );
+            return;
+          }
+          throw error;
+        }
       } else if (this.state.status === 'running') {
         console.log('[CodeReviewOrchestrator] Fallback alarm no-op for running review', {
           reviewId: this.state.reviewId,
@@ -734,6 +811,7 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
         errorType: (error as Error)?.constructor?.name,
         errorMessage: error instanceof Error ? error.message : String(error),
       });
+      throw error;
     }
   }
 
@@ -855,7 +933,7 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
       (status === 'completed' || status === 'failed' || status === 'cancelled')
     ) {
       // Schedule cleanup alarm for 7 days from now
-      await this.ctx.storage.setAlarm(Date.now() + CodeReviewOrchestrator.CLEANUP_DELAY_MS);
+      await this.ctx.storage.setAlarm(CodeReviewOrchestrator.cleanupDueAt(nextState));
 
       console.log('[CodeReviewOrchestrator] Scheduled cleanup alarm', {
         reviewId: nextState.reviewId,
@@ -899,7 +977,7 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
     nextState.updatedAt = new Date().toISOString();
     await this.ctx.storage.put('state', nextState);
     this.reviewState = nextState;
-    await this.ctx.storage.setAlarm(Date.now() + CodeReviewOrchestrator.CLEANUP_DELAY_MS);
+    await this.ctx.storage.setAlarm(CodeReviewOrchestrator.cleanupDueAt(nextState));
     console.log('[CodeReviewOrchestrator] Local state synced to terminal DB status', {
       reviewId: nextState.reviewId,
       status,
@@ -1076,16 +1154,11 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
       reviewAgents: params.reviewAgents,
       ...(params.traceContext ? { traceContext: params.traceContext } : {}),
     };
-    // Persist before the cache sees it: a failed write must leave no review behind.
-    await this.ctx.storage.put('state', state);
-    this.reviewState = state;
-
     // Forward plumbing: today execution consumes only the standard reviewer settings
     // (agents[0] / sessionInput). Log the full selection for observability ahead of
     // council (multi-agent) mode, which will consume the rest. This is a pure
-    // observability log sitting between the state write and setAlarm(): a malformed
-    // payload (non-array agents, null entries, etc.) must never throw here, or the
-    // review would be persisted as queued but never scheduled. Keep it total.
+    // observability log before the state and alarm write: a malformed payload
+    // (non-array agents, null entries, etc.) must never throw here. Keep it total.
     if (params.reviewAgents) {
       const agents = params.reviewAgents.agents;
       console.log('[CodeReviewOrchestrator] Review agent selections', {
@@ -1095,9 +1168,16 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
         agentRoles: Array.isArray(agents) ? agents.map(agent => agent?.role) : [],
       });
     }
-    const runReviewDelayMs =
-      params.runReviewDelayMs ?? CodeReviewOrchestrator.RUN_REVIEW_FALLBACK_DELAY_MS;
-    await this.ctx.storage.setAlarm(Date.now() + runReviewDelayMs);
+    const runReviewDelayMs = params.runReviewDelayMs ?? CodeReviewOrchestrator.RUN_REVIEW_DELAY_MS;
+    const alarmAt = Date.now() + runReviewDelayMs;
+
+    // Persist the queued state and its initial alarm together: a failed schedule must not
+    // leave an accepted review that no alarm will ever start.
+    await this.ctx.storage.transaction(async txn => {
+      await txn.put('state', state);
+      await txn.setAlarm(alarmAt);
+    });
+    this.reviewState = state;
 
     console.log('[CodeReviewOrchestrator] Review created and queued', {
       reviewId: params.reviewId,
@@ -1105,9 +1185,9 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
       ...traceLogFields(params.traceContext),
     });
 
-    console.log('[CodeReviewOrchestrator] Scheduled queued review fallback alarm', {
+    console.log('[CodeReviewOrchestrator] Scheduled queued review alarm', {
       reviewId: params.reviewId,
-      fallbackInMs: runReviewDelayMs,
+      delayMs: runReviewDelayMs,
       ...traceLogFields(params.traceContext),
     });
 

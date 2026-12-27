@@ -47,6 +47,7 @@ import {
   CloudAgentCredentialUnavailableError,
   cloudAgentServiceBearer,
 } from './cloud-agent-service-token';
+import { isActiveWebhookProcessStatus } from '@kilocode/worker-utils/webhook-trigger-target';
 
 /** The queue invocation's keep-alive: a token renewal runs under it. */
 type WaitUntilContext = { waitUntil(promise: Promise<unknown>): void };
@@ -362,7 +363,7 @@ async function processWebhookMessage(
     if (triggerConfig.targetType === 'cloud_agent_chat') {
       isExistingChatDelivery = true;
       awaitingClaim = false;
-      if (request.processStatus === 'captured' || request.processStatus === 'inprogress') {
+      if (isActiveWebhookProcessStatus(request.processStatus)) {
         await deliverExistingChatMessage(env, stub, request, triggerConfig);
       }
       message.ack();

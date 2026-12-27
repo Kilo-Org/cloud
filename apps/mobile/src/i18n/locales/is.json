@@ -5023,7 +5023,10 @@
       "myUsageNotice": "Þú sérð notkun mína í {{organization}}.",
       "thisOrganization": "þetta fyrirtæki",
       "viewOrgWide": "Skoða notkun fyrir allt fyrirtækið"
-    }
+    },
+    "topProjects": "Mest notuðu verkefni",
+    "topUsers": "Mest notuðu notendur",
+    "unattributed": "Óúthlutað"
   },
   "integrations": {
     "title": "Samþættingar",

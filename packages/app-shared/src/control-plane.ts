@@ -1,3 +1,5 @@
+export * from './notification-preview-modes';
+
 /**
  * The message the server puts on a mobile control-plane call that outlived its
  * procedure budget (`packages/web-shared/src/lib/trpc/control-plane-budget.ts`).
@@ -33,11 +35,15 @@ export {
  */
 export {
   isActiveUserDataExportStatus,
+  isLeasedUserDataExportStatus,
   USER_DATA_EXPORT_ACTIVE_STATUS_SQL,
   USER_DATA_EXPORT_ACTIVE_STATUSES,
+  USER_DATA_EXPORT_LEASED_STATUS_SQL,
+  USER_DATA_EXPORT_LEASED_STATUSES,
   USER_DATA_EXPORT_STATUS_SQL,
   USER_DATA_EXPORT_STATUSES,
   type UserDataExportActiveStatus,
+  type UserDataExportLeasedStatus,
   type UserDataExportStatus,
 } from './user-data-export-status';
 
@@ -51,10 +57,12 @@ export {
   classifyTerminalError,
   classifyTerminalErrorMessage,
   classifyTerminalLegacyError,
+  isTerminalControlFrame,
   isTerminalErrorCode,
   readTerminalErrorMessage,
   readTerminalErrorSignal,
   readTerminalErrorTrpcCode,
+  resolveTerminalWsUrl,
   TERMINAL_ACCESS_DENIED_PREFIX,
   TERMINAL_CLOSE_CODES,
   TERMINAL_ERROR_CODES,
@@ -69,6 +77,7 @@ export {
   terminalErrorMetadata,
   terminalErrorRetryable,
   terminalErrorTrpcCode,
+  terminalReconnectDelayMs,
   type TerminalCloseOutcome,
   type TerminalConnectionKind,
   type TerminalErrorClassification,

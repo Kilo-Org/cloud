@@ -72,6 +72,13 @@ type SessionsPageContentProps = {
 
 const ACCOUNT_CHANGED_MESSAGE = 'Your sign-in changed. Refresh the page to manage your sessions.';
 
+// Rows stack as cards below md so timestamps and actions stay visible without horizontal
+// scrolling; desktop keeps the dense four-column table.
+const ROW_CLASS =
+  'grid h-auto gap-2 border-b border-border p-4 last:border-0 hover:bg-transparent md:table-row md:h-12 md:p-0 md:hover:bg-surface-hover';
+const CELL_CLASS = 'px-0 py-0 md:table-cell md:px-6 md:py-3';
+const META_CELL_CLASS = `text-muted-foreground flex items-center justify-between gap-3 ${CELL_CLASS}`;
+
 function SessionIcon({ kind }: { kind: DeviceSession['kind'] }) {
   const Icon = KIND_ICONS[kind];
   return (
@@ -137,6 +144,10 @@ export function SessionsPageContent({
   // endpoint.
   const otherSessions = (sessionsQuery.data ?? []).filter(session => !session.isCurrent);
   const trackedCount = otherSessions.length + 1;
+  // A failed query or an account change can leave previously cached rows in the query cache;
+  // hide them so the page does not offer actions alongside an error notice or from a
+  // different account's sessions.
+  const visibleSessions = accountChanged || sessionsQuery.isError ? [] : otherSessions;
 
   // Two sessions of the same kind share a title. An ordinal among equal titles keeps the row, its
   // control and its confirmation distinguishable even when their times are alike.
@@ -178,34 +189,33 @@ export function SessionsPageContent({
     <div ref={contentRef} tabIndex={-1} className="space-y-6 outline-none">
       <Card>
         <CardHeader>
-          <CardTitle>This browser and older app sign-ins</CardTitle>
+          <CardTitle>Active sessions</CardTitle>
           {sessionsQuery.isPending || sessionsQuery.isError || accountChanged ? (
             <Skeleton className="h-4 w-56" />
           ) : (
             <p className="type-body text-muted-foreground">
-              {trackedCount} tracked {trackedCount === 1 ? 'session' : 'sessions'} · ordered by last
+              {trackedCount} active {trackedCount === 1 ? 'session' : 'sessions'} · ordered by last
               activity
             </p>
           )}
         </CardHeader>
-        <CardContent className="overflow-x-auto p-0">
-          <Table className="min-w-[36rem] [&_td]:px-6 [&_th]:px-6">
-            <TableHeader>
-              <TableRow>
-                <TableHead>Session</TableHead>
-                <TableHead>Signed in</TableHead>
-                <TableHead>Last seen</TableHead>
-                <TableHead className="relative">
-                  {/* The sr-only span is absolutely positioned: its cell is the positioned
-                      ancestor that keeps it inside the table's local scroller, so it cannot
-                      widen the page at a narrow viewport. */}
+        <CardContent className="p-0">
+          <Table className="block w-full md:table">
+            <TableHeader className="hidden md:table-header-group">
+              <TableRow className="hover:bg-transparent">
+                <TableHead className="px-6">Session</TableHead>
+                <TableHead className="px-6">Signed in</TableHead>
+                <TableHead className="px-6">Last seen</TableHead>
+                <TableHead className="relative px-6">
+                  {/* The sr-only span is absolutely positioned inside its cell, keeping it from
+                      widening the page at a narrow viewport. */}
                   <span className="sr-only">Actions</span>
                 </TableHead>
               </TableRow>
             </TableHeader>
-            <TableBody>
-              <TableRow>
-                <TableCell>
+            <TableBody className="block md:table-row-group">
+              <TableRow className={ROW_CLASS}>
+                <TableCell className={`block ${CELL_CLASS}`}>
                   <div className="flex items-center gap-3">
                     <SessionIcon kind="browser" />
                     <div className="min-w-0">
@@ -213,18 +223,25 @@ export function SessionsPageContent({
                         <span className="font-medium">This browser</span>
                         <Badge variant="new">Current session</Badge>
                       </div>
-                      <p className="text-muted-foreground">
-                        {currentBrowserLabel ?? 'Browser'} · Current session
+                      <p className="text-muted-foreground break-words">
+                        {currentBrowserLabel ?? 'Browser'}
                       </p>
                     </div>
                   </div>
                 </TableCell>
-                <TableCell className="text-muted-foreground">—</TableCell>
-                <TableCell className="text-muted-foreground">Now</TableCell>
-                <TableCell className="text-right">
+                <TableCell className={META_CELL_CLASS}>
+                  <span className="type-label md:hidden">Signed in</span>
+                  <span className="font-mono tabular-nums">—</span>
+                </TableCell>
+                <TableCell className={META_CELL_CLASS}>
+                  <span className="type-label md:hidden">Last seen</span>
+                  <span className="font-mono tabular-nums">Now</span>
+                </TableCell>
+                <TableCell className={`block ${CELL_CLASS} md:text-right`}>
                   <Button
                     variant="ghost"
                     size="sm"
+                    className="pointer-coarse:min-h-11 w-full md:w-auto"
                     aria-label="Sign out this browser"
                     disabled={isSigningOutBrowser}
                     onClick={() => void handleSignOutBrowser()}
@@ -234,102 +251,104 @@ export function SessionsPageContent({
                 </TableCell>
               </TableRow>
 
-              {sessionsQuery.isPending ? (
-                [0, 1].map(index => (
-                  <TableRow key={index}>
-                    <TableCell>
-                      <div className="flex items-center gap-3">
-                        <Skeleton className="size-9 rounded-lg" />
-                        <div className="space-y-1.5">
-                          <Skeleton className="h-4 w-32" />
-                          <Skeleton className="h-3.5 w-24" />
+              {sessionsQuery.isPending
+                ? [0, 1].map(index => (
+                    <TableRow key={index} className={ROW_CLASS}>
+                      <TableCell className={`block ${CELL_CLASS}`}>
+                        <div className="flex items-center gap-3">
+                          <Skeleton className="size-9 rounded-lg" />
+                          <div className="space-y-1.5">
+                            <Skeleton className="h-4 w-32" />
+                            <Skeleton className="h-3.5 w-24" />
+                          </div>
                         </div>
-                      </div>
-                    </TableCell>
-                    <TableCell>
-                      <Skeleton className="h-4 w-20" />
-                    </TableCell>
-                    <TableCell>
-                      <Skeleton className="h-4 w-20" />
-                    </TableCell>
-                    <TableCell>
-                      <Skeleton className="ml-auto h-8 w-16" />
-                    </TableCell>
-                  </TableRow>
-                ))
-              ) : accountChanged ? (
-                <TableRow>
-                  <TableCell colSpan={4} className="text-muted-foreground py-8 text-center">
-                    {ACCOUNT_CHANGED_MESSAGE}
-                  </TableCell>
-                </TableRow>
-              ) : sessionsQuery.isError ? (
-                <TableRow>
-                  <TableCell colSpan={4} className="py-8 text-center">
-                    <p className="text-muted-foreground">Could not load your tracked sessions.</p>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      className="mt-3"
-                      onClick={() => void sessionsQuery.refetch()}
-                    >
-                      Try again
-                    </Button>
-                  </TableCell>
-                </TableRow>
-              ) : otherSessions.length === 0 ? (
-                <TableRow>
-                  <TableCell colSpan={4} className="text-muted-foreground py-6 text-center">
-                    No other tracked sessions
-                  </TableCell>
-                </TableRow>
-              ) : (
-                otherSessions.map(session => (
-                  <TableRow key={session.id}>
-                    <TableCell>
-                      <div className="flex items-center gap-3">
-                        <SessionIcon kind={session.kind} />
-                        <div className="min-w-0">
-                          <p className="font-medium">{rowTitle(session)}</p>
-                          <p className="text-muted-foreground">{KIND_DETAILS[session.kind]}</p>
+                      </TableCell>
+                      <TableCell className={`block ${CELL_CLASS}`}>
+                        <Skeleton className="h-4 w-20" />
+                      </TableCell>
+                      <TableCell className={`block ${CELL_CLASS}`}>
+                        <Skeleton className="h-4 w-20" />
+                      </TableCell>
+                      <TableCell className={`block ${CELL_CLASS}`}>
+                        <Skeleton className="h-11 w-full md:ml-auto md:h-8 md:w-16" />
+                      </TableCell>
+                    </TableRow>
+                  ))
+                : visibleSessions.map(session => (
+                    <TableRow key={session.id} className={ROW_CLASS}>
+                      <TableCell className={`block ${CELL_CLASS}`}>
+                        <div className="flex items-center gap-3">
+                          <SessionIcon kind={session.kind} />
+                          <div className="min-w-0">
+                            <p className="font-medium break-words">{rowTitle(session)}</p>
+                            <p className="text-muted-foreground">{KIND_DETAILS[session.kind]}</p>
+                          </div>
                         </div>
-                      </div>
-                    </TableCell>
-                    <TableCell
-                      className="text-muted-foreground"
-                      title={formatDate(session.created_at)}
-                    >
-                      {formatRelativeTime(session.created_at)}
-                    </TableCell>
-                    <TableCell
-                      className="text-muted-foreground"
-                      title={formatDate(session.last_seen_at)}
-                    >
-                      {formatRelativeTime(session.last_seen_at)}
-                    </TableCell>
-                    <TableCell className="text-right">
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        aria-label={`Sign out ${rowTitle(session)}, last seen ${formatDate(session.last_seen_at)}`}
-                        onClick={event => {
-                          openerRef.current = event.currentTarget;
-                          redirectFocusToContainerRef.current = false;
-                          setSignOutTarget(session);
-                        }}
-                      >
-                        Sign out
-                      </Button>
-                    </TableCell>
-                  </TableRow>
-                ))
-              )}
+                      </TableCell>
+                      <TableCell className={META_CELL_CLASS}>
+                        <span className="type-label md:hidden">Signed in</span>
+                        <span
+                          className="font-mono tabular-nums"
+                          title={formatDate(session.created_at)}
+                        >
+                          {formatRelativeTime(session.created_at)}
+                        </span>
+                      </TableCell>
+                      <TableCell className={META_CELL_CLASS}>
+                        <span className="type-label md:hidden">Last seen</span>
+                        <span
+                          className="font-mono tabular-nums"
+                          title={formatDate(session.last_seen_at)}
+                        >
+                          {formatRelativeTime(session.last_seen_at)}
+                        </span>
+                      </TableCell>
+                      <TableCell className={`block ${CELL_CLASS} md:text-right`}>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          className="pointer-coarse:min-h-11 w-full md:w-auto"
+                          aria-label={`Sign out ${rowTitle(session)}, last seen ${formatDate(session.last_seen_at)}`}
+                          onClick={event => {
+                            openerRef.current = event.currentTarget;
+                            redirectFocusToContainerRef.current = false;
+                            setSignOutTarget(session);
+                          }}
+                        >
+                          Sign out
+                        </Button>
+                      </TableCell>
+                    </TableRow>
+                  ))}
             </TableBody>
           </Table>
+          {accountChanged ? (
+            <p role="status" className="text-muted-foreground type-body px-6 py-8 text-center">
+              {ACCOUNT_CHANGED_MESSAGE}
+            </p>
+          ) : sessionsQuery.isError ? (
+            <div role="alert" className="px-6 py-8 text-center">
+              <p className="text-muted-foreground type-body">
+                Could not load your active sessions.
+              </p>
+              <Button
+                variant="outline"
+                size="sm"
+                className="pointer-coarse:min-h-11 mt-3"
+                onClick={() => void sessionsQuery.refetch()}
+              >
+                Try again
+              </Button>
+            </div>
+          ) : !sessionsQuery.isPending && otherSessions.length === 0 ? (
+            <p role="status" className="text-muted-foreground type-body px-6 py-6 text-center">
+              No other active sessions. Sign-ins from other browsers are not shown here.
+            </p>
+          ) : null}
         </CardContent>
         <CardFooter className="text-muted-foreground border-t border-border p-6">
-          This list includes this browser and apps that use the older sign-in method. Other browsers
-          are not shown.
+          This list includes this browser and app sign-ins using the older sign-in method. Other
+          browsers are not shown.
         </CardFooter>
       </Card>
 
@@ -368,8 +387,14 @@ export function SessionsPageContent({
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel disabled={revokeSession.isPending}>Cancel</AlertDialogCancel>
+            <AlertDialogCancel
+              className="pointer-coarse:min-h-11"
+              disabled={revokeSession.isPending}
+            >
+              Cancel
+            </AlertDialogCancel>
             <AlertDialogAction
+              className="pointer-coarse:min-h-11"
               variant="destructive"
               disabled={revokeSession.isPending}
               aria-busy={revokeSession.isPending ? true : undefined}

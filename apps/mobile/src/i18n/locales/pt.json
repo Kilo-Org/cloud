@@ -5211,7 +5211,10 @@
       "myUsageNotice": "Está a ver a sua utilização em {{organization}}.",
       "thisOrganization": "esta organização",
       "viewOrgWide": "Ver utilização de toda a organização"
-    }
+    },
+    "topProjects": "Projetos mais usados",
+    "topUsers": "Utilizadores com mais utilização",
+    "unattributed": "Não atribuído"
   },
   "integrations": {
     "title": "Integrações",

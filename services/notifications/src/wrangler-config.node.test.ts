@@ -1,4 +1,8 @@
 import { fileURLToPath } from 'node:url';
+import {
+  INTERNAL_AUTH_ANALYTICS_BINDING,
+  INTERNAL_AUTH_ANALYTICS_DATASET,
+} from '@kilocode/sts-contracts';
 import { describe, expect, it } from 'vitest';
 import { unstable_readConfig } from 'wrangler';
 
@@ -119,7 +123,7 @@ describe('notifications wrangler.jsonc', () => {
     ]);
     // The item-9 counter dataset: exactly one, shared with usage-ingest, read back by o11y.
     expect(production.analytics_engine_datasets).toEqual([
-      { binding: 'INTERNAL_AUTH_COUNTER', dataset: 'kilo_internal_auth' },
+      { binding: INTERNAL_AUTH_ANALYTICS_BINDING, dataset: INTERNAL_AUTH_ANALYTICS_DATASET },
     ]);
     expect(production.hyperdrive).toEqual([
       {

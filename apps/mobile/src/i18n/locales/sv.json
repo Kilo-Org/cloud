@@ -5023,7 +5023,10 @@
       "myUsageNotice": "Du visar min användning i {{organization}}.",
       "thisOrganization": "den här organisationen",
       "viewOrgWide": "Visa användning för hela organisationen"
-    }
+    },
+    "topProjects": "Mest använda projekt",
+    "topUsers": "Mest använda användare",
+    "unattributed": "Ej attribuerad"
   },
   "integrations": {
     "title": "Integrationer",

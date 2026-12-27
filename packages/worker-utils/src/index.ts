@@ -38,6 +38,10 @@ export type { Owner, MCPServerConfig } from './types.js';
 
 export {
   CLOUD_AGENT_NEXT_BILLING_ERROR_PATTERNS,
+  CloudAgentInitiateOutputSchema,
+  CloudAgentInitiateResponseSchema,
+  CloudAgentPrepareSessionOutputSchema,
+  CloudAgentPrepareSessionResponseSchema,
   analysisCreditAdmissionResultSchema,
   createCloudAgentNextFetchClient,
   isCloudAgentNextBillingErrorBody,
@@ -224,6 +228,8 @@ export {
   MAX_SESSION_MODEL_ID_LENGTH,
   SessionMetricsParamsSchema,
   TerminationReasons,
+  UNKNOWN_SESSION_PLATFORM,
+  normalizeSessionMetricsPlatform,
 } from './session-metrics-schema.js';
 export type { SessionMetricsParams, SessionMetricsParamsInput } from './session-metrics-schema.js';
 
@@ -251,6 +257,25 @@ export { chunkArray } from './chunk-array.js';
 export { webUrlHost } from './web-url-host.js';
 
 export {
+  CONNECTION_TICKET_KEY_PREFIX,
+  CONNECTION_TICKET_SHARD_MARKER_KEY,
+  CONNECTION_TICKET_SWEEP_BUCKET_MS,
+  CONNECTION_TICKET_STORAGE_DELETE_BATCH_SIZE,
+  connectionTicketShardName,
+  connectionTicketStorageKey,
+  connectionTicketSweepTarget,
+  createConnectionTicketCodec,
+  deleteConnectionTicketStorageKeysInBatches,
+  hashedStorageKey,
+  pickConnectionTicketShard,
+} from './connection-ticket.js';
+export type {
+  ConnectionTicketCodec,
+  ConnectionTicketCodecConfig,
+  ConnectionTicketStorage,
+  ParsedConnectionTicket,
+} from './connection-ticket.js';
+export {
   CALLBACK_TOKEN_HEADER,
   CODE_REVIEW_ATTEMPT_PROOF_HEADER,
   CODE_REVIEW_ATTEMPT_PROOF_SCOPE,
@@ -261,6 +286,7 @@ export {
 } from './callback-token.js';
 export type { CallbackTokenParams, VerifyCallbackTokenParams } from './callback-token.js';
 
+export { isIpAddress, isPublicIp } from '@kilocode/app-shared/utils';
 export type { SecurityLifecycleEvent } from '@kilocode/app-shared/security-agent';
 
 export {
@@ -422,6 +448,8 @@ export {
   USAGE_INGEST_WORKER_NAME,
 } from './usage-ingest-queues.js';
 
+export { USAGE_WRITER_TELEMETRY } from '@kilocode/usage-contracts';
+
 export {
   FEATURE_HEADER,
   FEATURE_VALUES,
@@ -431,3 +459,17 @@ export {
 export type { FeatureValue } from '@kilocode/app-shared/platforms';
 
 export { KILO_WEB_ORIGIN } from '@kilocode/app-shared/universal-links';
+export * from './user-data-export-transcript-contract.js';
+
+export {
+  PLATFORM_INSTANCE_STATUSES,
+  PLATFORM_RUNNING_STATUS,
+  PlatformInstanceStatusSchema,
+  PlatformStatusResponseSchema,
+  PlatformGatewayTokenResponseSchema,
+} from './platform-contracts.js';
+export type {
+  PlatformInstanceStatus,
+  PlatformStatusResponse,
+  PlatformGatewayTokenResponse,
+} from './platform-contracts.js';

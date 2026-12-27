@@ -95,7 +95,7 @@ function mockKiloclawResponses(
     flyAppName: string | null;
     flyMachineId: string | null;
     status: string | null;
-    gmailNotificationsEnabled?: boolean;
+    gmailNotificationsEnabled: boolean;
   },
   gatewayToken?: string
 ) {
@@ -133,6 +133,7 @@ describe('handleQueue', () => {
       flyAppName: null,
       flyMachineId: null,
       status: 'stopped',
+      gmailNotificationsEnabled: false,
     });
     const { env, queueSend } = createMockEnv(kiloclawFetch);
     const msg = createMockMessage({
@@ -328,6 +329,120 @@ describe('handleQueue', () => {
     expect(msg.ack).toHaveBeenCalledOnce();
     expect(msg.retry).not.toHaveBeenCalled();
     expect(queueSend).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    [
+      'non-string flyAppName',
+      {
+        flyAppName: 123,
+        flyMachineId: 'machine-abc',
+        status: 'running',
+        gmailNotificationsEnabled: true,
+      },
+    ],
+    [
+      'non-boolean gmailNotificationsEnabled',
+      {
+        flyAppName: 'test-app',
+        flyMachineId: 'machine-abc',
+        status: 'running',
+        gmailNotificationsEnabled: 'yes',
+      },
+    ],
+  ])('re-enqueues with backoff when the status response has %s', async (_label, statusBody) => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const kiloclawFetch = vi.fn(() => Promise.resolve(new Response(JSON.stringify(statusBody))));
+    const { env, queueSend } = createMockEnv(kiloclawFetch);
+    globalThis.fetch = vi.fn();
+    const msg = createMockMessage({
+      userId: TEST_USER,
+      pubSubBody: TEST_PUBSUB_BODY,
+      messageId: TEST_MESSAGE_ID,
+    });
+
+    await handleQueue(createBatch([msg]), env);
+
+    expect(queueSend).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ attempt: 1, messageId: TEST_MESSAGE_ID }),
+      { delaySeconds: 60 }
+    );
+    expect(msg.ack).toHaveBeenCalledOnce();
+    expect(msg.retry).not.toHaveBeenCalled();
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['missing', {}],
+    ['empty', { gatewayToken: '' }],
+  ])('re-enqueues with backoff when the gateway token is %s', async (_label, tokenBody) => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const kiloclawFetch = vi.fn((req: Request) => {
+      if (new URL(req.url).pathname.includes('status')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              flyAppName: 'test-app',
+              flyMachineId: 'machine-abc',
+              status: 'running',
+              gmailNotificationsEnabled: true,
+            })
+          )
+        );
+      }
+      return Promise.resolve(new Response(JSON.stringify(tokenBody)));
+    });
+    const { env, queueSend } = createMockEnv(kiloclawFetch);
+    globalThis.fetch = vi.fn();
+    const msg = createMockMessage({
+      userId: TEST_USER,
+      pubSubBody: TEST_PUBSUB_BODY,
+      messageId: TEST_MESSAGE_ID,
+    });
+
+    await handleQueue(createBatch([msg]), env);
+
+    expect(queueSend).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ attempt: 1, messageId: TEST_MESSAGE_ID }),
+      { delaySeconds: 60 }
+    );
+    expect(msg.ack).toHaveBeenCalledOnce();
+    expect(msg.retry).not.toHaveBeenCalled();
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+  });
+
+  it('accepts additive fields on platform status and gateway token responses', async () => {
+    const kiloclawFetch = vi.fn((req: Request) => {
+      if (new URL(req.url).pathname.includes('status')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              flyAppName: 'test-app',
+              flyMachineId: 'machine-abc',
+              status: 'running',
+              gmailNotificationsEnabled: true,
+              provider: 'fly',
+            })
+          )
+        );
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify({ gatewayToken: 'gw-token-xyz', expiresAt: 123 }))
+      );
+    });
+    const { env, queueSend } = createMockEnv(kiloclawFetch);
+    globalThis.fetch = vi.fn().mockResolvedValue(new Response('ok', { status: 200 }));
+    const msg = createMockMessage({
+      userId: TEST_USER,
+      pubSubBody: TEST_PUBSUB_BODY,
+      messageId: TEST_MESSAGE_ID,
+    });
+
+    await handleQueue(createBatch([msg]), env);
+
+    expect(globalThis.fetch).toHaveBeenCalledOnce();
+    expect(queueSend).not.toHaveBeenCalled();
+    expect(msg.ack).toHaveBeenCalledOnce();
   });
 
   it('acks on successful controller delivery', async () => {
@@ -858,7 +973,14 @@ describe('handleQueue', () => {
         }
         // user-stopped has no machine
         return Promise.resolve(
-          new Response(JSON.stringify({ flyAppName: null, flyMachineId: null, status: 'stopped' }))
+          new Response(
+            JSON.stringify({
+              flyAppName: null,
+              flyMachineId: null,
+              status: 'stopped',
+              gmailNotificationsEnabled: false,
+            })
+          )
         );
       }
       if (url.pathname.includes('gateway-token')) {
@@ -995,6 +1117,7 @@ describe('handleQueue', () => {
         flyAppName: null,
         flyMachineId: null,
         status: 'stopped',
+        gmailNotificationsEnabled: false,
       });
       const { env, queueSend } = createMockEnv(kiloclawFetch);
       const msg = createMockMessage({

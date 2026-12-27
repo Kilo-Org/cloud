@@ -2,7 +2,7 @@
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  isAgentWritableSetupRunStatus,
+  isAgentActiveSetupRunStatus,
   isOpenSetupRunStatus,
   type OpenSetupRunSummary,
 } from '@kilocode/cloud-agent-profile';
@@ -21,7 +21,7 @@ const POLL_INTERVAL_MS = 5000;
 
 /** Poll only while the agent can still change the run; user decisions refresh on mutation. */
 function isAgentActive(status: SetupRunResponse['status'] | undefined): boolean {
-  return status === 'starting' || (status !== undefined && isAgentWritableSetupRunStatus(status));
+  return status !== undefined && isAgentActiveSetupRunStatus(status);
 }
 
 export function useEnvironmentSetupEnabled({ organizationId, enabled = true }: Options = {}) {

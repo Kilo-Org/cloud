@@ -1,3 +1,4 @@
+import { BENCHMARK_PROBE_RESPONSE_MAX_BYTES } from '@kilocode/auto-routing-contracts';
 import type { ProbeCase } from '../datasets/probe-cases';
 import {
   DECIDER_CLI_TIMEOUT_MS,
@@ -10,6 +11,7 @@ import {
   type ProbeGatewayEndpoint,
 } from '../cli-runner';
 import { catalogUsageCostUsd, type CatalogModel } from '../platform-models';
+import { toSummaryInputTokenUsage } from '../token-usage';
 import { probeEndpointGatewayApi, probeFamily } from './family';
 import { parseProbeStream, type ProbeReply } from './reply';
 import { probeRequestBody, probeTemplate, type ProbeTemplate } from './request';
@@ -153,8 +155,8 @@ function toolsOf(reply: ProbeReply) {
 
 type StreamRead = { body: string; failure: unknown };
 
-/** Far above any probe reply; a longer upstream body ends the read instead of the Worker. */
-export const PROBE_STREAM_MAX_BYTES = 16 * 1024 * 1024;
+/** Shared with the container runner; a longer upstream body ends the read instead of the Worker. */
+export const PROBE_STREAM_MAX_BYTES = BENCHMARK_PROBE_RESPONSE_MAX_BYTES;
 const PROBE_ERROR_BODY_MAX_BYTES = 4 * 1024;
 
 /** Reads a body up to `maxBytes`; past it the body is cancelled and what arrived is returned. */
@@ -200,13 +202,14 @@ function measuredReply(
   latencyMs: number,
   exitCode: number
 ): CliRunResult {
+  const { inputTokens, cachedInputTokens } = toSummaryInputTokenUsage(reply);
   return {
     text: reply.text,
     // The gateway bills every call and usually reports the cost; when it leaves the cost out,
     // price the reported tokens at the run's catalog rates rather than recording none.
     costUsd: reply.costUsd ?? catalogUsageCostUsd(request.catalogModel, reply),
-    inputTokens: reply.inputTokens,
-    cachedInputTokens: reply.cachedInputTokens,
+    inputTokens,
+    cachedInputTokens,
     outputTokens: reply.outputTokens,
     reasoningTokens: reply.reasoningTokens,
     latencyMs,

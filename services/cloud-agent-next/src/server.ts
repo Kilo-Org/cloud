@@ -887,17 +887,26 @@ async function forwardRuntimeCredentialProxy(
     if (bodyText === undefined) return rejectRoute(undefined);
   }
   let credential: RuntimeProxyGrantResolution;
+  const ingressVerified = isUtsRuntimeHandle(handle) && 'fence' in claims ? claims : undefined;
+  const sessionStub = getSandboxSessionStub(c.env, claims.userId, claims.sessionId);
+  const originProof = parseRuntimeProxyOriginProof(c.req.header(RUNTIME_PROXY_ORIGIN_HEADER));
+  const target = rootExport ? 'ingest-binding' : destination;
+  const allowUtsInference = inferencePath !== null;
   try {
-    credential = await getSandboxSessionStub(
-      c.env,
-      claims.userId,
-      claims.sessionId
-    ).resolveRuntimeCredentialProxyGrant(
-      handle,
-      parseRuntimeProxyOriginProof(c.req.header(RUNTIME_PROXY_ORIGIN_HEADER)),
-      rootExport ? 'ingest-binding' : destination,
-      ...(inferencePath === null ? [] : ([true] as const))
-    );
+    credential =
+      ingressVerified !== undefined
+        ? await sessionStub.resolveRuntimeCredentialProxyGrant(
+            handle,
+            originProof,
+            target,
+            allowUtsInference,
+            undefined,
+            undefined,
+            ingressVerified
+          )
+        : allowUtsInference
+          ? await sessionStub.resolveRuntimeCredentialProxyGrant(handle, originProof, target, true)
+          : await sessionStub.resolveRuntimeCredentialProxyGrant(handle, originProof, target);
   } catch {
     return c.text('Credential unavailable', 503);
   }

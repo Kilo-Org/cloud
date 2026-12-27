@@ -18,11 +18,17 @@ import type { Env } from '../src/env';
 import { getRegistryDOStub } from '../src/dos/RegistryDO';
 import { getStreamDOStub } from '../src/dos/StreamDO';
 import { UNKNOWN_STREAM_OBJECT } from '../src/dos/stream/dead-letter-backup';
-import { MESSAGE_CONCURRENCY, archiveRetryDelaySeconds } from '../src/queue';
+import {
+  ARCHIVE_RETRY_BASE_SECONDS,
+  DEAD_LETTER_RETRY_SECONDS,
+  FINAL_DLQ_ATTEMPT,
+  MESSAGE_CONCURRENCY,
+  archiveRetryDelaySeconds,
+} from '../src/queue';
 import { deadLetterKey, gzipText } from '../src/relay/archive';
 import { directBatchKey } from '../src/relay/direct-archive';
 import { canonicalJson } from '../src/relay/canonical';
-import { auditBatch, captureLogs, env, listObjectKeys, uniqueStream } from './helpers';
+import { auditBatch, captureLogs, env, listObjectKeys, parseJsonc, uniqueStream } from './helpers';
 
 const AXIOM_PREFIX = 'https://axiom.test/';
 const SYNTHETIC_CANARY = 'SYNTHETIC_CANARY_AUDIT_RELAY_DEAD_LETTER_7a3f';
@@ -41,42 +47,6 @@ function wireWithDiscardedCanary(batch: AuditBatch): Uint8Array {
 
 async function canonicalGzip(batch: AuditBatch): Promise<Uint8Array<ArrayBuffer>> {
   return gzipText(canonicalJson(batch));
-}
-
-/** Parses JSONC (comments and trailing commas) without altering string contents. */
-function parseJsonc(source: string): unknown {
-  let out = '';
-  let inString = false;
-  for (let i = 0; i < source.length; i += 1) {
-    const char = source[i]!;
-    if (inString) {
-      out += char;
-      if (char === '\\') {
-        out += source[i + 1] ?? '';
-        i += 1;
-      } else if (char === '"') {
-        inString = false;
-      }
-      continue;
-    }
-    if (char === '"') {
-      inString = true;
-      out += char;
-      continue;
-    }
-    if (char === '/' && source[i + 1] === '/') {
-      while (i < source.length && source[i] !== '\n') i += 1;
-      out += '\n';
-      continue;
-    }
-    if (char === ',') {
-      let next = i + 1;
-      while (next < source.length && /\s/.test(source[next]!)) next += 1;
-      if (source[next] === '}' || source[next] === ']') continue;
-    }
-    out += char;
-  }
-  return JSON.parse(out);
 }
 
 type AxiomPost = { url: string; ids: string[]; events: unknown[] };
@@ -778,6 +748,48 @@ describe('audit-relay direct hot path', () => {
     expect(Math.max(...main.map(consumer => consumer.max_batch_size))).toBe(MESSAGE_CONCURRENCY);
     for (const consumer of main) {
       expect(consumer.max_batch_size, consumer.queue).toBeLessThanOrEqual(MESSAGE_CONCURRENCY);
+    }
+  });
+
+  it('matches queue retry policy constants to every wrangler.jsonc consumer', () => {
+    type Consumer = {
+      queue: string;
+      max_retries: number;
+      retry_delay: number;
+      dead_letter_queue?: string;
+    };
+    type Queues = { queues?: { consumers?: Consumer[] } };
+    const config = parseJsonc(wrangler) as Queues & { env?: { local?: Queues } };
+    const production = config.queues?.consumers ?? [];
+    const local = config.env?.local?.queues?.consumers ?? [];
+    const consumers = [...production, ...local];
+    const productionMain = production.filter(consumer => !consumer.queue.endsWith('-dlq'));
+    const productionDeadLetters = production.filter(consumer => consumer.queue.endsWith('-dlq'));
+    const deadLetters = consumers.filter(consumer => consumer.queue.endsWith('-dlq'));
+    const productionDeadLettersByQueue = new Map(
+      productionDeadLetters.map(consumer => [consumer.queue, consumer])
+    );
+
+    expect(productionMain.length).toBeGreaterThan(0);
+    for (const consumer of productionMain) {
+      expect(consumer.retry_delay, consumer.queue).toBe(ARCHIVE_RETRY_BASE_SECONDS);
+      expect(consumer.dead_letter_queue, consumer.queue).toBeDefined();
+      const deadLetter = productionDeadLettersByQueue.get(consumer.dead_letter_queue!);
+      expect(deadLetter, `${consumer.queue} -> ${consumer.dead_letter_queue}`).toBeDefined();
+    }
+    expect(deadLetters.length).toBeGreaterThan(0);
+    for (const consumer of deadLetters) {
+      expect(consumer.max_retries + 1, consumer.queue).toBe(FINAL_DLQ_ATTEMPT);
+      expect(consumer.retry_delay, consumer.queue).toBe(DEAD_LETTER_RETRY_SECONDS);
+    }
+    const referencedDeadLetters = new Set(
+      productionMain.flatMap(consumer =>
+        consumer.dead_letter_queue ? [consumer.dead_letter_queue] : []
+      )
+    );
+    expect(productionDeadLetters.length).toBeGreaterThan(0);
+    for (const consumer of productionDeadLetters) {
+      expect(referencedDeadLetters.has(consumer.queue), consumer.queue).toBe(true);
     }
   });
 

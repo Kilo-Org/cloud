@@ -7,54 +7,17 @@
  * validation rules live in the shared runtime-neutral contracts module.
  */
 
-import {
-  parseTraceparent,
-  validateTracestate,
-  type TraceContext,
-} from '../../../packages/ai-gateway-secure-proxy-contracts/src/trace';
-
 export {
+  parseQueueTraceContext,
   parseTraceContext,
   parseTraceparent,
+  toQueueTraceCarrier,
   traceHeaders,
   traceLogFields,
   validateTracestate,
 } from '../../../packages/ai-gateway-secure-proxy-contracts/src/trace';
 export type {
+  QueueTraceCarrier,
   TraceContext,
   TraceContextHeaders,
 } from '../../../packages/ai-gateway-secure-proxy-contracts/src/trace';
-
-/** The validated trace carrier attached to a queued gmail-push message. */
-export type QueueTraceCarrier = {
-  trace_context?: { traceparent: string; tracestate?: string };
-};
-
-/** Queue fields carrying a validated trace context, or an empty object when untraced. */
-export function toQueueTraceCarrier(context: TraceContext | undefined): QueueTraceCarrier {
-  if (!context) return {};
-  return {
-    trace_context: {
-      traceparent: context.traceparent,
-      ...(context.tracestate === undefined ? {} : { tracestate: context.tracestate }),
-    },
-  };
-}
-
-/** Validate a queued `trace_context` carrier into a trace context, or undefined. */
-export function parseQueueTraceContext(raw: unknown): TraceContext | undefined {
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return undefined;
-  const carrier = raw as Record<string, unknown>;
-  const traceparent = parseTraceparent(
-    typeof carrier.traceparent === 'string' ? carrier.traceparent : null
-  );
-  if (!traceparent) return undefined;
-  const tracestate = validateTracestate(
-    typeof carrier.tracestate === 'string' ? carrier.tracestate : null
-  );
-  return {
-    traceparent: traceparent.traceparent,
-    ...(tracestate === undefined ? {} : { tracestate }),
-    traceId: traceparent.traceId,
-  };
-}

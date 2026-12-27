@@ -1,6 +1,8 @@
 jest.mock('@/scripts/lib/local-database', () => ({
   localDb: {
     delete: jest.fn(),
+    select: jest.fn(),
+    transaction: jest.fn(),
     query: {
       organizations: {
         findFirst: jest.fn(),
@@ -12,7 +14,12 @@ jest.mock('@/scripts/lib/local-database', () => ({
   },
 }));
 
+jest.mock('@/scripts/lib/cli-confirm', () => ({
+  cliConfirm: jest.fn(),
+}));
+
 import { localDb, localPool } from '@/scripts/lib/local-database';
+import { cliConfirm } from '@/scripts/lib/cli-confirm';
 import { run as runCreateTrialTestOrgs } from '@/scripts/db/create-trial-test-orgs';
 import { run as runSeedFakeUsage } from '@/scripts/db/seed-fake-usage-for-org';
 import { exitCodeForOutcome } from '@/scripts/lib/script-outcome';
@@ -32,6 +39,22 @@ test('create-trial-test-orgs closes the local pool when a database call fails', 
 
 test('seed-fake-usage-for-org closes the local pool when validation fails', async () => {
   await expect(runSeedFakeUsage()).rejects.toThrow('Organization ID is required');
+  expect(localPool.end).toHaveBeenCalledTimes(1);
+});
+
+test('seed-fake-usage-for-org declines confirmation without writing and closes the local pool', async () => {
+  (localDb.query.organizations.findFirst as jest.Mock).mockResolvedValueOnce({
+    id: '00000000-0000-4000-8000-000000000001',
+    name: 'Acme Org',
+  });
+  (cliConfirm as jest.Mock).mockResolvedValueOnce(false);
+
+  await expect(runSeedFakeUsage('00000000-0000-4000-8000-000000000001')).resolves.toBeUndefined();
+
+  expect(cliConfirm).toHaveBeenCalledTimes(1);
+  expect(cliConfirm).toHaveBeenCalledWith(expect.stringContaining('Acme Org'));
+  expect(localDb.select).not.toHaveBeenCalled();
+  expect(localDb.transaction).not.toHaveBeenCalled();
   expect(localPool.end).toHaveBeenCalledTimes(1);
 });
 

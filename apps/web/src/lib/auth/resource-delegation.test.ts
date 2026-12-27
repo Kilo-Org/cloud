@@ -448,6 +448,49 @@ describe('resource delegation authority', () => {
       getResourceDelegationAuthority(current, { headers: bearer(token) })
     ).rejects.toMatchObject({ status: 403, delegationCode: 'FORBIDDEN' });
   });
+  test('rejects a non-exchangeable modern human API credential with a singleton audience array and device authorization request code', async () => {
+    const current = await user();
+
+    await expect(
+      getResourceDelegationAuthority(current, {
+        headers: bearer(
+          modernToken(current, {
+            exchange: false,
+            audience: ['kilo-api'],
+            deviceAuthRequestCode: 'ABC123',
+          })
+        ),
+      })
+    ).rejects.toMatchObject({
+      status: 403,
+      delegationCode: 'FORBIDDEN',
+      message: 'Delegated credentials cannot mint resource control tokens',
+    });
+  });
+
+  test('rejects an exchangeable modern human API credential carrying a device session with a singleton audience array and device authorization request code', async () => {
+    const current = await user();
+    const claims = jwt.decode(
+      modernToken(current, {
+        audience: ['kilo-api'],
+        deviceAuthRequestCode: 'ABC123',
+      })
+    );
+    if (!claims || typeof claims === 'string') throw new Error('Expected JWT claims');
+    const token = jwt.sign(
+      { ...claims, deviceSessionId: '00000000-0000-4000-8000-000000000002' },
+      secret,
+      { algorithm: 'HS256' }
+    );
+
+    await expect(
+      getResourceDelegationAuthority(current, { headers: bearer(token) })
+    ).rejects.toMatchObject({
+      status: 403,
+      delegationCode: 'FORBIDDEN',
+      message: 'Delegated credentials cannot mint resource control tokens',
+    });
+  });
 
   test('preserves verified legacy device sid for separately scoped widget issuance', async () => {
     const current = await user();

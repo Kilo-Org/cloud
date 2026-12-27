@@ -1,6 +1,7 @@
 import 'server-only';
 import {
   ModelEvalSyncErrorSchema,
+  MODEL_EVAL_INGEST_PRODUCTION_ORIGIN,
   ModelEvalSyncResultSchema,
   STS_MODEL_EVAL_INGEST_INTERNAL_CALL,
   type ModelEvalSyncRequest,
@@ -19,9 +20,6 @@ import {
 } from '@/lib/bounded-service-fetch';
 
 export type { ModelEvalSyncResult };
-
-/** The Worker's production origin (`services/model-eval-ingest/wrangler.jsonc`). */
-const MODEL_EVAL_INGEST_PRODUCTION_ORIGIN = 'https://model-eval-ingest.engineering-e11.workers.dev';
 
 /**
  * The Worker's `/internal/sync` route admits only an STS `model-eval-ingest:internal.call`

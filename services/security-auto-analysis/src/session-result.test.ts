@@ -1,4 +1,6 @@
 import {
+  SECURITY_ANALYSIS_RESULT_MAX_TEXT_BYTES,
+  SECURITY_ANALYSIS_RESULT_PATH,
   SESSION_INGEST_PRODUCTION_ORIGIN,
   STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ,
 } from '@kilocode/sts-contracts';
@@ -42,6 +44,10 @@ function fixture(response: Response) {
 }
 
 afterEach(() => vi.unstubAllGlobals());
+
+it('pins the shared security analysis result endpoint path', () => {
+  expect(SECURITY_ANALYSIS_RESULT_PATH).toBe('/internal/security-analysis/result');
+});
 
 it('keeps an existing private claim on its selected legacy reader after activation', async () => {
   const { env, readLegacy, fetchStub, mintTokens } = fixture(
@@ -94,7 +100,7 @@ it('reads just the scoped result using the private proof at the registered recei
   await expect(fetchAnalysisResult(env, target, true, readLegacy)).resolves.toBe('Scoped result');
   expect(mintTokens).toHaveBeenCalledWith({ tokens: [scope] }, expect.any(String));
   expect(fetchStub).toHaveBeenCalledWith(
-    `${SESSION_INGEST_PRODUCTION_ORIGIN}/internal/security-analysis/result`,
+    `${SESSION_INGEST_PRODUCTION_ORIGIN}${SECURITY_ANALYSIS_RESULT_PATH}`,
     expect.objectContaining({ body: JSON.stringify(target), redirect: 'manual' })
   );
   expect(readLegacy).not.toHaveBeenCalled();
@@ -114,7 +120,7 @@ it('fails a scoped read on a redirect without requesting its target', async () =
   });
   expect(fetchStub).toHaveBeenCalledTimes(1);
   expect(fetchStub).toHaveBeenCalledWith(
-    `${SESSION_INGEST_PRODUCTION_ORIGIN}/internal/security-analysis/result`,
+    `${SESSION_INGEST_PRODUCTION_ORIGIN}${SECURITY_ANALYSIS_RESULT_PATH}`,
     expect.objectContaining({ redirect: 'manual' })
   );
   expect(readLegacy).not.toHaveBeenCalled();
@@ -154,6 +160,17 @@ it('leaves temporary receiver failures retryable without changing credential fam
 
 it('rejects a malformed scoped result response as retryable upstream validation', async () => {
   const { env, readLegacy } = fixture(Response.json({ text: 123 }));
+  await expect(fetchAnalysisResult(env, target, true, readLegacy)).rejects.toMatchObject({
+    name: 'UpstreamResponseValidationError',
+    retryable: true,
+  });
+  expect(readLegacy).not.toHaveBeenCalled();
+});
+
+it('rejects a scoped result above the shared text bound as retryable validation', async () => {
+  const { env, readLegacy } = fixture(
+    Response.json({ text: 'a'.repeat(SECURITY_ANALYSIS_RESULT_MAX_TEXT_BYTES + 1) })
+  );
   await expect(fetchAnalysisResult(env, target, true, readLegacy)).rejects.toMatchObject({
     name: 'UpstreamResponseValidationError',
     retryable: true,

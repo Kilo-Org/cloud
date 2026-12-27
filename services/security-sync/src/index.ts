@@ -7,7 +7,6 @@ import {
   createInternalServiceReceiver,
   type InternalRouteContract,
 } from '@kilocode/worker-utils/internal-service-receiver';
-import { SECURITY_DISMISSAL_REASONS } from '@kilocode/worker-utils/security-finding-audit';
 import { z } from 'zod';
 import {
   createOrFindSecurityAgentCommandByOperationKey,
@@ -31,11 +30,19 @@ import {
   emitScheduledJobEvent,
 } from '@kilocode/worker-utils/scheduled-job-observability';
 import {
+  MANUAL_DISMISS_FINDING_ROUTE_PATH,
+  MANUAL_SYNC_ROUTE_PATH,
+  ManualFindingDismissalCommandSchema,
+  ManualSecuritySyncCommandSchema,
   SecurityAgentConfigSchema,
   SecurityReviewOwnerSchema,
+  SecuritySyncActorSchema,
   isOrgSecurityOwner,
   isUserSecurityOwner,
   toSecurityAgentCommandOwner,
+  type ManualFindingDismissalCommand,
+  type ManualSecuritySyncCommand,
+  type SecuritySyncCommandAcceptedResponse,
 } from '@kilocode/worker-utils/security-auto-analysis-policy';
 import { eq, and, isNotNull, or } from 'drizzle-orm';
 import { SECURITY_SYNC_OWNER_BUDGET_MS, releaseOwnerSyncLease, syncOwner } from './sync';
@@ -51,12 +58,6 @@ import {
 import { redactedRepoRef } from './log-redaction.js';
 
 type SecurityCommandLedgerIntent = Extract<SecurityLedgerIntent, 'manual_sync' | 'dismiss_finding'>;
-
-const SecuritySyncActorSchema = z.object({
-  id: z.string().min(1),
-  email: z.string().email().nullable().optional(),
-  name: z.string().min(1).nullable().optional(),
-});
 
 const SecuritySyncMessageSchema = z
   .object({
@@ -77,30 +78,6 @@ const SecuritySyncMessageSchema = z
     message: 'commandId is required for manual sync commands',
     path: ['commandId'],
   });
-
-const ManualSecuritySyncCommandSchema = z.object({
-  schemaVersion: z.literal(1),
-  owner: SecurityReviewOwnerSchema,
-  actor: SecuritySyncActorSchema,
-  origin: z.enum(['manual', 'dashboard_refresh', 'enable_initial_sync']).default('manual'),
-  repoFullName: z.string().min(1).optional(),
-  /** Stable web operation key (P1-A-08e); same-key retries reuse the original command. */
-  operationKey: z.string().min(1).max(128).optional(),
-});
-
-const DependabotDismissReasonSchema = z.enum(SECURITY_DISMISSAL_REASONS);
-
-const ManualFindingDismissalCommandSchema = z.object({
-  schemaVersion: z.literal(1),
-  owner: SecurityReviewOwnerSchema,
-  actor: SecuritySyncActorSchema,
-  findingId: z.string().uuid(),
-  installationId: z.string().min(1),
-  reason: DependabotDismissReasonSchema,
-  comment: z.string().optional(),
-  /** Stable web operation key (P1-A-08e); same-key retries reuse the original command. */
-  operationKey: z.string().min(1).max(128).optional(),
-});
 
 const SecurityDismissMessageSchema = ManualFindingDismissalCommandSchema.extend({
   kind: z.literal('dismiss'),
@@ -207,7 +184,7 @@ function createOwnerKey(owner: SecuritySyncMessage['owner']): SecurityNotificati
 type KeyedEnqueueIds = { commandId: string; runId: string; messageId: string };
 
 function buildManualSyncQueueMessage(
-  command: z.infer<typeof ManualSecuritySyncCommandSchema>,
+  command: ManualSecuritySyncCommand,
   ids: KeyedEnqueueIds,
   ownerKey: string
 ): MessageSendRequest<SecuritySyncQueueMessage> {
@@ -231,7 +208,7 @@ function buildManualSyncQueueMessage(
 }
 
 function buildDismissQueueMessage(
-  command: z.infer<typeof ManualFindingDismissalCommandSchema>,
+  command: ManualFindingDismissalCommand,
   ids: KeyedEnqueueIds
 ): MessageSendRequest<SecurityDismissMessage> {
   return {
@@ -310,7 +287,7 @@ async function enqueueSecurityCommand<T>(
 async function enqueueManualSyncCommand(
   db: WorkerDb,
   queue: Queue<SecuritySyncQueueMessage>,
-  command: z.infer<typeof ManualSecuritySyncCommandSchema>
+  command: ManualSecuritySyncCommand
 ): Promise<KeyedEnqueueIds> {
   const runId = crypto.randomUUID();
   const ownerKey = createOwnerKey(command.owner);
@@ -332,7 +309,7 @@ async function enqueueManualSyncCommand(
 async function enqueueDismissFindingCommand(
   db: WorkerDb,
   queue: Queue<SecurityDismissMessage>,
-  command: z.infer<typeof ManualFindingDismissalCommandSchema>
+  command: ManualFindingDismissalCommand
 ): Promise<KeyedEnqueueIds> {
   const runId = crypto.randomUUID();
 
@@ -844,7 +821,7 @@ export default {
       if (metadata !== null) return metadata;
     }
 
-    if (request.method === 'POST' && url.pathname === '/internal/manual-sync') {
+    if (request.method === 'POST' && url.pathname === MANUAL_SYNC_ROUTE_PATH) {
       const refusal = await webInternalRefusal(request, env, ctx, WEB_ROUTES.manualSync);
       if (refusal !== null) return refusal;
 
@@ -865,10 +842,15 @@ export default {
 
       const db = getWorkerDb(env.HYPERDRIVE.connectionString, { statement_timeout: 30_000 });
       const accepted = await enqueueManualSyncCommand(db, env.SYNC_QUEUE, parsed.data);
-      return jsonResponse({ success: true, accepted: true, ...accepted }, 202);
+      const response: SecuritySyncCommandAcceptedResponse = {
+        success: true,
+        accepted: true,
+        ...accepted,
+      };
+      return jsonResponse(response, 202);
     }
 
-    if (request.method === 'POST' && url.pathname === '/internal/dismiss-finding') {
+    if (request.method === 'POST' && url.pathname === MANUAL_DISMISS_FINDING_ROUTE_PATH) {
       const refusal = await webInternalRefusal(request, env, ctx, WEB_ROUTES.dismissFinding);
       if (refusal !== null) return refusal;
 
@@ -893,7 +875,12 @@ export default {
 
       const db = getWorkerDb(env.HYPERDRIVE.connectionString, { statement_timeout: 30_000 });
       const accepted = await enqueueDismissFindingCommand(db, env.DISMISS_QUEUE, parsed.data);
-      return jsonResponse({ success: true, accepted: true, ...accepted }, 202);
+      const response: SecuritySyncCommandAcceptedResponse = {
+        success: true,
+        accepted: true,
+        ...accepted,
+      };
+      return jsonResponse(response, 202);
     }
 
     return jsonResponse({ success: false, error: 'Not found' }, 404);

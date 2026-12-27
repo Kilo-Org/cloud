@@ -2,8 +2,8 @@ import { abortAllDurableObjects, runDurableObjectAlarm, runInDurableObject } fro
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getStreamDOStub } from '../src/dos/StreamDO';
 import type { StreamDO } from '../src/dos/StreamDO';
-import { DEAD_LETTER_BACKUP_MAX_ROWS, hold } from '../src/dos/stream/dead-letter-backup';
-import type { BackupContext } from '../src/dos/stream/dead-letter-backup';
+import { DEAD_LETTER_BACKUP_MAX_ROWS, hold, needsWake } from '../src/dos/stream/dead-letter-backup';
+import type { BackupContext, BackupCounters } from '../src/dos/stream/dead-letter-backup';
 import { ARCHIVE_RETENTION_MS, deadLetterKey } from '../src/relay/archive';
 import {
   axiomOk,
@@ -22,20 +22,28 @@ type BackupRow = {
   retry: { attempts: number; notBefore: number; stage: string | null; stuck: boolean };
 };
 
+type BackupPageView = {
+  lastPageAt: number | null;
+  conflicts: number;
+  invalid: number;
+  sample: { stream: string | null; fromSeq: number | null; toSeq: number | null } | null;
+  unpagedKeys?: string[];
+};
+
 type BackupView = {
   active: BackupRow[];
   conflicts: (BackupRow & { conflict: { detail: string } })[];
-  counters: { rows: number; bytes: number; conflicts: number; unpaged: number } | undefined;
-  page:
-    | {
-        lastPageAt: number | null;
-        conflicts: number;
-        invalid: number;
-        sample: { stream: string | null; fromSeq: number | null; toSeq: number | null } | null;
-        unpagedKeys?: string[];
-      }
-    | undefined;
+  counters: BackupCounters | undefined;
+  page: BackupPageView | undefined;
   alarm: number | null;
+};
+
+const EMPTY_PAGE = {
+  lastPageAt: null,
+  conflicts: 0,
+  invalid: 0,
+  sample: null,
+  unpagedKeys: [],
 };
 
 function backupState(stub: DurableObjectStub<StreamDO>): Promise<BackupView> {
@@ -48,8 +56,8 @@ function backupState(stub: DurableObjectStub<StreamDO>): Promise<BackupView> {
         })
       ).values(),
     ],
-    counters: await state.storage.get('dead_letter_backup_counters'),
-    page: await state.storage.get('dead_letter_backup_page'),
+    counters: await state.storage.get<BackupCounters>('dead_letter_backup_counters'),
+    page: await state.storage.get<BackupPageView>('dead_letter_backup_page'),
     alarm: await state.storage.getAlarm(),
   }));
 }
@@ -148,7 +156,13 @@ describe('dead-letter backup legacy drain', () => {
     expect(await storedText(key)).toBe('exact body');
     const released = await backupState(stub);
     expect(released.active).toEqual([]);
-    expect(released.counters).toEqual({ rows: 0, bytes: 0, conflicts: 0, unpaged: 0 });
+    expect(released.counters).toEqual({
+      rows: 0,
+      bytes: 0,
+      conflicts: 0,
+      unpaged: 0,
+      page: EMPTY_PAGE,
+    });
     expect(logs.events()).toContain('audit_relay.dead_letter_backup_written');
     // The drain is retention only: no Axiom replay and no page.
     expect(axiomRequests(http.requests)).toEqual([]);
@@ -231,6 +245,8 @@ describe('dead-letter backup legacy drain', () => {
     const settled = await backupState(stub);
     expect(settled.conflicts).toHaveLength(1);
     expect(settled.counters?.unpaged).toBe(0);
+    expect(settled.page).toBeUndefined();
+    expect(settled.counters?.page).toEqual(EMPTY_PAGE);
     expect(logs.events()).toContain('audit_relay.dead_letter_backup_parked');
     expect(pageTexts(http.requests)).toEqual([]);
     expect(await storedText(key)).toBeNull();
@@ -387,7 +403,13 @@ describe('dead-letter backup legacy drain', () => {
     const state = await backupState(stub);
     expect(state.active).toEqual([]);
     expect(state.conflicts).toEqual([]);
-    expect(state.counters).toEqual({ rows: 0, bytes: 0, conflicts: 0, unpaged: 0 });
+    expect(state.counters).toEqual({
+      rows: 0,
+      bytes: 0,
+      conflicts: 0,
+      unpaged: 0,
+      page: EMPTY_PAGE,
+    });
     expect(state.alarm).toBeNull();
     expect(logs.events()).toContain('audit_relay.dead_letter_backup_expired');
     expect(logs.lines.join('\n')).not.toContain(canary);
@@ -445,7 +467,13 @@ describe('dead-letter backup legacy drain', () => {
     const state = await backupState(stub);
     expect(state.conflicts).toEqual([]);
     expect(state.active).toEqual([]);
-    expect(state.counters).toEqual({ rows: 0, bytes: 0, conflicts: 0, unpaged: 0 });
+    expect(state.counters).toEqual({
+      rows: 0,
+      bytes: 0,
+      conflicts: 0,
+      unpaged: 0,
+      page: EMPTY_PAGE,
+    });
     expect(state.alarm).toBeNull();
     expect(logs.events()).toContain('audit_relay.dead_letter_backup_expired');
     expect(logs.lines.join('\n')).not.toContain(canary);
@@ -562,13 +590,19 @@ describe('dead-letter backup legacy drain', () => {
 
     const state = await backupState(stub);
     expect(state.conflicts.map(row => row.key)).toEqual([newKey]);
-    expect(state.counters).toEqual({
+    expect(state.counters).toMatchObject({
       rows: 1,
       bytes: newBytes.byteLength,
       conflicts: 1,
       unpaged: 0,
     });
-    expect(state.page).toMatchObject({ conflicts: 0, invalid: 0, sample: null });
+    expect(state.page).toBeUndefined();
+    expect(state.counters?.page).toMatchObject({
+      conflicts: 0,
+      invalid: 0,
+      sample: null,
+      unpagedKeys: [],
+    });
     expect(state.alarm).toBe(newHeldAt + ARCHIVE_RETENTION_MS);
     expect(logs.events()).toContain('audit_relay.dead_letter_backup_parked');
     const parkedPage = logs.lines
@@ -744,6 +778,7 @@ describe('dead-letter backup legacy drain', () => {
       bytes: victimBytes.byteLength,
       conflicts: 0,
       unpaged: 0,
+      page: EMPTY_PAGE,
     });
     const due = await runInDurableObject(stub, async (_instance, storage) => ({
       own: await storage.storage.get(dueEntry(storedKey)),
@@ -807,8 +842,14 @@ describe('dead-letter backup legacy drain', () => {
 
     const state = await backupState(stub);
     expect(state.conflicts).toEqual([]);
-    expect(state.counters).toEqual({ rows: 0, bytes: 0, conflicts: 0, unpaged: 0 });
-    expect(state.page).toMatchObject({ conflicts: 0, invalid: 0, sample: null, unpagedKeys: [] });
+    expect(state.counters).toEqual({
+      rows: 0,
+      bytes: 0,
+      conflicts: 0,
+      unpaged: 0,
+      page: EMPTY_PAGE,
+    });
+    expect(state.page).toBeUndefined();
     expect(state.alarm).toBeNull();
     expect(logs.events()).toContain('audit_relay.dead_letter_backup_expired');
   });
@@ -838,7 +879,13 @@ describe('dead-letter backup legacy drain', () => {
 
     const state = await backupState(stub);
     expect(state.active).toEqual([]);
-    expect(state.counters).toEqual({ rows: 0, bytes: 0, conflicts: 0, unpaged: 0 });
+    expect(state.counters).toEqual({
+      rows: 0,
+      bytes: 0,
+      conflicts: 0,
+      unpaged: 0,
+      page: EMPTY_PAGE,
+    });
     expect(
       await runInDurableObject(stub, (_instance, storage) => storage.storage.get(dueKey))
     ).toBeUndefined();
@@ -887,7 +934,213 @@ describe('dead-letter backup legacy drain', () => {
     expect(logs.lines.join('\n')).not.toContain(canary);
     const state = await backupState(stub);
     expect(state.conflicts).toEqual([]);
-    expect(state.counters).toEqual({ rows: 0, bytes: 0, conflicts: 0, unpaged: 0 });
+    expect(state.counters).toEqual({
+      rows: 0,
+      bytes: 0,
+      conflicts: 0,
+      unpaged: 0,
+      page: EMPTY_PAGE,
+    });
+  });
+
+  it('releases pending summary accounting when a parked row expires', async () => {
+    const logs = captureLogs();
+    const stream = uniqueStream('backup-pending-expiry');
+    const stub = getStreamDOStub(env, stream);
+    const now = Date.now();
+    const heldAt = now - ARCHIVE_RETENTION_MS - 60_000;
+    const bytes = bodyOf('expired pending parked body');
+    const key = deadLetterKey(stream, new Date(heldAt), crypto.randomUUID());
+    await runInDurableObject(stub, async (_instance, state) => {
+      await Promise.all([
+        state.storage.put(`dead_letter_backup_conflict:${key}`, {
+          key,
+          owner: stream,
+          heldAt,
+          bytes,
+          size: bytes.byteLength,
+          conflict: { detail: 'content', at: heldAt },
+        }),
+        state.storage.put('dead_letter_backup_counters', {
+          rows: 1,
+          bytes: bytes.byteLength,
+          conflicts: 1,
+          unpaged: 1,
+          page: {
+            lastPageAt: null,
+            conflicts: 1,
+            invalid: 0,
+            sample: { stream, fromSeq: 3, toSeq: 4, detail: 'content' },
+            unpagedKeys: [key],
+          },
+        }),
+        state.storage.setAlarm(now - 1_000),
+      ]);
+    });
+
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+
+    const state = await backupState(stub);
+    expect(state.conflicts).toEqual([]);
+    expect(state.page).toBeUndefined();
+    expect(state.counters).toMatchObject({
+      rows: 0,
+      bytes: 0,
+      conflicts: 0,
+      unpaged: 0,
+    });
+    expect(state.counters?.page).toEqual(EMPTY_PAGE);
+    expect(state.alarm).toBeNull();
+    expect(logs.events()).toContain('audit_relay.dead_letter_backup_expired');
+    expect(logs.events()).not.toContain('audit_relay.dead_letter_backup_parked');
+  });
+
+  it('releases invalid pending summary accounting when an invalid parked row expires', async () => {
+    const logs = captureLogs();
+    const stream = uniqueStream('backup-invalid-pending-expiry');
+    const stub = getStreamDOStub(env, stream);
+    const now = Date.now();
+    const heldAt = now - ARCHIVE_RETENTION_MS - 60_000;
+    const bytes = bodyOf('expired invalid parked body');
+    const key = deadLetterKey(stream, new Date(heldAt), crypto.randomUUID());
+    await runInDurableObject(stub, async (_instance, state) => {
+      await Promise.all([
+        state.storage.put(`dead_letter_backup_conflict:${key}`, {
+          key,
+          owner: stream,
+          heldAt,
+          bytes,
+          size: bytes.byteLength,
+          conflict: { detail: 'row_integrity', at: heldAt },
+        }),
+        state.storage.put('dead_letter_backup_counters', {
+          rows: 1,
+          bytes: bytes.byteLength,
+          conflicts: 1,
+          unpaged: 1,
+          page: {
+            lastPageAt: null,
+            conflicts: 0,
+            invalid: 1,
+            sample: { stream, fromSeq: 1, toSeq: 2, detail: 'row_integrity' },
+            unpagedKeys: [key],
+          },
+        }),
+        state.storage.setAlarm(now - 1_000),
+      ]);
+    });
+
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+
+    const state = await backupState(stub);
+    expect(state.conflicts).toEqual([]);
+    expect(state.page).toBeUndefined();
+    expect(state.counters).toMatchObject({
+      rows: 0,
+      bytes: 0,
+      conflicts: 0,
+      unpaged: 0,
+    });
+    expect(state.counters?.page).toEqual(EMPTY_PAGE);
+    expect(logs.events()).toContain('audit_relay.dead_letter_backup_expired');
+    expect(logs.events()).not.toContain('audit_relay.dead_letter_backup_parked');
+  });
+
+  it('releases legacy page drift without unpagedKeys when a parked row expires', async () => {
+    const logs = captureLogs();
+    const stream = uniqueStream('backup-legacy-pending-expiry');
+    const stub = getStreamDOStub(env, stream);
+    const now = Date.now();
+    const heldAt = now - ARCHIVE_RETENTION_MS - 60_000;
+    const bytes = bodyOf('expired legacy parked body');
+    const key = deadLetterKey(stream, new Date(heldAt), crypto.randomUUID());
+    await runInDurableObject(stub, async (_instance, state) => {
+      await Promise.all([
+        state.storage.put(`dead_letter_backup_conflict:${key}`, {
+          key,
+          owner: stream,
+          heldAt,
+          bytes,
+          size: bytes.byteLength,
+          conflict: { detail: 'content', at: heldAt },
+        }),
+        state.storage.put('dead_letter_backup_counters', {
+          rows: 1,
+          bytes: bytes.byteLength,
+          conflicts: 1,
+          unpaged: 0,
+        }),
+        state.storage.put('dead_letter_backup_page', {
+          lastPageAt: null,
+          conflicts: 1,
+          invalid: 0,
+          sample: { stream, fromSeq: 5, toSeq: 6, detail: 'content' },
+        }),
+        state.storage.setAlarm(now - 1_000),
+      ]);
+    });
+
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+
+    const state = await backupState(stub);
+    expect(state.conflicts).toEqual([]);
+    expect(state.page).toBeUndefined();
+    expect(state.counters).toMatchObject({
+      rows: 0,
+      bytes: 0,
+      conflicts: 0,
+      unpaged: 0,
+    });
+    expect(state.counters?.page).toEqual(EMPTY_PAGE);
+    expect(state.alarm).toBeNull();
+    expect(logs.events()).toContain('audit_relay.dead_letter_backup_expired');
+    expect(logs.events()).not.toContain('audit_relay.dead_letter_backup_parked');
+  });
+
+  it('clears orphaned pending summary and unpaged state when no rows remain', async () => {
+    const logs = captureLogs();
+    const stream = uniqueStream('backup-orphaned-pending');
+    const stub = getStreamDOStub(env, stream);
+    const now = Date.now();
+    await runInDurableObject(stub, async (_instance, state) => {
+      await Promise.all([
+        state.storage.put('dead_letter_backup_counters', {
+          rows: 0,
+          bytes: 0,
+          conflicts: 0,
+          unpaged: 1,
+        }),
+        state.storage.put('dead_letter_backup_page', {
+          lastPageAt: now - 10_000,
+          conflicts: 1,
+          invalid: 0,
+          sample: { stream, fromSeq: 7, toSeq: 8, detail: 'content' },
+          unpagedKeys: [],
+        }),
+        state.storage.setAlarm(now - 1_000),
+      ]);
+    });
+
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+
+    const state = await backupState(stub);
+    expect(state.page).toBeUndefined();
+    expect(state.counters).toMatchObject({
+      rows: 0,
+      bytes: 0,
+      conflicts: 0,
+      unpaged: 0,
+    });
+    expect(state.counters?.page).toMatchObject({
+      lastPageAt: now - 10_000,
+      conflicts: 0,
+      invalid: 0,
+      sample: null,
+      unpagedKeys: [],
+    });
+    expect(state.alarm).toBeNull();
+    expect(needsWake(state.counters)).toBe(false);
+    expect(logs.events()).toContain('audit_relay.dead_letter_backup_parked');
   });
 
   it('never reads or replays a historical dead-letter object that no custody row names', async () => {

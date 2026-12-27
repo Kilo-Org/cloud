@@ -26,6 +26,7 @@ from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, ValidationEr
 
 FINANCIAL_QUOTE_POLICY = "kilo-gateway-dearest-public-max-v2"
 MODEL_UNAVAILABLE = "No Kilo catalog model meets frozen text/context/output constraints"
+QUOTE_MAX_AGE_SECONDS = 7200
 GATEWAY_INPUT_FUDGE_TOKENS = 2048
 KNOWN_TIERS = {None, "flex", "priority", "ultrafast"}
 CLASSIFIER_QUOTE_POLICY = "public-endpoint-classifier-max-v1"
@@ -620,7 +621,7 @@ def _contract_core(contract):
     return {key: contract.get(key) for key in ("model", "variant_label", "resolved_variant", "max_tokens", "kilo_organization_id", "financial_quote_sha256")}
 
 
-def request_contract(candidate, cfg, quote_fetched_at=None, quote_max_age_seconds=7200):
+def request_contract(candidate, cfg, quote_fetched_at=None, quote_max_age_seconds=QUOTE_MAX_AGE_SECONDS):
     """The immutable approved contract one gateway request must match exactly."""
     quote = validate_quote(candidate)
     model, effort = candidate.get("model"), candidate.get("effort")

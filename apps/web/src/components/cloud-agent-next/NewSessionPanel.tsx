@@ -66,7 +66,10 @@ import { thinkingEffortLabel } from '@/lib/code-reviews/core/model-variants';
 import { InsufficientBalanceBanner } from '@/components/shared/InsufficientBalanceBanner';
 import { ProfilePickerPopover } from '@/components/cloud-agent/ProfilePickerPopover';
 import { RepositoryEnvironmentChip } from '@/components/cloud-agent-next/RepositoryEnvironmentChip';
-import { environmentBlocksStart } from '@/components/cloud-agent-next/environment-selection';
+import {
+  environmentBlocksStart,
+  requiresEnvironmentChoice,
+} from '@/components/cloud-agent-next/environment-selection';
 import { useSessionEnvironment } from '@/hooks/useSessionEnvironment';
 import type { EnvironmentRepository } from '@/hooks/useCloudAgentEnvironments';
 import { StackedOnSegment } from '@/components/cloud-agent-next/StackedOnSegment';
@@ -1205,7 +1208,7 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
       model: displayModel,
       variant: displayVariant,
       profileId: selectedProfileId ?? undefined,
-      ...(sessionEnvironment.selection.status !== 'unknown'
+      ...(requiresEnvironmentChoice(sessionEnvironment.selection)
         ? { requireEnvironmentChoice: true as const }
         : {}),
       ...(requestedEnvironment ? { requestedEnvironment } : {}),

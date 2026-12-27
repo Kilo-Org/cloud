@@ -224,7 +224,7 @@ internal object HomeWidgetStore {
     if (enabled) WorkManager.getInstance(context).cancelUniqueWork(WORK) else schedule(context, replace = true)
   }
   fun hasWidgets(context: Context): Boolean = AppWidgetManager.getInstance(context)
-    .getAppWidgetIds(ComponentName(context.packageName, "${context.packageName}.widget.ActiveAgentsWidget")).isNotEmpty()
+    .getAppWidgetIds(ComponentName(context.packageName, "${context.packageName}.widget.${BuildConfig.ANDROID_WIDGET_NAME}")).isNotEmpty()
   /** The two reasons a scheduled refresh stands down: no placed widget, or fixture mode holding it. */
   private fun suspended(context: Context): Boolean =
     !hasWidgets(context) || prefs(context).getBoolean("fixture", false)

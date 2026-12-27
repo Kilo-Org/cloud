@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_AUTO_ROUTER,
+  PAID_BENCHMARK_ACTIVE_REQUEST_STATUSES,
+  PAID_BENCHMARK_LIVE_REQUEST_STATUSES,
   PaidBenchmarkAdminCaseSchema,
   PaidBenchmarkAdminListQuerySchema,
   PaidBenchmarkAdminRequestSchema,
@@ -13,6 +15,8 @@ import {
   PaidBenchmarkQuoteSchema,
   PaidBenchmarkRequestStatusSchema,
   PaidBenchmarkStartResultSchema,
+  isPaidBenchmarkActiveRequestStatus,
+  isPaidBenchmarkLiveRequestStatus,
 } from './index';
 
 const REQUEST_ID = '11111111-1111-4111-8111-111111111111';
@@ -150,6 +154,27 @@ describe('paid benchmark canonical status and pause reason contracts', () => {
     expect(
       PaidBenchmarkStartResultSchema.safeParse({ status: 'already_in_progress' }).success
     ).toBe(false);
+  });
+
+  it('derives active and live request status subsets from canonical arrays', () => {
+    expect(PAID_BENCHMARK_ACTIVE_REQUEST_STATUSES).toEqual(['preparing', 'active']);
+    expect(PAID_BENCHMARK_LIVE_REQUEST_STATUSES).toEqual(['preparing', 'active', 'paused']);
+    const allStatuses = PaidBenchmarkRequestStatusSchema.options;
+    for (const status of allStatuses) {
+      expect(isPaidBenchmarkActiveRequestStatus(status)).toBe(
+        PAID_BENCHMARK_ACTIVE_REQUEST_STATUSES.includes(status as never)
+      );
+      expect(isPaidBenchmarkLiveRequestStatus(status)).toBe(
+        PAID_BENCHMARK_LIVE_REQUEST_STATUSES.includes(status as never)
+      );
+    }
+    expect(isPaidBenchmarkActiveRequestStatus(null)).toBe(false);
+    expect(isPaidBenchmarkActiveRequestStatus(undefined)).toBe(false);
+    expect(isPaidBenchmarkLiveRequestStatus(null)).toBe(false);
+    expect(isPaidBenchmarkLiveRequestStatus(undefined)).toBe(false);
+    expect(isPaidBenchmarkActiveRequestStatus('completed')).toBe(false);
+    expect(isPaidBenchmarkLiveRequestStatus('preparing')).toBe(true);
+    expect(isPaidBenchmarkActiveRequestStatus('paused')).toBe(false);
   });
 
   it('parses pause reasons through the canonical pause-reason schema', () => {

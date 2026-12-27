@@ -5023,7 +5023,10 @@
       "myUsageNotice": "Po shihni Përdorimin tim në {{organization}}.",
       "thisOrganization": "këtë organizatë",
       "viewOrgWide": "Shiko përdorimin e të gjithë organizatës"
-    }
+    },
+    "topProjects": "Projektet kryesore",
+    "topUsers": "Përdoruesit kryesorë",
+    "unattributed": "Pa atribuim"
   },
   "integrations": {
     "title": "Integrimet",

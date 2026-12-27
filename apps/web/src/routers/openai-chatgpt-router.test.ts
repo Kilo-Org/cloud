@@ -4,6 +4,7 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store', () => ({
   getOpenAiChatGptStoredConnectionFromPrimary: jest.fn(),
   hasEnabledOpenAiChatGptConnectionRow: jest.fn(),
   clearOpenAiChatGptConnection: jest.fn(),
+  clearOpenAiChatGptConnectionIfCreatedBy: jest.fn(),
   readOpenAiChatGptUsageLimit: jest.fn(),
   setOpenAiChatGptConnectionEnabled: jest.fn(),
   openAiChatGptSharedServicesOwner: (organizationId: string) => ({
@@ -34,11 +35,13 @@ jest.mock('@kilocode/app-shared/organizations', () => {
 });
 
 import { beforeEach, describe, expect, it } from '@jest/globals';
+import { TRPCError } from '@trpc/server';
 import type * as AppSharedOrganizations from '@kilocode/app-shared/organizations';
 import { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
 import { rootRouter } from '@/routers/root-router';
 import {
   clearOpenAiChatGptConnection,
+  clearOpenAiChatGptConnectionIfCreatedBy,
   getOpenAiChatGptStoredConnectionFromPrimary,
   hasEnabledOpenAiChatGptConnectionRow,
   readOpenAiChatGptUsageLimit,
@@ -47,6 +50,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
 import { openAiChatGptConnectorGone } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/connector';
 import { canManageOrganization } from '@kilocode/app-shared/organizations';
+import { BITBUCKET_ORGANIZATION_ACCESS_DENIED_MESSAGE } from '@kilocode/app-shared/integrations-errors';
 import { OPENAI_CHATGPT_SHARED_RECONNECT_MESSAGE } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/routing';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
@@ -333,6 +337,7 @@ describe('openAiChatGpt.status', () => {
     expect(connectorGone).toHaveBeenCalledTimes(1);
     expect(connectorGone.mock.calls[0]?.[0]).toMatchObject({ createdBy: 'connector-user' });
     expect(connectorGone.mock.calls[0]?.[1]).toBe(db);
+    expect(connectorGone.mock.calls[0]?.[2]).toBe(ORG_ID);
     expect(usageLimitRead).not.toHaveBeenCalled();
   });
 
@@ -385,28 +390,171 @@ describe('openAiChatGpt.status', () => {
 });
 
 describe('openAiChatGpt.disconnect', () => {
+  const OTHER_ORG_ID = '00000000-0000-4000-8000-000000000002';
+  const clearConnection = jest.mocked(clearOpenAiChatGptConnection);
+  const clearOwnConnection = jest.mocked(clearOpenAiChatGptConnectionIfCreatedBy);
+  const getStoredConnection = jest.mocked(getOpenAiChatGptStoredConnectionFromPrimary);
+  const ensureOrgAccess = jest.mocked(ensureOrganizationAccess);
+  const hasEnabledRow = jest.mocked(hasEnabledOpenAiChatGptConnectionRow);
+
+  beforeEach(() => {
+    clearConnection.mockReset();
+    clearOwnConnection.mockReset();
+    getStoredConnection.mockReset();
+    ensureOrgAccess.mockReset();
+    hasEnabledRow.mockReset();
+    hasEnabledRow.mockResolvedValue(false);
+  });
+
   it('clears the connection in one call and returns the new status', async () => {
     let current: ReturnType<typeof stored> | null = stored(connectedConnection());
-    jest
-      .mocked(getOpenAiChatGptStoredConnectionFromPrimary)
-      .mockImplementation(async () => current);
-    jest.mocked(clearOpenAiChatGptConnection).mockImplementation(async () => {
+    getStoredConnection.mockImplementation(async () => current);
+    clearConnection.mockImplementation(async () => {
       current = null;
     });
 
     await expect(callerFor({ id: USER_ID }).openAiChatGpt.disconnect({})).resolves.toEqual({
       state: 'disconnected',
     });
-    expect(clearOpenAiChatGptConnection).toHaveBeenCalledWith(USER_OWNER);
+    expect(clearConnection).toHaveBeenCalledWith(USER_OWNER);
   });
 
   it('clears the organization connection after an access check', async () => {
-    jest.mocked(ensureOrganizationAccess).mockResolvedValue('owner');
-    jest.mocked(clearOpenAiChatGptConnection).mockResolvedValue(undefined);
+    ensureOrgAccess.mockResolvedValue('owner');
+    clearConnection.mockResolvedValue(undefined);
+    getStoredConnection.mockResolvedValue(null);
 
-    await callerFor({ id: USER_ID }).openAiChatGpt.disconnect({ organizationId: ORG_ID });
+    await expect(
+      callerFor({ id: USER_ID }).openAiChatGpt.disconnect({ organizationId: ORG_ID })
+    ).resolves.toEqual({ state: 'disconnected' });
 
-    expect(clearOpenAiChatGptConnection).toHaveBeenCalledWith(ORG_OWNER);
+    expect(clearConnection).toHaveBeenCalledWith(ORG_OWNER);
+    expect(clearOwnConnection).not.toHaveBeenCalled();
+  });
+
+  it('lets an active organization owner or admin clear the shared-services connection', async () => {
+    ensureOrgAccess.mockResolvedValue('admin');
+    clearConnection.mockResolvedValue(undefined);
+    getStoredConnection.mockResolvedValue(null);
+
+    await expect(
+      callerFor({ id: USER_ID }).openAiChatGpt.disconnect({
+        organizationId: ORG_ID,
+        scope: 'shared_services',
+      })
+    ).resolves.toEqual({ state: 'disconnected' });
+
+    expect(clearConnection).toHaveBeenCalledWith(SHARED_OWNER);
+    expect(clearOwnConnection).not.toHaveBeenCalled();
+  });
+
+  it('lets a former member delete their own shared-services row after the missing-membership refusal', async () => {
+    ensureOrgAccess.mockRejectedValue(
+      new TRPCError({
+        code: 'UNAUTHORIZED',
+        message: BITBUCKET_ORGANIZATION_ACCESS_DENIED_MESSAGE,
+      })
+    );
+    clearOwnConnection.mockResolvedValue(true);
+
+    await expect(
+      callerFor({ id: USER_ID }).openAiChatGpt.disconnect({
+        organizationId: ORG_ID,
+        scope: 'shared_services',
+      })
+    ).resolves.toEqual({ state: 'disconnected' });
+
+    expect(clearOwnConnection).toHaveBeenCalledWith(SHARED_OWNER, USER_ID);
+    expect(clearConnection).not.toHaveBeenCalled();
+    expect(getStoredConnection).not.toHaveBeenCalled();
+  });
+
+  it('lets a demoted member delete their own shared-services row after the management-role refusal', async () => {
+    ensureOrgAccess.mockResolvedValue('member');
+    clearOwnConnection.mockResolvedValue(true);
+
+    await expect(
+      callerFor({ id: USER_ID }).openAiChatGpt.disconnect({
+        organizationId: ORG_ID,
+        scope: 'shared_services',
+      })
+    ).resolves.toEqual({ state: 'disconnected' });
+
+    expect(clearOwnConnection).toHaveBeenCalledWith(SHARED_OWNER, USER_ID);
+    expect(clearConnection).not.toHaveBeenCalled();
+    expect(getStoredConnection).not.toHaveBeenCalled();
+  });
+
+  it('rethrows the role refusal when the shared-services row belongs to another user', async () => {
+    ensureOrgAccess.mockResolvedValue('member');
+    clearOwnConnection.mockResolvedValue(false);
+
+    await expect(
+      callerFor({ id: USER_ID }).openAiChatGpt.disconnect({
+        organizationId: ORG_ID,
+        scope: 'shared_services',
+      })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Only an organization owner or admin can manage the shared-services connection.',
+    });
+
+    expect(clearOwnConnection).toHaveBeenCalledWith(SHARED_OWNER, USER_ID);
+    expect(clearConnection).not.toHaveBeenCalled();
+  });
+
+  it('does not fall back when the organization SSO policy refuses the caller', async () => {
+    ensureOrgAccess.mockRejectedValue(
+      new TRPCError({ code: 'FORBIDDEN', message: 'This organization requires SSO sign-in' })
+    );
+
+    await expect(
+      callerFor({ id: USER_ID }).openAiChatGpt.disconnect({
+        organizationId: ORG_ID,
+        scope: 'shared_services',
+      })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'This organization requires SSO sign-in',
+    });
+
+    expect(clearOwnConnection).not.toHaveBeenCalled();
+    expect(clearConnection).not.toHaveBeenCalled();
+  });
+
+  it('does not fall back when an UNAUTHORIZED refusal is not the missing-membership denial', async () => {
+    ensureOrgAccess.mockRejectedValue(
+      new TRPCError({
+        code: 'UNAUTHORIZED',
+        message: 'User not authenticated - no user to set on context',
+      })
+    );
+
+    await expect(
+      callerFor({ id: USER_ID }).openAiChatGpt.disconnect({
+        organizationId: ORG_ID,
+        scope: 'shared_services',
+      })
+    ).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+      message: 'User not authenticated - no user to set on context',
+    });
+
+    expect(clearOwnConnection).not.toHaveBeenCalled();
+    expect(clearConnection).not.toHaveBeenCalled();
+  });
+
+  it('does not fall back when the signed organization scope does not match', async () => {
+    await expect(
+      callerFor({ id: USER_ID }, { signedOrganizationId: OTHER_ORG_ID }).openAiChatGpt.disconnect({
+        organizationId: ORG_ID,
+        scope: 'shared_services',
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    expect(ensureOrgAccess).not.toHaveBeenCalled();
+    expect(clearOwnConnection).not.toHaveBeenCalled();
+    expect(clearConnection).not.toHaveBeenCalled();
   });
 });
 

@@ -3,6 +3,7 @@
 // review validation. Kept free of platform APIs so every surface accepts the
 // same captures, paths, and refs.
 
+import { fullCommitShaSchema } from '@kilocode/session-ingest-contracts';
 import { z } from 'zod';
 
 export const WORKTREE_CHANGES_SCHEMA_VERSION = 2;
@@ -150,7 +151,7 @@ export const worktreeChangesRevisionSchema = z
 
 export const worktreeChangesCapturedAtSchema = z.string().datetime({ offset: true });
 
-export const worktreeChangesCommitSchema = z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/);
+export const worktreeChangesCommitSchema = fullCommitShaSchema;
 
 export const worktreeChangesBaseRefSchema = z
   .string()

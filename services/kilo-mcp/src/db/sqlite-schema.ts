@@ -28,6 +28,12 @@ export const oauthRefreshTokenHistory = sqliteTable(
     expires_at: text('expires_at').notNull(),
     /** Canonical role; null only on pre-migration or in-flight legacy rows. */
     role: text('role', { enum: REFRESH_TOKEN_ROLES }),
+    /**
+     * Rows written before client tokens were wrapped (or by an older writer
+     * during rollout) keep their hash until expiry so a raw token remains
+     * identifiable even after the newer rows are pruned.
+     */
+    legacy: integer('legacy', { mode: 'boolean' }).notNull().default(true),
   },
   table => [
     index('idx_oauth_refresh_token_grant').on(table.user_id, table.grant_id),

@@ -82,6 +82,7 @@ import {
   getCloudAgentWorkspaceStatusSchema,
   getCloudAgentRootSessionMessagesSchema,
   getSessionMessagesSchema,
+  ACTIVE_SESSION_STATUSES,
   isDefaultSessionTitle,
   kiloSdkSessionSnapshotOutcomeSchema,
   listCloudAgentRootSessionsSchema,
@@ -1753,7 +1754,7 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
       : await db
           .select({
             activeSessionCount: sql<number>`count(*) filter (
-              where ${cli_sessions_v2.status} in ('busy', 'question', 'permission', 'retry')
+              where ${inArray(cli_sessions_v2.status, [...ACTIVE_SESSION_STATUSES])}
             )::int`,
           })
           .from(cli_sessions_v2)

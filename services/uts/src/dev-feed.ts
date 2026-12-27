@@ -38,14 +38,22 @@ export class DevUtsFeedDO extends UtsFeedDO {
     return await super.head(options, auth);
   }
 
-  override async list(listHash: unknown, auth?: string): Promise<FeedReadsList> {
+  override async list(
+    listHash: unknown,
+    auth?: string,
+    deadlineAt?: number
+  ): Promise<FeedReadsList> {
     this.#failIfStopped();
-    return await super.list(listHash, auth);
+    return await super.list(listHash, auth, deadlineAt);
   }
 
-  override async lists(listHashes: unknown, auth?: string): Promise<FeedReadsLists> {
+  override async lists(
+    listHashes: unknown,
+    auth?: string,
+    deadlineAt?: number
+  ): Promise<FeedReadsLists> {
     this.#failIfStopped();
-    return await super.lists(listHashes, auth);
+    return await super.lists(listHashes, auth, deadlineAt);
   }
 
   override async publish(entries: unknown, auth?: string): Promise<FeedPublishResult> {

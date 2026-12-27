@@ -29,6 +29,7 @@ import {
   validateEmbeddingInput,
 } from '@kilocode/web-shared/lib/ai-gateway/embeddings/embedding-request';
 import { isWellFormedModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
+import { isRecord } from '@kilocode/web-shared/lib/ai-gateway/providers/json-schema-traversal';
 import { mapModelIdToVercel } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
 import { getNonChatGatewayOptions } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel';
 import { UPSTREAM_DURATION_BUDGET_MS } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-request';
@@ -65,15 +66,16 @@ const embeddingsEndpoint: UsageEndpoint<EmbeddingProxyRequest> = {
     }
     const requestBodyText = read.value;
     debugSaveProxyRequest(requestBodyText);
-    let body: EmbeddingProxyRequest | null;
+    let parsed: unknown;
     try {
-      body = JSON.parse(requestBodyText) as EmbeddingProxyRequest | null;
+      parsed = JSON.parse(requestBodyText);
     } catch (e) {
       return { kind: 'rejected', response: malformedJsonResponse(e) };
     }
-    if (body === null || typeof body !== 'object') {
+    if (!isRecord(parsed)) {
       return { kind: 'rejected', response: invalidRequestResponse() };
     }
+    const body = parsed as EmbeddingProxyRequest;
 
     if (typeof body.model !== 'string' || !isWellFormedModelId(body.model.trim())) {
       return { kind: 'rejected', response: modelDoesNotExistResponse() };

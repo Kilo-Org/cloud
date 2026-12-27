@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { parse as parseJsonc } from 'jsonc-parser';
 
 const path = process.env.BENCHMARK_DEPLOY_FIXTURE_DB;
 if (!path) throw new Error('The deployment fixture requires an isolated SQLite path');
@@ -45,6 +47,16 @@ const assertArguments = () => {
   }
 };
 assertArguments();
+const configErrors = [];
+const config = parseJsonc(readFileSync(flag('--config'), 'utf8'), configErrors, {
+  allowTrailingComma: true,
+});
+const [d1] = config.d1_databases ?? [];
+if (configErrors.length > 0 || typeof d1?.binding !== 'string' || d1.binding.length === 0) {
+  throw new Error('The fixture requires a wrangler config with one D1 binding');
+}
+const d1Binding = d1.binding;
+const migrationsDirectory = resolve(dirname(flag('--config')), d1.migrations_dir ?? 'migrations');
 const liveChunks = () =>
   db
     .prepare(
@@ -57,9 +69,7 @@ const lockHeld = () => {
     .get();
   return Boolean(lock?.token) && lock.lease_until > Date.now();
 };
-const migrationNames = readdirSync(new URL('../../migrations/', import.meta.url)).filter(name =>
-  name.endsWith('.sql')
-);
+const migrationNames = readdirSync(migrationsDirectory).filter(name => name.endsWith('.sql'));
 const pendingMigrations = () => {
   const applied = new Set(
     db
@@ -98,7 +108,7 @@ const pauseAction = checkpoint => {
 
 try {
   if (args.includes('execute')) {
-    if (!args.includes('--remote') || !args.includes('--json') || !args.includes('BENCH_DB')) {
+    if (!args.includes('--remote') || !args.includes('--json') || !args.includes(d1Binding)) {
       throw new Error('Unexpected D1 command flags');
     }
     const sql = flag('--command');
@@ -212,7 +222,7 @@ try {
   } else if (args.includes('migrations')) {
     if (
       !args.includes('apply') ||
-      !args.includes('BENCH_DB') ||
+      !args.includes(d1Binding) ||
       !args.includes('--remote') ||
       args.includes('--yes')
     ) {

@@ -9,6 +9,7 @@ import {
 } from '@kilocode/db/schema';
 import { eq, and, gt, gte, inArray, isNull, isNotNull, sql, type SQL } from 'drizzle-orm';
 import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
+import { getPostgresErrorCode } from '@/lib/db-errors';
 import { createHash, randomInt, randomBytes } from 'node:crypto';
 import {
   closeEvictedSessions,
@@ -375,14 +376,7 @@ export async function createDeviceAuthRequest(params: {
  * error.
  */
 function isLockWaitTimeout(error: unknown): boolean {
-  let current = error;
-  for (let depth = 0; depth < 4; depth++) {
-    if (!current || typeof current !== 'object') return false;
-    if ('code' in current && current.code === LOCK_NOT_AVAILABLE) return true;
-    if (!('cause' in current)) return false;
-    current = current.cause;
-  }
-  return false;
+  return getPostgresErrorCode(error) === LOCK_NOT_AVAILABLE;
 }
 
 /**

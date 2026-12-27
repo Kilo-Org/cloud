@@ -42,6 +42,8 @@ import {
   security_audit_log,
   organizations,
   user_feedback,
+  app_reported_messages,
+  cliSessions,
   contributor_champion_contributors,
   contributor_champion_events,
   contributor_champion_memberships,
@@ -502,6 +504,7 @@ describe('User', () => {
     await db.delete(contributor_champion_contributors);
     await db.delete(user_feedback);
     await db.delete(cloud_agent_feedback);
+    await db.delete(app_reported_messages);
     await db.delete(user_admin_notes);
     await db.delete(magic_link_tokens);
     await db.delete(bot_request_cloud_agent_sessions);
@@ -4555,6 +4558,55 @@ describe('User', () => {
           .from(session_closed_turns)
           .where(inArray(session_closed_turns.kilo_user_id, [user.id, other.id]))
       ).toEqual([{ user: other.id }]);
+    });
+
+    it('deletes app_reported_messages owned or linked through the deleted account’s CLI session', async () => {
+      const user = await insertTestUser();
+      const other = await insertTestUser();
+      const [userSession] = await db
+        .insert(cliSessions)
+        .values({ kilo_user_id: user.id, title: 'Synthetic user session' })
+        .returning({ id: cliSessions.session_id });
+      const sessionIds = [userSession!.id];
+      try {
+        await db.insert(app_reported_messages).values([
+          {
+            kilo_user_id: user.id,
+            report_type: 'unparsed',
+            message: { text: 'Owned direct report canary do-not-leak' },
+            signature: { detail: 'owned direct signature canary do-not-leak' },
+          },
+          {
+            kilo_user_id: null,
+            cli_session_id: userSession!.id,
+            report_type: 'unparsed',
+            message: { text: 'Legacy linked report canary do-not-leak' },
+            signature: { detail: 'legacy linked signature canary do-not-leak' },
+          },
+          {
+            kilo_user_id: other.id,
+            report_type: 'unparsed',
+            message: { text: 'Other synthetic report' },
+            signature: { detail: 'other synthetic signature' },
+          },
+          {
+            kilo_user_id: null,
+            cli_session_id: null,
+            report_type: 'unstyled',
+            message: { text: 'Unlinked synthetic report' },
+            signature: { detail: 'unlinked synthetic signature' },
+          },
+        ]);
+
+        await db.transaction(tx => anonymizeCloudUserData(tx, user.id));
+
+        const remaining = await db.select().from(app_reported_messages);
+        expect(remaining).toHaveLength(2);
+        expect(new Set(remaining.map(row => row.kilo_user_id))).toEqual(new Set([other.id, null]));
+        expect(JSON.stringify(remaining)).not.toContain('canary');
+      } finally {
+        await db.delete(cliSessions).where(inArray(cliSessions.session_id, sessionIds));
+      }
     });
 
     it('keeps pending session erases and purges only this account’s ledger after cleanup', async () => {

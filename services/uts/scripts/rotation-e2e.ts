@@ -22,9 +22,8 @@
  *   UTS_E2E_PORT       first of the run's ports (default 9560): the Worker, its inspector, the
  *                      stand-in manager at +2 and the stand-in Cloudflare API at +3
  */
-import { type ChildProcess, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { createWriteStream, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -51,6 +50,7 @@ import {
   type RotationPool,
 } from '../src/rotation/config';
 import { LOGIN_SEED_NAMES } from '../src/rotation/secrets';
+import { createSpawnGuard, startWorker, stopWorker, waitForHttp } from './e2e-worker';
 import { openE2eStore } from './e2e-store';
 
 const PORT = z.coerce
@@ -341,25 +341,6 @@ async function logsIn(user: LoginName, password: string): Promise<boolean> {
 
 // ---- the run ---------------------------------------------------------------------------------
 
-let worker: ChildProcess | undefined;
-
-async function waitForHttp(url: string): Promise<void> {
-  for (let attempt = 0; attempt < 90; attempt += 1) {
-    if (
-      await fetch(url).then(
-        () => true,
-        () => false
-      )
-    )
-      return;
-    if (worker?.exitCode !== null && worker?.exitCode !== undefined) {
-      throw new Error(`the mint Worker exited with ${worker.exitCode}; see ${WORK}/mint.log`);
-    }
-    await sleep(1000);
-  }
-  throw new Error(`no answer at ${url}`);
-}
-
 const PhaseSchema = z.object({ phase: z.string(), switchedAt: z.record(z.string(), z.number()) });
 
 async function main(): Promise<void> {
@@ -401,10 +382,13 @@ async function main(): Promise<void> {
     ...Object.fromEntries(LOGIN_NAMES.map(login => [LOGIN_SEED_NAMES[login], seeds[login]])),
   });
   writeFileSync(envFile, `UTS_LOCAL_ROTATION_SECRETS='${localSecrets}'\n`, { mode: 0o600 });
-  const log = createWriteStream(join(WORK, 'mint.log'));
-  worker = spawn(
-    './node_modules/.bin/wrangler',
-    [
+  const logFile = join(WORK, 'mint.log');
+  const logLines: string[] = [];
+  const spawnFailed = createSpawnGuard();
+  const worker = startWorker({
+    label: 'the mint Worker',
+    cwd: UTS_DIR,
+    args: [
       'dev',
       '-c',
       'wrangler.dev.jsonc',
@@ -430,25 +414,26 @@ async function main(): Promise<void> {
       '--env-file',
       envFile,
     ],
-    {
-      cwd: UTS_DIR,
-      detached: true,
-      stdio: ['ignore', 'pipe', 'pipe'],
-      env: {
-        ...process.env,
-        WRANGLER_SEND_METRICS: 'false',
-        XDG_CONFIG_HOME: join(WORK, 'xdg'),
-        CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE: localUrl('uts_app_a'),
-        CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_PAT: localUrl('uts_pat_a'),
-        CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_REPLICA:
-          localUrl('uts_reader_a'),
-      },
-    }
-  );
-  worker.stdout?.pipe(log);
-  worker.stderr?.pipe(log);
+    env: {
+      CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE: localUrl('uts_app_a'),
+      CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_PAT: localUrl('uts_pat_a'),
+      CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_REPLICA:
+        localUrl('uts_reader_a'),
+    },
+    workDir: WORK,
+    logFile,
+    lines: logLines,
+    guard: spawnFailed,
+  });
+  worker.once('exit', (code, signal) => {
+    spawnFailed.fail(new Error(`the mint Worker exited with ${code ?? signal}; see ${logFile}`));
+  });
   try {
-    await waitForHttp(`${MINT}${MANAGER_JWKS_PATH}`);
+    await waitForHttp(
+      `${MINT}${MANAGER_JWKS_PATH}`,
+      `no answer at ${MINT}${MANAGER_JWKS_PATH}`,
+      spawnFailed
+    );
     const started = Date.now();
     const target = [
       { pool: 'app', user: 'uts_app_b' },
@@ -510,7 +495,7 @@ async function main(): Promise<void> {
     const phase = PhaseSchema.parse(await (await fetch(`${MINT}/__dev/rotation`)).json());
     console.log(`   rotation object: ${JSON.stringify(phase)}`);
     check(phase.phase !== 'lost', '4. the rotation object holds every login');
-    const mintLog = readFileSync(join(WORK, 'mint.log'), 'utf8');
+    const mintLog = logLines.join('');
     const values = [...Object.values(seeds), ...managerSecrets.values(), SWITCH_TOKEN];
     check(
       values.every(value => !mintLog.includes(value)),
@@ -522,13 +507,7 @@ async function main(): Promise<void> {
     );
   } finally {
     for (const loop of loops) await loop.stop().catch(() => undefined);
-    if (worker.pid !== undefined) {
-      try {
-        process.kill(-worker.pid, 'SIGTERM');
-      } catch {
-        // The Worker already exited.
-      }
-    }
+    await stopWorker(worker, 5000);
     managerServer.close();
     cloudflareServer.close();
     await store.admin.end();

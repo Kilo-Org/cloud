@@ -5023,7 +5023,10 @@
       "myUsageNotice": "Du ser Mitt forbruk i {{organization}}.",
       "thisOrganization": "denne organisasjonen",
       "viewOrgWide": "Vis forbruk for hele organisasjonen"
-    }
+    },
+    "topProjects": "Mest brukte prosjekter",
+    "topUsers": "Mest brukte brukere",
+    "unattributed": "Ikke tilordnet"
   },
   "integrations": {
     "title": "Integrasjoner",

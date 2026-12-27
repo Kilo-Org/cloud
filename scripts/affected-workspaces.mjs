@@ -73,7 +73,7 @@ import { fileURLToPath } from 'node:url';
 // that runs it rather than one workspace's sources, and a new action must not
 // skip every check until a table attributes it. The single-package actions and
 // their key scripts are attributed in OWNED, which is consulted first.
-const GLOBAL = [
+export const GLOBAL = [
   /^(package\.json|\.npmrc|\.pnpmfile\.cjs|\.nvmrc|tsconfig[^/]*\.json)$/,
   /^\.github\/workflows\/ci\.yml$/,
   /^\.github\/actions\//,

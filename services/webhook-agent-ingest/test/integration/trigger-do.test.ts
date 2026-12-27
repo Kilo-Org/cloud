@@ -3277,3 +3277,210 @@ describe('enqueue pending recovery', () => {
     });
   });
 });
+
+describe('scheduled trigger alarm state', () => {
+  async function configuredScheduledTrigger(triggerId: string) {
+    const namespace = 'user/scheduled-alarm';
+    const stub = env.TRIGGER_DO.get(env.TRIGGER_DO.idFromName(`${namespace}/${triggerId}`));
+    await stub.configure(namespace, triggerId, {
+      promptTemplate: 'Process {{body}}',
+      activationMode: 'scheduled',
+      cronExpression: '* * * * *',
+    });
+    return stub;
+  }
+
+  async function seedStoredSchedule(
+    stub: DurableObjectStub<TriggerDO>,
+    values: { cronExpression?: string; nextScheduledAt?: string | null }
+  ) {
+    await runInDurableObject(stub, async (_instance, state) => {
+      drizzle(state.storage)
+        .update(triggerConfig)
+        .set({
+          ...(values.cronExpression !== undefined
+            ? { cron_expression: values.cronExpression }
+            : {}),
+          ...(values.nextScheduledAt !== undefined
+            ? { next_scheduled_at: values.nextScheduledAt }
+            : {}),
+        })
+        .run();
+    });
+  }
+
+  async function readStoredSchedule(stub: DurableObjectStub<TriggerDO>) {
+    return runInDurableObject(stub, async (_instance, state) => ({
+      nextScheduledAt: drizzle(state.storage)
+        .select({ nextScheduledAt: triggerConfig.next_scheduled_at })
+        .from(triggerConfig)
+        .get()?.nextScheduledAt,
+      alarm: await state.storage.getAlarm(),
+      alarmRetry: await state.storage.get('alarmRetry'),
+    }));
+  }
+
+  it('clears next_scheduled_at, the alarm, and alarmRetry when deactivating a scheduled trigger', async () => {
+    const stub = await configuredScheduledTrigger('deactivate-clears-schedule');
+    const initial = await readStoredSchedule(stub);
+    expect(initial.nextScheduledAt).toEqual(expect.any(String));
+    expect(initial.alarm).toEqual(expect.any(Number));
+
+    await runInDurableObject(stub, async (_instance, state) => {
+      await state.storage.put('alarmRetry', true);
+    });
+
+    await expect(stub.updateConfig({ isActive: false })).resolves.toEqual({ success: true });
+
+    const after = await readStoredSchedule(stub);
+    expect(after.nextScheduledAt).toBeNull();
+    expect(after.alarm).toBeNull();
+    expect(after.alarmRetry).toBeUndefined();
+    expect((await stub.getConfig())?.nextScheduledAt).toBeNull();
+  });
+
+  it('clears a stale next_scheduled_at when rescheduling enters the retry path', async () => {
+    const stub = await configuredScheduledTrigger('reschedule-retry');
+    await seedStoredSchedule(stub, {
+      cronExpression: 'invalid-cron',
+      nextScheduledAt: '2099-01-01T00:00:00.000Z',
+    });
+
+    await expect(stub.updateConfig({ cronTimezone: 'America/New_York' })).resolves.toEqual({
+      success: true,
+    });
+
+    const after = await readStoredSchedule(stub);
+    expect(after.nextScheduledAt).toBeNull();
+    expect(after.alarm).toBeGreaterThan(Date.now());
+    expect(after.alarmRetry).toBe(true);
+    expect((await stub.getConfig())?.nextScheduledAt).toBeNull();
+  });
+
+  it('clears persisted next_scheduled_at before alarm teardown during reschedule', async () => {
+    const stub = await configuredScheduledTrigger('reschedule-teardown');
+    await seedStoredSchedule(stub, { nextScheduledAt: '2099-01-01T00:00:00.000Z' });
+
+    const observedAtTeardown = await runInDurableObject(stub, async (instance, state) => {
+      const ctx = (instance as unknown as { ctx: DurableObjectState }).ctx;
+      const storage = ctx.storage;
+      const deleteAlarmTarget = Object.prototype.hasOwnProperty.call(storage, 'deleteAlarm')
+        ? storage
+        : Object.getPrototypeOf(storage);
+      const originalDeleteAlarm = deleteAlarmTarget.deleteAlarm;
+      let observed: string | null | undefined;
+      const deleteAlarmSpy = vi
+        .spyOn(deleteAlarmTarget, 'deleteAlarm')
+        .mockImplementation(function (this: DurableObjectStorage) {
+          observed = drizzle(state.storage)
+            .select({ nextScheduledAt: triggerConfig.next_scheduled_at })
+            .from(triggerConfig)
+            .get()?.nextScheduledAt;
+          return originalDeleteAlarm.call(this);
+        });
+      try {
+        await instance.updateConfig({ cronTimezone: 'America/New_York' });
+      } finally {
+        deleteAlarmSpy.mockRestore();
+      }
+      return observed;
+    });
+
+    expect(observedAtTeardown).toBeNull();
+    const after = await readStoredSchedule(stub);
+    expect(after.alarm).toBeGreaterThan(Date.now());
+    expect(after.alarmRetry).toBeUndefined();
+    expect((await stub.getConfig())?.nextScheduledAt).toEqual(expect.any(String));
+  });
+
+  it('clears a stale next_scheduled_at when a retry alarm cannot compute a cron occurrence', async () => {
+    const stub = await configuredScheduledTrigger('retry-alarm-clears-schedule');
+    await seedStoredSchedule(stub, {
+      cronExpression: 'invalid-cron',
+      nextScheduledAt: '2099-01-01T00:00:00.000Z',
+    });
+
+    await runInDurableObject(stub, async (instance, state) => {
+      await state.storage.put('alarmRetry', true);
+      await instance.alarm();
+    });
+
+    const after = await readStoredSchedule(stub);
+    expect(after.nextScheduledAt).toBeNull();
+    expect(after.alarm).toBeGreaterThan(Date.now());
+    expect(after.alarmRetry).toBe(true);
+    expect((await stub.getConfig())?.nextScheduledAt).toBeNull();
+  });
+
+  it('does not restore a cleared schedule when an in-flight alarm resumes after deactivation', async () => {
+    const stub = await configuredScheduledTrigger('deactivate-during-alarm');
+    const started = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    const sendSpy = vi
+      .spyOn(env.WEBHOOK_DELIVERY_QUEUE, 'send')
+      .mockImplementationOnce(async () => {
+        started.resolve();
+        await gate.promise;
+      });
+    try {
+      await runInDurableObject(stub, async instance => {
+        const alarmPromise = instance.alarm();
+        await started.promise;
+        await instance.updateConfig({ isActive: false });
+        gate.resolve();
+        await alarmPromise;
+      });
+    } finally {
+      gate.resolve();
+      sendSpy.mockRestore();
+    }
+
+    const after = await readStoredSchedule(stub);
+    expect(after.nextScheduledAt).toBeNull();
+    expect(after.alarm).toBeNull();
+    expect(after.alarmRetry).toBeUndefined();
+    const config = await stub.getConfig();
+    expect(config?.isActive).toBe(false);
+    expect(config?.lastScheduledAt).toBeNull();
+  });
+
+  it('keeps a newer reschedule when an in-flight alarm resumes with the old cron', async () => {
+    const stub = await configuredScheduledTrigger('reschedule-during-alarm');
+    const started = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    const sendSpy = vi
+      .spyOn(env.WEBHOOK_DELIVERY_QUEUE, 'send')
+      .mockImplementationOnce(async () => {
+        started.resolve();
+        await gate.promise;
+      });
+    try {
+      const rescheduled = await runInDurableObject(stub, async (instance, state) => {
+        const alarmPromise = instance.alarm();
+        await started.promise;
+        await instance.updateConfig({ cronExpression: '0 4 * * *' });
+        const schedule = {
+          nextScheduledAt: drizzle(state.storage)
+            .select({ nextScheduledAt: triggerConfig.next_scheduled_at })
+            .from(triggerConfig)
+            .get()?.nextScheduledAt,
+          alarm: await state.storage.getAlarm(),
+        };
+        gate.resolve();
+        await alarmPromise;
+        return schedule;
+      });
+
+      if (!rescheduled.nextScheduledAt) throw new Error('Expected a rescheduled occurrence');
+      const rescheduledTime = new Date(rescheduled.nextScheduledAt);
+      expect(rescheduledTime.getUTCHours()).toBe(4);
+      expect(rescheduledTime.getUTCMinutes()).toBe(0);
+      const after = await readStoredSchedule(stub);
+      expect(after).toEqual(rescheduled);
+      expect((await stub.getConfig())?.lastScheduledAt).toBeNull();
+    } finally {
+      gate.resolve();
+      sendSpy.mockRestore();
+    }
+  });
+});

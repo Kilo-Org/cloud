@@ -15,7 +15,8 @@ import { join } from 'node:path';
 import { addAbortSignal, Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 
-const PORT = 3000;
+const DEFAULT_PORT = 3000;
+const PORT = parsePort();
 const DEFAULT_TIMEOUT_MS = 180_000;
 const STDOUT_CAP_BYTES = 2 * 1024 * 1024; // 2MB
 const STDERR_CAP_BYTES = 4 * 1024; // 4KB tail
@@ -24,6 +25,20 @@ const STDERR_CAP_BYTES = 4 * 1024; // 4KB tail
 // values are parsed once, removed from process.env, and missing/invalid configuration fails
 // closed instead of falling back to a duplicated literal.
 const { uid: BENCH_UID, gid: BENCH_GID } = parseBenchIdentity();
+
+function parsePort() {
+  const raw = process.env.PORT;
+  delete process.env.PORT;
+  if (raw === undefined || raw === '') return DEFAULT_PORT;
+  if (typeof raw !== 'string' || !/^[1-9][0-9]*$/.test(raw)) {
+    throw new Error('PORT must be an integer between 1 and 65535');
+  }
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value) || value < 1 || value > 65535) {
+    throw new Error('PORT must be an integer between 1 and 65535');
+  }
+  return value;
+}
 
 function parseBenchIdentity() {
   const uidRaw = process.env.KILO_BENCHMARK_CHILD_UID;
@@ -70,6 +85,10 @@ const LEGACY_STOP_REASONS = [
   'server_misconfigured',
   'model_permanently_failed',
 ];
+const LEGACY_RESULT_DELIVERY_RETRY_DELAYS_MS = [
+  1_000, 2_000, 4_000, 8_000, 15_000, 30_000, 45_000, 60_000, 60_000,
+];
+const LEGACY_RESULT_DELIVERY_ATTEMPT_TIMEOUT_MS = 10_000;
 // Transport, credential and identity headers the proxy controls. A protocol role mapped to
 // one of these could collide with the capability or break the hop, so the snapshot is refused.
 const RESERVED_PROTOCOL_HEADERS = new Set([
@@ -115,7 +134,10 @@ function isSafeInferencePath(value) {
   if (value.includes('\\') || value.includes('?') || value.includes('#') || value.includes('..')) {
     return false;
   }
-  if (/[\s\x00-\x1f\x7f]/.test(value)) return false;
+  for (const character of value) {
+    const code = character.charCodeAt(0);
+    if (code < 0x20 || code === 0x7f || /\s/.test(character)) return false;
+  }
   // Refuse percent-encoded dot segments or any spelling URL parsing would rewrite.
   try {
     const resolved = new URL(value, 'https://example.test');
@@ -138,6 +160,10 @@ function parseCaseProtocol() {
         bodyMaxBytes: 8 * 1024 * 1024,
         probeBodyMaxBytes: 8 * 1024 * 1024,
         probeResponseMaxBytes: 8 * 1024 * 1024,
+        resultDelivery: {
+          retryDelaysMs: [...LEGACY_RESULT_DELIVERY_RETRY_DELAYS_MS],
+          attemptTimeoutMs: LEGACY_RESULT_DELIVERY_ATTEMPT_TIMEOUT_MS,
+        },
         headers: LEGACY_CASE_HEADERS,
         stopReasons: LEGACY_STOP_REASONS,
       },
@@ -212,6 +238,28 @@ function parseCaseProtocol() {
   if (new Set(stopReasons).size !== stopReasons.length) {
     return { invalid: true, config: null };
   }
+  let resultDelivery = {
+    retryDelaysMs: [...LEGACY_RESULT_DELIVERY_RETRY_DELAYS_MS],
+    attemptTimeoutMs: LEGACY_RESULT_DELIVERY_ATTEMPT_TIMEOUT_MS,
+  };
+  if (value.resultDelivery !== undefined) {
+    const candidate = value.resultDelivery;
+    if (typeof candidate !== 'object' || candidate === null || Array.isArray(candidate)) {
+      return { invalid: true, config: null };
+    }
+    const { retryDelaysMs, attemptTimeoutMs } = candidate;
+    if (
+      !Array.isArray(retryDelaysMs) ||
+      retryDelaysMs.some(delay => !Number.isSafeInteger(delay) || delay < 0) ||
+      parsePositiveInteger(attemptTimeoutMs) === null
+    ) {
+      return { invalid: true, config: null };
+    }
+    resultDelivery = {
+      retryDelaysMs: [...retryDelaysMs],
+      attemptTimeoutMs,
+    };
+  }
   return {
     invalid: false,
     config: {
@@ -221,6 +269,7 @@ function parseCaseProtocol() {
       bodyMaxBytes,
       probeBodyMaxBytes,
       probeResponseMaxBytes,
+      resultDelivery,
       headers: normalizedHeaders,
       stopReasons: [...stopReasons],
     },
@@ -356,9 +405,22 @@ const PROXY_DROPPED_HEADERS = new Set([
 const PROXY_DROPPED_HEADER_PREFIXES = ['x-kilocode-', 'x-kilo-', 'x-forwarded-'];
 const PROXY_BODY_CAP_BYTES = PROTOCOL?.bodyMaxBytes ?? 8 * 1024 * 1024;
 const DEBUG_ROUTER_LIST_PATH = '/api/auto-routing/custom-routers';
-// Matches DEFAULT_BENCHMARK_ORG_ID in @kilocode/auto-routing-contracts.
-const DEBUG_BENCHMARK_ORG = '9d278969-5453-4ae3-a51f-a8d2274a7b56';
-const DEBUG_ORG_CATALOG_PATH = `/api/gateway/v1/organizations/${DEBUG_BENCHMARK_ORG}/models`;
+// The Worker injects DEFAULT_BENCHMARK_ORG_ID from @kilocode/auto-routing-contracts. Read it
+// once and remove it from process.env before any CLI child can inherit it; unrelated runs keep
+// starting without it, while split debug requests fail closed.
+function parseDebugBenchmarkOrg() {
+  const raw = process.env.KILO_BENCHMARK_DEFAULT_ORG_ID;
+  delete process.env.KILO_BENCHMARK_DEFAULT_ORG_ID;
+  if (typeof raw !== 'string' || !SAFE_ORGANIZATION_ID.test(raw) || raw === '.' || raw === '..') {
+    return null;
+  }
+  return raw;
+}
+const DEBUG_BENCHMARK_ORG = parseDebugBenchmarkOrg();
+const DEBUG_ORG_CATALOG_PATH =
+  DEBUG_BENCHMARK_ORG === null
+    ? null
+    : `/api/gateway/v1/organizations/${DEBUG_BENCHMARK_ORG}/models`;
 const PROXY_HEADER_NAME = /^[a-z0-9!#$%&'*+.^_`|~-]+$/;
 const PROXY_FORWARDED_RESPONSE_HEADERS = new Set([
   'content-type',
@@ -649,8 +711,9 @@ async function proxyDebugRequest(req, res, debug, runSignal) {
   let token = null;
   if (req.method === 'POST' && INFERENCE_GATEWAY_API.has(pathname)) token = debug.gatewayToken;
   if (req.method === 'GET') {
-    if (pathname === DEBUG_ORG_CATALOG_PATH) token = debug.organizationCatalogToken;
-    else if (CATALOG_READ_PATHS.has(pathname)) token = debug.catalogToken;
+    if (DEBUG_ORG_CATALOG_PATH !== null && pathname === DEBUG_ORG_CATALOG_PATH) {
+      token = debug.organizationCatalogToken;
+    } else if (CATALOG_READ_PATHS.has(pathname)) token = debug.catalogToken;
     else if (routerList) token = debug.apiToken;
   }
   if (token === null || requestTarget.includes('#')) {
@@ -683,7 +746,9 @@ async function proxyDebugRequest(req, res, debug, runSignal) {
     const target = new URL(debug.origin);
     target.pathname = pathname;
     if (queryStart !== -1) target.search = requestTarget.slice(queryStart);
-    if (routerList) target.searchParams.set('organizationId', DEBUG_BENCHMARK_ORG);
+    if (routerList && DEBUG_BENCHMARK_ORG !== null) {
+      target.searchParams.set('organizationId', DEBUG_BENCHMARK_ORG);
+    }
     const response = await fetch(target, {
       method: req.method,
       headers: proxyHeaders(req, { authorization: `Bearer ${token}` }),
@@ -961,12 +1026,15 @@ function hasEmittedEvent(stdoutLines) {
   return false;
 }
 
-// Waits between delivery attempts: with a 10-second timeout per attempt, the ten
-// attempts span at most ~5.5 minutes, enough to outlast a few minutes of D1 overload.
-// The worker's CONTAINER_DELIVERY_WINDOW_MS (src/run.ts) waits for the whole schedule.
-const RESULT_DELIVERY_RETRY_DELAYS_MS = [
-  1_000, 2_000, 4_000, 8_000, 15_000, 30_000, 45_000, 60_000, 60_000,
-];
+// Result-delivery timing comes from the injected protocol snapshot; an older v1 snapshot
+// falls back to the legacy values. The worker's BENCHMARK_CONTAINER_DELIVERY_WINDOW_MS
+// derives from the same schedule and waits for it all.
+const RESULT_DELIVERY = PROTOCOL?.resultDelivery ?? {
+  retryDelaysMs: LEGACY_RESULT_DELIVERY_RETRY_DELAYS_MS,
+  attemptTimeoutMs: LEGACY_RESULT_DELIVERY_ATTEMPT_TIMEOUT_MS,
+};
+const RESULT_DELIVERY_RETRY_DELAYS_MS = RESULT_DELIVERY.retryDelaysMs;
+const RESULT_DELIVERY_ATTEMPT_TIMEOUT_MS = RESULT_DELIVERY.attemptTimeoutMs;
 const RESULT_DELIVERY_ATTEMPTS = RESULT_DELIVERY_RETRY_DELAYS_MS.length + 1;
 const RESPONSE_COMPLETION_TIMEOUT_MS = 10_000;
 
@@ -998,7 +1066,7 @@ async function deliverResult(callback, outcome, context, onRetrying) {
         headers,
         body,
         redirect: 'manual',
-        signal: AbortSignal.timeout(10_000),
+        signal: AbortSignal.timeout(RESULT_DELIVERY_ATTEMPT_TIMEOUT_MS),
       });
       if (response.ok) {
         logCaseEvent('benchmark_container_result_delivered', context, {
@@ -1135,7 +1203,13 @@ function parseDebugSplit({
   if (typeof organizationCatalogToken !== 'string' || organizationCatalogToken.length === 0) {
     return null;
   }
-  if (gatewayToken.length === 0 || organizationId !== DEBUG_BENCHMARK_ORG) return null;
+  if (
+    gatewayToken.length === 0 ||
+    DEBUG_BENCHMARK_ORG === null ||
+    organizationId !== DEBUG_BENCHMARK_ORG
+  ) {
+    return null;
+  }
   let url;
   try {
     url = new URL(upstream);

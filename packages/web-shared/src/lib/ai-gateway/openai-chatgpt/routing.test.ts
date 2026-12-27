@@ -264,8 +264,12 @@ describe('getOpenAiChatGptByokModelIds', () => {
       ])
     ).resolves.toEqual(new Set(['openai/gpt-5-nano']));
     expect(readOpenAiChatGptStoredConnection).toHaveBeenCalledWith(USER_OWNER);
-    expect(isOpenAiModelServed).toHaveBeenCalledWith('gpt-5-nano');
-    expect(isOpenAiModelServed).toHaveBeenCalledWith('gpt-5.6-luna-pro');
+    expect(isOpenAiModelServed).toHaveBeenCalledWith('gpt-5-nano', {
+      partnerKeyVerified: true,
+    });
+    expect(isOpenAiModelServed).toHaveBeenCalledWith('gpt-5.6-luna-pro', {
+      partnerKeyVerified: true,
+    });
   });
 
   it('returns an empty set without reading eligibility when no candidate can use ChatGPT', async () => {
@@ -565,7 +569,9 @@ describe('latest-model aliases', () => {
     await expect(checkOpenAiChatGptByok(aliasInput(ALIAS))).resolves.toMatchObject({
       kind: 'provider',
     });
-    expect(isOpenAiModelServed).toHaveBeenCalledWith('gpt-5.6-luna');
+    expect(isOpenAiModelServed).toHaveBeenCalledWith('gpt-5.6-luna', {
+      partnerKeyVerified: true,
+    });
   });
 
   it.each(['~openai/gpt-oss-latest', '~anthropic/claude-sonnet-latest', '~openai/unknown-latest'])(
@@ -1177,7 +1183,9 @@ describe('checkOpenAiChatGptByok', () => {
       kind: 'unservable',
       reason: 'unsupported-api-kind',
     });
-    expect(lookupOpenAiModelSupport).toHaveBeenCalledWith('gpt-5.6-luna');
+    expect(lookupOpenAiModelSupport).toHaveBeenCalledWith('gpt-5.6-luna', {
+      partnerKeyVerified: true,
+    });
     jest.mocked(lookupOpenAiModelSupport).mockResolvedValue(false);
     await expect(checkOpenAiChatGptByok(input)).resolves.toBeNull();
     expect(readOpenAiChatGptStoredConnection).not.toHaveBeenCalled();
@@ -1260,7 +1268,9 @@ describe('checkOpenAiChatGptByok', () => {
     jest.mocked(isOpenAiModelServed).mockResolvedValue(false);
 
     await expect(checkOpenAiChatGptByok(routingInput())).resolves.toBeNull();
-    expect(isOpenAiModelServed).toHaveBeenCalledWith('gpt-5-nano');
+    expect(isOpenAiModelServed).toHaveBeenCalledWith('gpt-5-nano', {
+      partnerKeyVerified: true,
+    });
   });
 
   it('keeps a `-pro` reasoning-mode slug off the delegated route', async () => {
@@ -1276,7 +1286,9 @@ describe('checkOpenAiChatGptByok', () => {
         })
       )
     ).resolves.toBeNull();
-    expect(isOpenAiModelServed).toHaveBeenCalledWith('gpt-5.6-luna-pro');
+    expect(isOpenAiModelServed).toHaveBeenCalledWith('gpt-5.6-luna-pro', {
+      partnerKeyVerified: true,
+    });
   });
 
   it('is not eligible when no connection is stored', async () => {
@@ -1965,8 +1977,41 @@ describe('shared-services routing', () => {
 
     expect(result?.kind).toBe('provider');
     expect(readOpenAiChatGptStoredConnection).not.toHaveBeenCalled();
-    expect(openAiChatGptConnectorGone).toHaveBeenCalledWith({ createdBy: CONNECTOR_ID });
+    expect(openAiChatGptConnectorGone).toHaveBeenCalledWith(
+      { createdBy: CONNECTOR_ID },
+      undefined,
+      ORG_ID
+    );
     expect(resolveOpenAiChatGptAccessToken).toHaveBeenCalledWith(SHARED_OWNER);
+  });
+
+  it('refuses a cached shared-services token when its connector is gone', async () => {
+    const generation = openAiChatGptAccessTokenCacheGeneration();
+    writeOpenAiChatGptAccessTokenCache(
+      openAiChatGptOwnerKey(SHARED_OWNER),
+      {
+        accessToken: DELEGATED_TOKEN,
+        credentialKeyId: DELEGATED_CREDENTIAL_KEY_ID,
+        createdBy: CONNECTOR_ID,
+        usableUntilSeconds: Math.floor(Date.now() / 1000) + 300,
+      },
+      generation
+    );
+    jest.mocked(openAiChatGptConnectorGone).mockResolvedValue(true);
+
+    await expect(
+      checkOpenAiChatGptByok(
+        routingInput({ organizationId: ORG_ID, botId: 'reviewer', userId: null })
+      )
+    ).resolves.toEqual({ kind: 'unservable', reason: 'connector-gone' });
+
+    expect(readOpenAiChatGptStoredConnection).not.toHaveBeenCalled();
+    expect(openAiChatGptConnectorGone).toHaveBeenCalledWith(
+      { createdBy: CONNECTOR_ID },
+      undefined,
+      ORG_ID
+    );
+    expect(resolveOpenAiChatGptAccessToken).not.toHaveBeenCalled();
   });
 
   it('returns no provider before consulting the shared connection without the deployment partner key', async () => {
@@ -2277,7 +2322,9 @@ describe('shared-services routing', () => {
 
     expect(result?.kind).toBe('provider');
     expect(openAiChatGptConnectorGone).toHaveBeenCalledWith(
-      expect.objectContaining({ createdBy: 'gone-connector' })
+      expect.objectContaining({ createdBy: 'gone-connector' }),
+      undefined,
+      ORG_ID
     );
     expect(resolveOpenAiChatGptAccessToken).toHaveBeenCalledWith(
       ORG_OWNER,

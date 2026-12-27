@@ -1,7 +1,7 @@
 import { stsBrokerProof, type AutoRoutingBenchmarkSecretsEnv } from './secrets';
-import * as z from 'zod';
 import {
   BENCHMARK_BOT,
+  BENCHMARK_BOT_GRANT,
   BotTokenResponseSchema,
   KILO_API_AUDIENCE,
   KILO_API_AUTO_ROUTING_READ_SCOPE,
@@ -9,10 +9,11 @@ import {
   KILO_GATEWAY_AUDIENCE,
   KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
   KILO_GATEWAY_INFERENCE_SCOPE,
-  UTS_ACCESS_TOKEN_LIFETIME_SECONDS,
-  UTS_BOT_TOKEN_MINT_SCOPE,
+  UTS_BOT_TOKEN_MINT,
   UTS_BOT_TOKEN_PATH,
   UTS_ENDPOINTS,
+  UtsClientAccessTokenClaimsSchema,
+  matchesInternalBotGrant,
 } from '@kilocode/uts-contracts';
 import { base64urlToBytes } from '@kilocode/worker-utils/base64url';
 import { readStsToken } from '@kilocode/worker-utils/sts-sender';
@@ -92,30 +93,20 @@ function hasExpectedBotIdentity(
   const parts = token.split('.');
   if (parts.length !== 3 || parts.some(part => !/^[A-Za-z0-9_-]+$/.test(part))) return false;
   try {
-    const claims = BotTokenBinding.safeParse(
+    const claims = UtsClientAccessTokenClaimsSchema.safeParse(
       JSON.parse(new TextDecoder().decode(base64urlToBytes(parts[1])))
     );
     return (
       claims.success &&
       claims.data.iss === issuer &&
       claims.data.aud === destination.audience &&
-      claims.data.scope === destination.scope
+      claims.data.scope === destination.scope &&
+      matchesInternalBotGrant(claims.data, BENCHMARK_BOT_GRANT)
     );
   } catch {
     return false;
   }
 }
-
-const BotTokenBinding = z.object({
-  iss: z.string(),
-  aud: z.string(),
-  scope: z.string(),
-  bot_user: z.literal(true),
-  sub: z.literal(BENCHMARK_BOT.userId),
-  org: z.literal(BENCHMARK_BOT.organizationId),
-  client_id: z.literal(BENCHMARK_BOT.workload),
-  req: z.literal(BENCHMARK_BOT.workload),
-});
 
 const BOT_TOKEN_CACHE_MAX_ENTRIES = 16;
 const BOT_TOKEN_EXPIRY_MARGIN_MS = 60_000;
@@ -208,12 +199,7 @@ async function mintBotToken(
     cache.delete(cacheKey);
   }
   const mintedAt = Date.now();
-  const credential = await readStsToken(
-    sts,
-    { audience: 'uts', scope: UTS_BOT_TOKEN_MINT_SCOPE },
-    ctx,
-    { brokerProof }
-  );
+  const credential = await readStsToken(sts, UTS_BOT_TOKEN_MINT, ctx, { brokerProof });
   if (credential.kind !== 'token') {
     throw new Error(`Benchmark UTS mint unavailable: ${credential.reason}`);
   }
@@ -235,7 +221,7 @@ async function mintBotToken(
     !parsed.success ||
     parsed.data.audience !== audience ||
     parsed.data.scope !== scope ||
-    parsed.data.expires_in > UTS_ACCESS_TOKEN_LIFETIME_SECONDS ||
+    parsed.data.expires_in > BENCHMARK_BOT_GRANT.maxLifetimeSeconds ||
     !hasExpectedBotIdentity(parsed.data.access_token, issuer, destination)
   ) {
     throw new Error('Benchmark UTS mint returned unexpected response');

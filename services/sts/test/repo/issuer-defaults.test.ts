@@ -1,10 +1,13 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
+  CODE_REVIEW_PRODUCTION_ORIGIN,
   EVENT_SERVICE_PRODUCTION_ORIGIN,
   LOCAL_STS_ISSUER,
   MANAGER_PRODUCTION_BASE_URL,
   MANAGER_PRODUCTION_PROJECT_ID,
+  O11Y_LOCAL_ORIGIN,
+  O11Y_PRODUCTION_ORIGIN,
   STS_ISSUERS,
   USAGE_INGEST_PRODUCTION_ORIGIN,
 } from '@kilocode/sts-contracts';
@@ -105,6 +108,19 @@ const usageIngestManifest = () =>
       .rawConfig
   );
 
+const CodeReviewWorkerManifestSchema = z.looseObject({
+  name: z.string(),
+  workers_dev: z.boolean().optional(),
+  routes: z.array(z.looseObject({ pattern: z.string() })).optional(),
+});
+
+const codeReviewWorkerManifest = () =>
+  CodeReviewWorkerManifestSchema.parse(
+    experimental_readRawConfig({
+      config: join(repoRoot, 'services/code-review-infra/wrangler.jsonc'),
+    }).rawConfig
+  );
+
 const ActionSchema = z.looseObject({
   inputs: z.looseObject({
     'sts-url': z.looseObject({ default: z.string() }),
@@ -182,7 +198,9 @@ describe('checked-in issuer and development-port defaults', () => {
       join(repoRoot, 'services/github-egress/deploy/aws/verify-bundle.mjs'),
       'utf8'
     );
-    expect(verifierSource).toContain(`'${STS_ISSUERS.production}'`);
+    expect(verifierSource).toContain('packages/sts-contracts/src/issuers.ts');
+    expect(verifierSource).toContain('STS_ISSUERS.production');
+    expect(verifierSource).not.toContain(`'${STS_ISSUERS.production}'`);
   });
 
   it('pins the event-service resource origin in the Worker env manifest', () => {
@@ -212,6 +230,39 @@ describe('checked-in issuer and development-port defaults', () => {
       hostname.split('.')[0] === manifest.name;
     const viaCustomDomain = (manifest.routes ?? []).some(route => route.pattern === hostname);
     expect(viaWorkersDev || viaCustomDomain).toBe(true);
+  });
+
+  it('pins the production code review worker URL in the Vercel env manifest', () => {
+    const vercel = parseYaml(readFileSync(join(repoRoot, 'config/env/vercel.yaml'), 'utf8')) as {
+      vars: Record<string, { production: string }>;
+    };
+    expect(vercel.vars.CODE_REVIEW_WORKER_URL?.production).toBe(CODE_REVIEW_PRODUCTION_ORIGIN);
+  });
+
+  it('serves the canonical code review worker origin from the Worker ingress', () => {
+    const manifest = codeReviewWorkerManifest();
+    const hostname = new URL(CODE_REVIEW_PRODUCTION_ORIGIN).hostname;
+    const viaWorkersDev =
+      manifest.workers_dev === true &&
+      hostname.endsWith('.workers.dev') &&
+      hostname.split('.')[0] === manifest.name;
+    const viaCustomDomain = (manifest.routes ?? []).some(route => route.pattern === hostname);
+    expect(viaWorkersDev || viaCustomDomain).toBe(true);
+  });
+
+  it('pins the production o11y origin in the Vercel env manifest', () => {
+    const vercel = parseYaml(readFileSync(join(repoRoot, 'config/env/vercel.yaml'), 'utf8')) as {
+      vars: Record<string, { production: string }>;
+    };
+    expect(vercel.vars.O11Y_SERVICE_URL_AI_GATEWAY?.production.trim()).toBe(O11Y_PRODUCTION_ORIGIN);
+    expect(vercel.vars.O11Y_SERVICE_URL_APP?.production.trim()).toBe(O11Y_PRODUCTION_ORIGIN);
+  });
+
+  it('pins the local o11y origin in the local env manifest', () => {
+    const local = parseYaml(readFileSync(join(repoRoot, 'config/env/local.yaml'), 'utf8')) as {
+      vars: Record<string, { dev: string }>;
+    };
+    expect(local.vars.LOCAL_WEB_O11Y_SERVICE_URL?.dev).toBe(O11Y_LOCAL_ORIGIN);
   });
 
   it('points the local stack paths at the development catalog entries', () => {

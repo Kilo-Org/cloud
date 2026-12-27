@@ -2,7 +2,12 @@ import { NextResponse } from 'next/server';
 import { captureException } from '@sentry/nextjs';
 import { z } from 'zod';
 import { queryAnalyticsEngine, sqlDateTime, sqlString } from '@/lib/cloudflare/analytics-engine';
-import { MODELS_HEALTH_OUTCOME_HEADER } from '@kilocode/sts-contracts';
+import {
+  MODELS_HEALTH_OUTCOME_HEADER,
+  O11Y_API_METRICS_DATASET,
+  WEB_HEALTH_OUTCOME_STATUS,
+  type WebHealthOutcome,
+} from '@kilocode/sts-contracts';
 import { API_METRICS_BLOB_COLUMNS } from '@kilocode/app-shared/observability';
 import { getMonitoredModels } from '@kilocode/web-shared/lib/ai-gateway/preferred-models';
 import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
@@ -84,7 +89,7 @@ function buildHealthQuery(anchorMs: number, modelIds: readonly string[]): string
         if(timestamp >= ${previousStart}, 'previous', 'baseline')) AS bucket,
       SUM(_sample_interval) AS requests,
       count(DISTINCT ${API_METRICS_BLOB_COLUMNS.kiloUserId}) AS unique_users
-    FROM o11y_api_metrics
+    FROM ${O11Y_API_METRICS_DATASET}
     WHERE timestamp >= ${baselineStart}
       AND timestamp <= ${end}
       AND ${API_METRICS_BLOB_COLUMNS.isError} = '0'
@@ -213,7 +218,8 @@ export async function GET(request: Request): Promise<Response> {
 
     const queryExecutionTimeMs = Date.now() - queryStartTime;
     const hasSignificantDrop = Object.values(models).some(m => !m.healthy);
-    const status = hasSignificantDrop ? 503 : 200;
+    const outcome: WebHealthOutcome = hasSignificantDrop ? 'unhealthy' : 'healthy';
+    const status = WEB_HEALTH_OUTCOME_STATUS[outcome];
 
     if (hasSignificantDrop) {
       const unhealthy = Object.entries(models)
@@ -245,7 +251,7 @@ export async function GET(request: Request): Promise<Response> {
         status,
         headers: {
           ...NO_STORE_HEADERS,
-          [MODELS_HEALTH_OUTCOME_HEADER]: hasSignificantDrop ? 'unhealthy' : 'healthy',
+          [MODELS_HEALTH_OUTCOME_HEADER]: outcome,
         },
       }
     );
@@ -256,6 +262,7 @@ export async function GET(request: Request): Promise<Response> {
     });
 
     // Fail open: a query timeout or Analytics Engine error is not evidence of a model being down.
+    const outcome: WebHealthOutcome = 'indeterminate';
     return NextResponse.json(
       {
         healthy: true,
@@ -266,8 +273,8 @@ export async function GET(request: Request): Promise<Response> {
         },
       },
       {
-        status: 200,
-        headers: { ...NO_STORE_HEADERS, [MODELS_HEALTH_OUTCOME_HEADER]: 'indeterminate' },
+        status: WEB_HEALTH_OUTCOME_STATUS[outcome],
+        headers: { ...NO_STORE_HEADERS, [MODELS_HEALTH_OUTCOME_HEADER]: outcome },
       }
     );
   }

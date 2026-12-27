@@ -47,7 +47,9 @@ export type SessionCardStatusKind = (typeof SESSION_CARD_STATUS_KINDS)[number];
  * turn. The content builder and the relevance ranking share this one test, so a
  * new terminal kind changes both together.
  */
-export function isFinishedSessionCardStatus(kind: SessionCardStatusKind): boolean {
+export function isFinishedSessionCardStatus(
+  kind: SessionCardStatusKind
+): kind is 'idle' | 'failed' {
   return kind === 'idle' || kind === 'failed';
 }
 

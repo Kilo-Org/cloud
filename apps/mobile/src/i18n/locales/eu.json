@@ -5023,7 +5023,10 @@
       "myUsageNotice": "{{organization}} erakundean Nire erabilera ikusten ari zara.",
       "thisOrganization": "erakunde hau",
       "viewOrgWide": "Ikusi erakunde osoaren erabilera"
-    }
+    },
+    "topProjects": "Proiektu erabilienak",
+    "topUsers": "Erabiltzaile nagusiak",
+    "unattributed": "Esleitu gabea"
   },
   "integrations": {
     "title": "Integrazioak",

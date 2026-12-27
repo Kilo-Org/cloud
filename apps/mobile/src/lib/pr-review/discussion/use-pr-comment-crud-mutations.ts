@@ -30,11 +30,16 @@ import { Alert } from 'react-native';
 import { i18n } from '@/i18n';
 import { announceForA11y } from '@/lib/a11y/announce';
 import { announcingToast } from '@/lib/a11y/announcing-toast';
+import {
+  isLatestMutationGeneration,
+  nextMutationGeneration,
+} from '@/lib/hooks/mutation-generations';
 import { classifyPrReviewMutationError } from '@/lib/pr-review/classify-pr-review-query-state';
 import { reconcileFirstPage } from '@/lib/query/infinite-retention';
 import { trpcClient, useTRPC } from '@/lib/trpc';
 import { readTrpcErrorField } from '@/lib/trpc-error';
 
+import { githubReviewThreadsGenerationKey } from './discussion-generation-key';
 import {
   applyCommentBodyUpdate,
   applyCommentRemoval,
@@ -126,6 +131,12 @@ function threadsQueryKey(
   });
 }
 
+// Update and delete share the discussion mutations' per-PR generation sequence
+// so a stale failure on any hook cannot roll back a newer optimistic write.
+function commentGenerationKey(input: { owner: string; repo: string; number: number }) {
+  return githubReviewThreadsGenerationKey(input);
+}
+
 /**
  * Edit a posted comment the viewer owns. Optimistic: the cached body is
  * replaced on `onMutate`, the snapshot restored on `onError`, and page one
@@ -142,6 +153,7 @@ export function useUpdatePrCommentMutation() {
     onMutate: async (input: UpdatePrCommentInput) => {
       const threadsFilter = { queryKey: threadsQueryKey(trpc, input) };
       await queryClient.cancelQueries(threadsFilter);
+      const generation = nextMutationGeneration(commentGenerationKey(input));
       const previous = queryClient.getQueriesData<ReviewThreadsInfiniteData>(threadsFilter);
       queryClient.setQueriesData<ReviewThreadsInfiniteData>(threadsFilter, old =>
         applyCommentBodyUpdate(old, {
@@ -150,7 +162,7 @@ export function useUpdatePrCommentMutation() {
           body: input.body,
         })
       );
-      return { previous };
+      return { previous, generation };
     },
     onSuccess: (_data, input) => {
       announceForA11y(i18n.t('prReview.announce.commentUpdated'));
@@ -160,8 +172,10 @@ export function useUpdatePrCommentMutation() {
       void reconcileFirstPage(queryClient, threadsQueryKey(trpc, input));
     },
     onError: (error, input, context) => {
-      for (const [key, data] of context?.previous ?? []) {
-        queryClient.setQueryData(key, data);
+      if (context && isLatestMutationGeneration(commentGenerationKey(input), context.generation)) {
+        for (const [key, data] of context.previous) {
+          queryClient.setQueryData(key, data);
+        }
       }
       // The rollback restores the snapshot and resets its freshness stamp; if
       // the server applied the edit but the response was lost, page one must
@@ -194,19 +208,22 @@ export function useDeletePrCommentMutation() {
     onMutate: async (input: DeletePrCommentInput) => {
       const threadsFilter = { queryKey: threadsQueryKey(trpc, input) };
       await queryClient.cancelQueries(threadsFilter);
+      const generation = nextMutationGeneration(commentGenerationKey(input));
       const previous = queryClient.getQueriesData<ReviewThreadsInfiniteData>(threadsFilter);
       queryClient.setQueriesData<ReviewThreadsInfiniteData>(threadsFilter, old =>
         applyCommentRemoval(old, { kind: input.kind, commentId: input.commentId })
       );
-      return { previous };
+      return { previous, generation };
     },
     onSuccess: (_data, input) => {
       announceForA11y(i18n.t('prReview.announce.commentDeleted'));
       void reconcileFirstPage(queryClient, threadsQueryKey(trpc, input));
     },
     onError: (error, input, context) => {
-      for (const [key, data] of context?.previous ?? []) {
-        queryClient.setQueryData(key, data);
+      if (context && isLatestMutationGeneration(commentGenerationKey(input), context.generation)) {
+        for (const [key, data] of context.previous) {
+          queryClient.setQueryData(key, data);
+        }
       }
       // A lost delete response (or a server-side delete that now 404s) leaves
       // the rollback stale; reconcile page one in the background either way.

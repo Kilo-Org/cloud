@@ -2,11 +2,11 @@
 
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import Editor from '@monaco-editor/react';
 import { toast } from 'sonner';
 import { useTRPC } from '@/lib/trpc/utils';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Textarea } from '@/components/ui/textarea';
 import { CustomPricingConfigSchema, type CustomPricingConfig } from '@kilocode/db/schema-types';
 import { EMPTY_CUSTOM_PRICING_CONFIG } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing.constants';
 import { deepStrict } from '@/lib/zod/deep-strict';
@@ -113,29 +113,19 @@ export function CustomPricingContent() {
             <code>expensive_models</code> to show the warning. Built-in rules such as the{' '}
             <code>:free</code> suffix still apply.
           </p>
-          <div className="border-input overflow-hidden rounded-md border">
-            <Editor
-              height="320px"
-              defaultLanguage="json"
-              value={json}
-              onChange={(value: string | undefined) => {
-                setJson(value ?? '');
-                setValidationError(null);
-                setHasChanges(true);
-              }}
-              theme="vs-dark"
-              options={{
-                minimap: { enabled: false },
-                fontSize: 13,
-                lineNumbers: 'on',
-                scrollBeyondLastLine: false,
-                automaticLayout: true,
-                tabSize: 2,
-                formatOnPaste: true,
-                ariaLabel: 'Custom pricing configuration JSON',
-              }}
-            />
-          </div>
+          <Textarea
+            value={json}
+            onChange={event => {
+              setJson(event.target.value);
+              setValidationError(null);
+              setHasChanges(true);
+            }}
+            aria-label="Custom pricing configuration JSON"
+            autoComplete="off"
+            autoCapitalize="none"
+            spellCheck={false}
+            className="h-[320px] resize-y font-mono text-sm"
+          />
 
           {validationError && (
             <pre

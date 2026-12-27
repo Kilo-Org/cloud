@@ -19,7 +19,6 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-benchmark-admin-clie
   getPlatformMeasurements: jest.fn(),
   lookupCustomRouterBlockedModels: jest.fn(),
   pausePoolBenchmark: jest.fn(),
-  registerOwnerBenchmarkProfiles: jest.fn(),
   requestPaidBenchmarkQuote: jest.fn(),
   startPaidBenchmark: jest.fn(),
 }));
@@ -198,6 +197,31 @@ describe('listCustomRoutersCore status batching', () => {
     const listed = await listCustomRoutersCore(context());
 
     expect(listed.routers[0]?.entries[0]?.variants).toEqual([]);
+    expect(listed.routers[1]?.entries[0]?.variants[0]?.status).toBe('ready');
+  });
+
+  test('skips a router whose stored entries fail context validation without failing the list', async () => {
+    const invalid = definition('bad');
+    invalid.entries = [
+      { kind: 'gateway', model: SONNET },
+      { kind: 'gateway', model: SONNET },
+    ];
+    const valid = definition('good', 'google/gemini-2.5-flash');
+    mockedListRouters.mockResolvedValue([invalid, valid]);
+    mockedBatchStatuses.mockResolvedValue({
+      status: 200,
+      body: { results: [statusBody(valid, 'ready')] },
+    });
+
+    const listed = await listCustomRoutersCore(context());
+
+    expect(mockedBatchStatuses).toHaveBeenCalledWith([
+      expect.objectContaining({
+        routerId: valid.id,
+        entries: valid.entries,
+      }),
+    ]);
+    expect(listed.routers[0]?.entries.map(entry => entry.variants)).toEqual([[], []]);
     expect(listed.routers[1]?.entries[0]?.variants[0]?.status).toBe('ready');
   });
 

@@ -11,7 +11,10 @@ import {
   worktreeChangesScopeSchema,
 } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
 import { SANDBOX_V1_SCOPES } from '@kilocode/uts-contracts';
-import { CloudAgentMessageResultStatusSchema } from '@kilocode/session-ingest-contracts';
+import {
+  CloudAgentMessageResultStatusSchema,
+  MAX_GIT_BRANCH_LENGTH,
+} from '@kilocode/session-ingest-contracts';
 import {
   controlPlaneAnswersSchema,
   SANDBOX_COMMAND_LIMITS,
@@ -58,7 +61,7 @@ export const repositorySchema = z
         value => value.split('/').every(segment => segment !== '.' && segment !== '..'),
         'repository path segments must not be . or ..'
       ),
-    branch: z.string().min(1).max(256).optional(),
+    branch: z.string().min(1).max(MAX_GIT_BRANCH_LENGTH).optional(),
   })
   .describe('One repository to clone into the workspace');
 

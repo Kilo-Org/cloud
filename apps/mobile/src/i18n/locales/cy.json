@@ -5399,7 +5399,10 @@
       "myUsageNotice": "Rydych chi'n gweld Fy nefnydd yn {{organization}}.",
       "thisOrganization": "y sefydliad hwn",
       "viewOrgWide": "Gweld defnydd ar draws y sefydliad"
-    }
+    },
+    "topProjects": "Prif brosiectau",
+    "topUsers": "Prif ddefnyddwyr",
+    "unattributed": "Heb ei briodoli"
   },
   "integrations": {
     "title": "Integreiddiadau",

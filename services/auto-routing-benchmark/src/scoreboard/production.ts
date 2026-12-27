@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { KILO_AUTO_MODEL_TIERS } from '@kilocode/app-shared/organizations/model-access';
 import type { ProdMetrics, ShadowMetrics } from './schema';
 
 type ClassifiedDecisionGroup = {
@@ -73,7 +74,10 @@ export function estimateShadowMetrics(
   };
 }
 
-export const AUTO_MODEL_ALLOWLIST = ['kilo-auto/efficient', 'kilo-auto/balanced'] as const;
+export const AUTO_MODEL_ALLOWLIST = [
+  KILO_AUTO_MODEL_TIERS.efficient.id,
+  KILO_AUTO_MODEL_TIERS.balanced.id,
+] as const;
 
 export const AUTO_MODEL_JOIN_SQL = 'JOIN auto_model am ON am.auto_model_id = meta.auto_model_id';
 export const USAGE_JOIN_SQL = 'JOIN microdollar_usage usage ON usage.id = meta.id';
@@ -95,17 +99,36 @@ export function productionScoreboardWindowPredicatesSql(window: ProdMetrics['win
   AND usage.created_at < ${end}::timestamptz`;
 }
 
+export const PRODUCTION_AGGREGATE_COLUMNS = [
+  'n',
+  'p50',
+  'p90',
+  'p99',
+  'mean_usd',
+  'p50_usd',
+  'cache_share',
+] as const;
+
+export type ProductionAggregateColumn = (typeof PRODUCTION_AGGREGATE_COLUMNS)[number];
+
+const PRODUCTION_AGGREGATE_EXPRESSIONS: Record<ProductionAggregateColumn, string> = {
+  n: 'count(meta.latency)',
+  p50: 'percentile_cont(0.5) WITHIN GROUP (ORDER BY meta.latency)',
+  p90: 'percentile_cont(0.9) WITHIN GROUP (ORDER BY meta.latency)',
+  p99: 'percentile_cont(0.99) WITHIN GROUP (ORDER BY meta.latency)',
+  mean_usd: 'avg(usage.cost)::double precision / 1000000',
+  p50_usd: 'percentile_cont(0.5) WITHIN GROUP (ORDER BY usage.cost) / 1000000',
+  cache_share: 'sum(usage.cache_hit_tokens)::double precision / nullif(sum(usage.input_tokens), 0)',
+};
+
 export function productionAggregateQuery(window: ProdMetrics['window']): string {
+  const columns = PRODUCTION_AGGREGATE_COLUMNS.map(
+    column => `${PRODUCTION_AGGREGATE_EXPRESSIONS[column]} AS ${column}`
+  ).join(',\n  ');
   return `BEGIN READ ONLY;
 SET LOCAL statement_timeout='55s';
 SELECT
-  count(meta.latency) AS n,
-  percentile_cont(0.5) WITHIN GROUP (ORDER BY meta.latency) AS p50,
-  percentile_cont(0.9) WITHIN GROUP (ORDER BY meta.latency) AS p90,
-  percentile_cont(0.99) WITHIN GROUP (ORDER BY meta.latency) AS p99,
-  avg(usage.cost)::double precision / 1000000 AS mean_usd,
-  percentile_cont(0.5) WITHIN GROUP (ORDER BY usage.cost) / 1000000 AS p50_usd,
-  sum(usage.cache_hit_tokens)::double precision / nullif(sum(usage.input_tokens), 0) AS cache_share
+  ${columns}
 FROM microdollar_usage_metadata meta
 ${AUTO_MODEL_JOIN_SQL}
 ${USAGE_JOIN_SQL}

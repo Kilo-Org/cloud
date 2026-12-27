@@ -147,6 +147,33 @@
       "uts:bot-token.mint"
     ]
   },
+  "ci-bouncer-alarm.yaml": {
+    "workload": "ci-bouncer-alarm",
+    "environments": [
+      "production"
+    ],
+    "identity": {
+      "kind": "github-oidc",
+      "repository": "Kilo-Org/bouncer",
+      "repositoryId": "1395255492",
+      "repositoryOwnerId": "201822503",
+      "environment": "bouncer-alarm",
+      "refs": [
+        "refs/heads/main"
+      ],
+      "requireRefProtected": true,
+      "jobWorkflowRefs": [
+        "Kilo-Org/bouncer/.github/workflows/deploy.yml@refs/heads/main"
+      ],
+      "events": [
+        "schedule"
+      ],
+      "directWorkflow": true
+    },
+    "secrets": [
+      "KWF_SLACK_ALERT_WEBHOOK_URL"
+    ]
+  },
   "ci-bouncer-env-sync-github.yaml": {
     "workload": "ci-bouncer-env-sync-github",
     "environments": [
@@ -189,6 +216,34 @@
         "maxPerRun": 2
       }
     ]
+  },
+  "ci-bouncer-review.yaml": {
+    "workload": "ci-bouncer-review",
+    "environments": [
+      "production"
+    ],
+    "identity": {
+      "kind": "github-oidc",
+      "repository": "Kilo-Org/bouncer",
+      "repositoryId": "1395255492",
+      "repositoryOwnerId": "201822503",
+      "environment": "bouncer-review",
+      "refs": [
+        "refs/heads/main"
+      ],
+      "requireRefProtected": true,
+      "jobWorkflowRefs": [
+        "Kilo-Org/bouncer/.github/workflows/deploy.yml@refs/heads/main"
+      ],
+      "events": [
+        "schedule"
+      ],
+      "directWorkflow": true
+    },
+    "scopes": [
+      "uts:bot-token.mint"
+    ],
+    "secrets": []
   },
   "ci-cloud-agent-sentry.yaml": {
     "workload": "ci-cloud-agent-sentry",
@@ -497,6 +552,55 @@
       }
     ]
   },
+  "ci-deploy-bouncer-plan.yaml": {
+    "workload": "ci-deploy-bouncer-plan",
+    "environments": [
+      "production"
+    ],
+    "identity": {
+      "kind": "github-oidc",
+      "repository": "Kilo-Org/bouncer",
+      "repositoryId": "1395255492",
+      "repositoryOwnerId": "201822503",
+      "environment": "bouncer-plan",
+      "refs": [
+        "refs/heads/main"
+      ],
+      "jobWorkflowRefs": [
+        "Kilo-Org/bouncer/.github/workflows/deploy.yml@refs/heads/main"
+      ],
+      "requireRefProtected": true,
+      "directWorkflow": true,
+      "events": [
+        "schedule"
+      ]
+    },
+    "localOnlySecrets": [
+      "BOUNCER_DEPLOY_AXIOM_QUERY_TOKEN"
+    ],
+    "dynamic": [
+      {
+        "grant": "cloudflare-deploy",
+        "permissionSet": "bouncer-deploy-plan",
+        "permissionGroups": [
+          {
+            "id": "1b68681d11f443a4979c6d08c3211f13",
+            "name": "Individual Workers Content Read-Only",
+            "scope": "worker"
+          }
+        ],
+        "scriptTags": {
+          "bouncer": "a542c210332645b7bad8e8424ef5cedb",
+          "bouncer-watch": "d844de0c3b4b4606bf2bc5ce8f3c381b"
+        },
+        "allowAllScripts": true,
+        "ttlSeconds": 540,
+        "maxActive": 1,
+        "maxPerHour": 12,
+        "maxPerRun": 1
+      }
+    ]
+  },
   "ci-deploy-bouncer.yaml": {
     "workload": "ci-deploy-bouncer",
     "environments": [
@@ -517,10 +621,16 @@
       "requireRefProtected": true,
       "directWorkflow": true,
       "events": [
-        "push"
+        "push",
+        "schedule"
       ]
     },
-    "secrets": [],
+    "secrets": [
+      "KWF_SLACK_ALERT_WEBHOOK_URL"
+    ],
+    "localOnlySecrets": [
+      "BOUNCER_DEPLOY_AXIOM_QUERY_TOKEN"
+    ],
     "dynamic": [
       {
         "grant": "cloudflare-deploy",
@@ -553,7 +663,7 @@
         "ttlSeconds": 900,
         "maxActive": 2,
         "maxPerHour": 12,
-        "maxPerRun": 2
+        "maxPerRun": 4
       }
     ]
   },

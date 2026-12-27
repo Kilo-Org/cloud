@@ -14,6 +14,7 @@ import {
 } from '@/lib/hooks/mutation-generations';
 import { chainSave } from '@/lib/hooks/save-chain';
 import { scheduleCacheMaintenance } from '@/lib/query/schedule-cache-maintenance';
+import { knownServerErrorMessage } from '@/lib/server-error-copy';
 import {
   mapStoredSessions,
   removeStoredSession,
@@ -64,8 +65,8 @@ async function treatMissingAsDeleted<T>(deletion: Promise<T>, deleted: T): Promi
   }
 }
 
-const onError = (error: { message: string }) => {
-  announcingToast.error(error.message || i18n.t('common.somethingWentWrong'));
+const onError = (error: unknown) => {
+  announcingToast.error(knownServerErrorMessage(error) ?? i18n.t('common.somethingWentWrong'));
 };
 
 export function useSessionMutations() {

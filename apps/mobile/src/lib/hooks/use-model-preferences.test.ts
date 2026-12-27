@@ -7,6 +7,7 @@ import type * as React from 'react';
 import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
 import { setSignOutActive } from '@/lib/auth/sign-out-state';
+import { i18n } from '@/i18n';
 
 import { AccountChangedError } from './account-save-chain';
 import { useModelPreferences } from './use-model-preferences';
@@ -303,8 +304,8 @@ describe('useModelPreferences (generation guard)', () => {
     setFavorites?.onError?.(new Error('boom'), { models: ['x', 'y'] }, context);
     expect(cached(undefined)).toEqual({ favorites: ['old'], lastSelected: { model: 'new' } });
     expect(cached(org1)).toEqual({ favorites: ['old'], lastSelected: { model: 'org' } });
-    expect(announcingToast.error).toHaveBeenCalledWith('boom');
-    expect(toastErrorMock).toHaveBeenCalledWith('boom');
+    expect(announcingToast.error).toHaveBeenCalledWith(i18n.t('common.somethingWentWrong'));
+    expect(toastErrorMock).toHaveBeenCalledWith(i18n.t('common.somethingWentWrong'));
     expect(invalidateQueriesMock).not.toHaveBeenCalled();
   });
 
@@ -455,8 +456,8 @@ describe('useModelPreferences (generation guard)', () => {
     toastErrorMock.mockClear();
     announceErrorMock.mockClear();
     setLastSelected?.onError?.(new Error('boom'), { model: 'chosen' }, undefined);
-    expect(announcingToast.error).toHaveBeenCalledWith('boom');
-    expect(toastErrorMock).toHaveBeenCalledWith('boom');
+    expect(announcingToast.error).toHaveBeenCalledWith(i18n.t('common.somethingWentWrong'));
+    expect(toastErrorMock).toHaveBeenCalledWith(i18n.t('common.somethingWentWrong'));
     expect(invalidateQueriesMock).not.toHaveBeenCalled();
   });
 });

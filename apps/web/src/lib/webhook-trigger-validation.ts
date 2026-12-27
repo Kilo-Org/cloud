@@ -10,8 +10,14 @@ import {
   isReservedTriggerId,
   normalizeTriggerId,
 } from '@kilocode/app-shared/utils';
+import { WEBHOOK_SECRET_LENGTH_MESSAGE } from '@kilocode/worker-utils/webhook-trigger-target';
 
-export { MIN_WEBHOOK_SECRET_LENGTH, RESERVED_TRIGGER_IDS, normalizeTriggerId };
+export {
+  MIN_WEBHOOK_SECRET_LENGTH,
+  RESERVED_TRIGGER_IDS,
+  WEBHOOK_SECRET_LENGTH_MESSAGE,
+  normalizeTriggerId,
+};
 
 export const webhookTriggerModeSchema = z
   .string()
@@ -41,7 +47,5 @@ export const triggerIdCreateSchema = triggerIdSchema.refine(
   id => id.length >= TRIGGER_ID_MIN_CREATE_LENGTH,
   `Trigger ID must be at least ${TRIGGER_ID_MIN_CREATE_LENGTH} characters`
 );
-
-export const WEBHOOK_SECRET_LENGTH_MESSAGE = `Webhook auth secret must be at least ${MIN_WEBHOOK_SECRET_LENGTH} characters`;
 
 export type WebhookTriggerEditRestriction = 'creator_run' | 'role' | null;

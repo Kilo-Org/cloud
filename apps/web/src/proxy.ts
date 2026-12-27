@@ -173,13 +173,12 @@ function isForeignOrMalformedRscRequest(request: NextRequest): boolean {
 }
 
 export function baseProxy(request: NextRequest) {
-  // A percent-encoded backslash or dot (`/profile%5C`, `/config%2Ejson`) is
-  // decoded before routing and trips the Next launcher's path handling with a
-  // 500 (`MODULE_NOT_FOUND`). No app route needs those escapes: `.` is an
-  // unreserved character that `encodeURIComponent` leaves literal, so reject
-  // them before routing. Admin spellings are refused earlier by
-  // `withAdminEdgePathGuard`, so encoded admin paths keep their 403/400.
-  if (/%(?:5c|2e)/i.test(request.nextUrl.pathname)) {
+  // Decoding backslashes, dots or trailing slashes can make the Next launcher
+  // look up a missing page module (500). Reject these before routing, along
+  // with any /%2f, %2f%2f or %2f/ pair that decodes to //.
+  // Keep mid-segment %2F for model slugs (meta%2Fmuse-glimmer-1.5:tee) and
+  // legacy admin user IDs (oauth%2Fgoogle%3A123). The admin guard runs first.
+  if (/%(?:5c|2e)|(?:\/|%2f)%2f|%2f(?:\/|$)/i.test(request.nextUrl.pathname)) {
     return new NextResponse('Bad Request', {
       status: 400,
       headers: { 'Cache-Control': 'no-store' },

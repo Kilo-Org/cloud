@@ -340,7 +340,10 @@ async function readServableStoredConnection(
     if (!isUsableStoredConnection(stored)) return { kind: 'not-connected' };
   }
 
-  if (owner.scope === 'shared_services' && (await openAiChatGptConnectorGone(stored))) {
+  if (
+    owner.scope === 'shared_services' &&
+    (await openAiChatGptConnectorGone(stored, undefined, owner.organizationId))
+  ) {
     onSharedConnectorGone?.(owner.organizationId, stored.createdBy);
     return { kind: 'connector-gone' };
   }
@@ -375,7 +378,7 @@ async function eligibleUpstreamModelForOwner(
   );
   if (!upstreamModel) return null;
 
-  if (!(await isOpenAiModelServed(upstreamModel))) {
+  if (!(await isOpenAiModelServed(upstreamModel, { partnerKeyVerified: true }))) {
     return null;
   }
 
@@ -386,7 +389,13 @@ async function eligibleUpstreamModelForOwner(
   if (cachedToken) {
     if (owner.scope !== 'shared_services') return { kind: 'eligible', upstreamModel };
     if (cachedToken.createdBy) {
-      if (await openAiChatGptConnectorGone({ createdBy: cachedToken.createdBy })) {
+      if (
+        await openAiChatGptConnectorGone(
+          { createdBy: cachedToken.createdBy },
+          undefined,
+          owner.organizationId
+        )
+      ) {
         logSharedConnectorGone(owner.organizationId, cachedToken.createdBy);
         return { kind: 'unservable', reason: 'connector-gone' };
       }
@@ -430,7 +439,8 @@ function servedModelIdsForCandidates(candidateModelIds: readonly string[]): Prom
     candidateModelIds.map(async modelId => {
       const upstreamModel = await resolveOpenAiChatGptUpstreamModel(modelId);
       if (!upstreamModel) return null;
-      return (await isOpenAiModelServed(upstreamModel)) ? modelId : null;
+      const served = await isOpenAiModelServed(upstreamModel, { partnerKeyVerified: true });
+      return served ? modelId : null;
     })
   ).then(tagged => new Set(tagged.filter((id): id is string => id !== null)));
 }
@@ -786,7 +796,7 @@ export async function checkOpenAiChatGptByok(
     if (state === 'disabled') return { kind: 'unservable', reason: 'disabled' };
 
     // Only a confirmed miss permits ordinary billing. An outage must not bypass fallback-off.
-    const served = await lookupOpenAiModelSupport(model);
+    const served = await lookupOpenAiModelSupport(model, { partnerKeyVerified: true });
     if (served === false) return null;
     return {
       kind: 'unservable',

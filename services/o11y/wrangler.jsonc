@@ -55,10 +55,11 @@
    * provision the corresponding streams, sinks, and pipelines via wrangler CLI.
    *
    * Changing a stream schema? Streams are immutable, so you must destroy and recreate.
-   * Use the helper script (run from cloudflare-o11y/):
-   *   ./pipelines/recreate-stream.sh <stream-name> <schema-file> <pipeline-name> <sink-name>
+   * Use the helper script (run from cloudflare-o11y/); it generates the schema JSON from
+   * src/stream-schemas.ts. Pass a schema-file argument to override with a custom file:
+   *   ./pipelines/recreate-stream.sh <stream-name> <pipeline-name> <sink-name>
    * e.g.:
-   *   ./pipelines/recreate-stream.sh o11y_api_metrics_stream pipelines/api-metrics-schema.json \
+   *   ./pipelines/recreate-stream.sh o11y_api_metrics_stream \
    *     o11y_api_metrics_pipeline o11y_api_metrics_sink
    */
   "pipelines": [

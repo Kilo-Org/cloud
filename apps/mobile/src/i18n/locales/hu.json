@@ -5023,7 +5023,10 @@
       "myUsageNotice": "A(z) {{organization}} szervezetben a saját használatodat látod.",
       "thisOrganization": "ez a szervezet",
       "viewOrgWide": "Szervezeti szintű használat megtekintése"
-    }
+    },
+    "topProjects": "Leggyakoribb projektek",
+    "topUsers": "Leggyakoribb felhasználók",
+    "unattributed": "Nincs hozzárendelve"
   },
   "integrations": {
     "title": "Integrációk",

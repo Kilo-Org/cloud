@@ -48,6 +48,12 @@ function buildFsReadingDependencies(rootDir: string): Record<string, string[]> {
       }
     }
   }
+  // Drift guard reads the web fixture and vendored mermaid asset outside src/.
+  deps['src/components/agents/markdown-mermaid-host.test.ts'] = [
+    'src/**',
+    '../../apps/web/tests/mobile-mermaid-host/**',
+    'assets/vendor/mermaid-*',
+  ];
   return deps;
 }
 

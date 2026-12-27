@@ -4936,7 +4936,10 @@
       "myUsageNotice": "អ្នកកំពុងមើលការប្រើប្រាស់ផ្ទាល់ខ្លួនរបស់អ្នកក្នុង {{organization}}។",
       "thisOrganization": "ស្ថាប័ននេះ",
       "viewOrgWide": "មើលការប្រើប្រាស់ទូទាំងស្ថាប័ន"
-    }
+    },
+    "topProjects": "គម្រោងកំពូល",
+    "topUsers": "អ្នកប្រើប្រាស់កំពូល",
+    "unattributed": "មិនបានកំណត់ប្រភព"
   },
   "integrations": {
     "title": "ការរួមបញ្ចូល",

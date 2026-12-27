@@ -16,8 +16,17 @@ import { getTenantStub } from '../dos/SessionSyncTenantDO';
 import { getPresenceStub } from '../dos/SessionPresenceDO';
 import { getRelayStub } from '../dos/SessionRelayDO';
 import type { Env } from '../env';
+import { failureResponse } from '../http-error';
 import { failureCause, isRetryableDurableObjectFailure } from '../overload';
-import { ERROR_STATUS, errorBody, sessionIDSchema } from '../protocol';
+import {
+  CREATED_SESSION_LIST_LIMIT_DEFAULT as DEFAULT_LIMIT,
+  createdSessionCursorSchema,
+  createdSessionLimitSchema,
+  liveCommandIDSchema,
+  liveCommandSchema,
+  liveInstanceIDSchema,
+  sessionIDSchema,
+} from '../protocol';
 import { rateLimit } from '../rate-limit';
 import { readRequestJson } from '../request-body';
 import { LIVE_LIMITS } from './protocol';
@@ -50,7 +59,7 @@ async function body(c: C, max: number): Promise<unknown> {
   if (read.ok) return read.value;
   if (read.error.code === 'request_too_large')
     return error('request_too_large', 'The request body is too large', 413);
-  return json(errorBody(read.error), ERROR_STATUS[read.error.code]);
+  return failureResponse(read.error);
 }
 async function authorizeSession(
   env: Env,
@@ -68,7 +77,7 @@ async function authorizeSession(
       }),
     auth.tenant.type
   );
-  if (!allowed.ok) return json(errorBody(allowed.error), ERROR_STATUS[allowed.error.code]);
+  if (!allowed.ok) return failureResponse(allowed.error);
   return undefined;
 }
 async function sessionAuth(c: C) {
@@ -155,7 +164,7 @@ live.post('/sessions/:id/commands', async c => {
 live.get('/sessions/:id/commands/:commandID', async c => {
   const auth = await sessionAuth(c);
   if (auth instanceof Response) return auth;
-  const commandID = z.string().min(1).max(256).safeParse(c.req.param('commandID'));
+  const commandID = liveCommandIDSchema.safeParse(c.req.param('commandID'));
   if (!commandID.success) return error('invalid_request', 'Invalid command ID');
   const ticket = await issueCommandTicket(
     c.env,
@@ -249,17 +258,14 @@ live.get('/presence', async c => {
 live.post('/presence/instances/:instanceID/commands', async c => {
   const auth = await liveAuth(c);
   if (auth instanceof Response) return auth;
-  const instanceID = z.string().min(1).max(128).safeParse(c.req.param('instanceID'));
+  const instanceID = liveInstanceIDSchema.safeParse(c.req.param('instanceID'));
   if (!instanceID.success) return error('invalid_request', 'Invalid instance ID');
   const input = await body(c, LIVE_LIMITS.messageBytes);
   if (input instanceof Response) return input;
-  const parsed = z
-    .strictObject({
+  const parsed = liveCommandSchema
+    .extend({
       channel: z.literal('commands').optional(),
-      instanceID: z.string().optional(),
-      commandID: z.string().min(1).max(256),
-      type: z.string().min(1).max(256),
-      body: z.unknown().optional(),
+      instanceID: liveInstanceIDSchema.optional(),
     })
     .safeParse(input);
   if (
@@ -310,27 +316,18 @@ live.post('/presence/instances/:instanceID/commands', async c => {
   }
 });
 
-const cursorSchema = z.strictObject({
-  createdAt: z.number().int().nonnegative(),
-  target: z.string().max(2048),
-});
 live.get('/sessions', async c => {
   const credential = await liveAuth(c);
   if (credential instanceof Response) return credential;
   const auth = credential.principal;
-  const limit = z.coerce
-    .number()
-    .int()
-    .min(1)
-    .max(100)
-    .safeParse(c.req.query('limit') ?? 50);
+  const limit = createdSessionLimitSchema.safeParse(Number(c.req.query('limit') ?? DEFAULT_LIMIT));
   if (!limit.success) return error('invalid_request', 'Limit must be between 1 and 100');
-  let before: z.infer<typeof cursorSchema> | undefined;
+  let before: z.infer<typeof createdSessionCursorSchema> | undefined;
   const cursor = c.req.query('cursor');
   if (cursor !== undefined) {
     if (cursor.length > 4096) return error('invalid_request', 'Invalid session cursor');
     try {
-      before = cursorSchema.parse(
+      before = createdSessionCursorSchema.parse(
         JSON.parse(
           new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(
             base64urlToBytes(cursor)
@@ -351,7 +348,7 @@ live.get('/sessions', async c => {
   ]);
   if (listed.status === 'rejected') throw listed.reason;
   const result = listed.value;
-  if (!result.ok) return json(errorBody(result.error), ERROR_STATUS[result.error.code]);
+  if (!result.ok) return failureResponse(result.error);
   if (presence.status === 'rejected') throw presence.reason;
   const instances = presence.value;
   return json({

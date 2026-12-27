@@ -51,6 +51,7 @@ const snapshots = [
   '0011',
   '0012',
   '0013',
+  '0014',
 ].map(version =>
   snapshotSchema.parse(
     JSON.parse(
@@ -71,7 +72,7 @@ describe('restored history migration bundle', () => {
     const baseline = snapshots[0];
     for (let index = 1; index < snapshots.length; index += 1)
       expect(snapshots[index].prevId).toBe(snapshots[index - 1].id);
-    expect(snapshots.at(-4)?.prevId).toBe('ccca5a73-b369-4993-8b81-c47d308fa91b');
+    expect(snapshots.at(-5)?.prevId).toBe('ccca5a73-b369-4993-8b81-c47d308fa91b');
     // Only the history migrations (0003–0005) must preserve the original message schema.
     for (const snapshot of snapshots.slice(2, 5)) {
       expect(snapshot.tables.control_plane_messages).toEqual(
@@ -135,6 +136,7 @@ describe('restored history migration bundle', () => {
       '0011_events_kilo2_messages_index',
       '0012_events_prunable_mutation_cursor_index',
       '0013_events_messages_session_id_index',
+      '0014_events_v1_messages_index',
     ]);
     expect(Object.keys(migrations.migrations)).toEqual([
       'm0000',
@@ -151,6 +153,7 @@ describe('restored history migration bundle', () => {
       'm0011',
       'm0012',
       'm0013',
+      'm0014',
     ]);
     expect(migrations.migrations.m0003).toContain('UPDATE `events` SET `mutation_cursor` = `id`');
     expect(migrations.migrations.m0003).toContain('coalesce(max(`mutation_cursor`), 0)');
@@ -370,6 +373,105 @@ CREATE INDEX \`${malformedName}\` ON \`events\` (\`session_id\`) WHERE ${malform
     expect(migrations.migrations.m0013.trim()).toBe(
       `CREATE INDEX \`${name}\` ON \`events\` (\`session_id\`,\`id\`) WHERE ${expectedWhere};`
     );
+  });
+
+  it('indexes v1 message pages through one partial covering index', () => {
+    const name = 'idx_events_v1_messages';
+    const expectedColumns = [
+      'session_id',
+      `json_extract("payload", '$.properties.info.sessionID')`,
+      `case when json_type("payload", '$.properties.info.time.created') in ('integer', 'real') then json_extract("payload", '$.properties.info.time.created') else 0 end`,
+      `case when json_type("payload", '$.properties.info.id') = 'text' and length(cast(json_extract("payload", '$.properties.info.id') as blob)) between 1 and 256 then json_extract("payload", '$.properties.info.id') else '' end`,
+      'id',
+      'mutation_cursor',
+      `length(cast(json_extract("payload", '$.properties.info') as blob))`,
+    ];
+    const expectedWhere = `"events"."stream_event_type" = 'kilocode' AND "events"."entity_id" >= 'message/' AND "events"."entity_id" < 'message0' AND json_valid("events"."payload") AND json_extract("events"."payload", '$.event') = 'message.updated'`;
+
+    const table = getTableConfig(events);
+    const index = table.indexes.find(candidate => candidate.config.name === name);
+    expect(index).toBeDefined();
+    if (index === undefined) throw new Error(`Missing ${name} index`);
+    expect(index.config.unique).toBe(false);
+    expect(index.config.columns.map(column => unqualifyEvents(renderIndexColumn(column)))).toEqual(
+      expectedColumns
+    );
+    const where = index.config.where;
+    expect(where).toBeDefined();
+    if (where === undefined) throw new Error(`Missing ${name} predicate`);
+    expect(unqualifyEvents(sqliteDialect.sqlToQuery(where).sql)).toBe(
+      unqualifyEvents(expectedWhere)
+    );
+
+    const final = snapshots.at(-1);
+    expect(final?.tables.events.indexes[name]).toEqual({
+      name,
+      columns: expectedColumns,
+      isUnique: false,
+      where: expectedWhere,
+    });
+    expect(migrations.migrations.m0014.trim()).toBe(
+      `CREATE INDEX \`${name}\` ON \`events\` (\`session_id\`,json_extract(\`payload\`, '$.properties.info.sessionID'),case when json_type(\`payload\`, '$.properties.info.time.created') in ('integer', 'real') then json_extract(\`payload\`, '$.properties.info.time.created') else 0 end,case when json_type(\`payload\`, '$.properties.info.id') = 'text' and length(cast(json_extract(\`payload\`, '$.properties.info.id') as blob)) between 1 and 256 then json_extract(\`payload\`, '$.properties.info.id') else '' end,\`id\`,\`mutation_cursor\`,length(cast(json_extract(\`payload\`, '$.properties.info') as blob))) WHERE ${expectedWhere};`
+    );
+  });
+
+  it('builds and maintains the v1 messages index for malformed kilocode payloads', () => {
+    const sqlite = new DatabaseSync(':memory:');
+    try {
+      const apply = (statement: string) => {
+        for (const part of statement.split('--> statement-breakpoint')) {
+          if (part.trim()) sqlite.exec(part);
+        }
+      };
+      for (const migration of [
+        'm0000',
+        'm0001',
+        'm0002',
+        'm0003',
+        'm0004',
+        'm0005',
+        'm0006',
+        'm0007',
+        'm0008',
+        'm0009',
+        'm0010',
+        'm0011',
+        'm0012',
+        'm0013',
+      ] as const) {
+        apply(migrations.migrations[migration]);
+      }
+      const insert = sqlite.prepare(
+        `INSERT INTO events (execution_id, session_id, stream_event_type, payload, timestamp, entity_id)
+         VALUES ('', ?, 'kilocode', ?, ?, ?)`
+      );
+      const updatePayload = sqlite.prepare('UPDATE events SET payload = ? WHERE entity_id = ?');
+      insert.run('workspace_child', '{', 1, 'message/malformed');
+      insert.run('workspace_child', '[', 2, 'message/malformed_array');
+      insert.run(
+        'workspace_child',
+        '{"event":"message.updated","properties":{"info":{"id":"msg_valid","sessionID":"ses_child","time":{"created":3}}}}',
+        3,
+        'message/msg_valid'
+      );
+      expect(() => apply(migrations.migrations.m0014)).not.toThrow();
+      expect(
+        sqlite
+          .prepare(
+            `SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_events_v1_messages'`
+          )
+          .get()
+      ).toBeDefined();
+      expect(() =>
+        insert.run('workspace_child', 'not json', 4, 'message/malformed_insert')
+      ).not.toThrow();
+      expect(() => updatePayload.run('{', 'message/msg_valid')).not.toThrow();
+      expect(() =>
+        insert.run('workspace_child', 'null', 5, 'message/malformed_null')
+      ).not.toThrow();
+    } finally {
+      sqlite.close();
+    }
   });
 
   it('builds the v2 messages index without parsing malformed kilocode payloads', () => {

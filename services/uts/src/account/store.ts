@@ -23,6 +23,7 @@ import type { FeedEntry } from '../revocation/entries';
 import {
   type AuthorityPorts,
   type OrgAuthority,
+  type OrgMembership,
   orgMembershipOf,
   sessionSsoAuthority,
   ssoAuthorityForConnection,
@@ -264,12 +265,11 @@ export type AccountStoreOptions = { personalDomainSsoMode?: PersonalDomainSsoMod
  * the membership read's `authorityVersion`, which the write fences inside its transaction so a
  * membership change committed after this prefetch cannot be acted on.
  */
-type Admission<Denied extends string> =
-  | { kind: 'allowed'; sso: OrgAuthority | null; authorityVersion?: number }
-  | { kind: Denied | 'org_sso_required' | 'unavailable' };
+type AdmissionDenied = 'org_denied' | 'not_org_admin';
 
-type BotKeyAdmission = Admission<'not_org_admin'>;
-type PatAdmission = Admission<'org_denied'>;
+type Admission<Denied extends AdmissionDenied> =
+  | { allowed: true; sso: OrgAuthority | null; authorityVersion?: number }
+  | { allowed: false; outcome: Denied | 'org_sso_required' | 'unavailable' };
 
 /**
  * Whether the caller may act for `orgId` now: Web's live organization list must name an active
@@ -279,7 +279,7 @@ type PatAdmission = Admission<'org_denied'>;
  * request is refused, and a list that failed is a retry rather than a guess. No organization
  * mirror is read.
  */
-async function orgAdmission<Denied extends string>(
+async function orgAdmission<Denied extends AdmissionDenied>(
   ports: AccountPorts,
   accountId: string,
   orgId: string,
@@ -287,38 +287,20 @@ async function orgAdmission<Denied extends string>(
   requireAdmin: boolean
 ): Promise<Admission<Denied>> {
   const membership = await orgMembershipOf(ports.orgs, accountId, orgId);
-  if (membership.kind === 'unavailable') return { kind: 'unavailable' };
-  if (membership.kind !== 'ok') return { kind: denied };
+  if (membership.kind === 'unavailable') return { allowed: false, outcome: 'unavailable' };
+  if (membership.kind !== 'ok') return { allowed: false, outcome: denied };
   const { organization } = membership;
   const version =
     membership.authorityVersion === undefined
       ? {}
       : { authorityVersion: membership.authorityVersion };
   if (requireAdmin && organization.role !== 'owner' && organization.role !== 'admin')
-    return { kind: denied };
-  if (organization.ssoEnforcement !== 'required') return { kind: 'allowed', sso: null, ...version };
+    return { allowed: false, outcome: denied };
+  if (organization.ssoEnforcement !== 'required') return { allowed: true, sso: null, ...version };
   const authority = await ssoAuthorityForOrganization(ports.sso, orgId);
-  if (authority.kind === 'unavailable') return { kind: 'unavailable' };
-  if (authority.kind !== 'ok') return { kind: 'org_sso_required' };
-  return { kind: 'allowed', sso: authority, ...version };
-}
-
-/** Whether the caller may act for a bot key's organization: an active owner or admin membership. */
-function botKeyAdmission(
-  ports: AccountPorts,
-  accountId: string,
-  orgId: string
-): Promise<BotKeyAdmission> {
-  return orgAdmission(ports, accountId, orgId, 'not_org_admin', true);
-}
-
-/** Whether the caller may mint an org-bound PAT: any active membership in the organization. */
-function patAdmission(
-  ports: AccountPorts,
-  accountId: string,
-  orgId: string
-): Promise<PatAdmission> {
-  return orgAdmission(ports, accountId, orgId, 'org_denied', false);
+  if (authority.kind === 'unavailable') return { allowed: false, outcome: 'unavailable' };
+  if (authority.kind !== 'ok') return { allowed: false, outcome: 'org_sso_required' };
+  return { allowed: true, sso: authority, ...version };
 }
 
 type Settled<T> = { ok: true; value: T } | { ok: false; error: unknown };
@@ -364,6 +346,16 @@ async function sessionSsoOf(
   return sessionSsoAuthority(ports.sso, target.connection);
 }
 
+type OrgAdmitOutcome<Denied extends AdmissionDenied, Extra> =
+  | { admitted: false; outcome: Denied | 'org_sso_required' | 'unavailable' }
+  | {
+      admitted: true;
+      sso: OrgAuthority | null;
+      authorityVersion?: number;
+      sessionSso: OrgAuthority | null | undefined;
+      extra: Extra;
+    };
+
 export function identityStoreAccount(
   store: IdentityStore,
   ports: AccountPorts,
@@ -371,6 +363,44 @@ export function identityStoreAccount(
   options: AccountStoreOptions = {}
 ): AccountStore {
   const personalMode = resolvePersonalDomainSsoMode(options.personalDomainSsoMode);
+
+  async function admitOrg<Denied extends AdmissionDenied>(
+    session: AccountSession,
+    orgId: string,
+    denied: Denied,
+    requireAdmin: boolean
+  ): Promise<OrgAdmitOutcome<Denied, null>>;
+  async function admitOrg<Denied extends AdmissionDenied, Extra>(
+    session: AccountSession,
+    orgId: string,
+    denied: Denied,
+    requireAdmin: boolean,
+    extra: Promise<Extra>
+  ): Promise<OrgAdmitOutcome<Denied, Settled<Extra>>>;
+  async function admitOrg<Denied extends AdmissionDenied, Extra>(
+    session: AccountSession,
+    orgId: string,
+    denied: Denied,
+    requireAdmin: boolean,
+    extra?: Promise<Extra>
+  ): Promise<OrgAdmitOutcome<Denied, unknown>> {
+    const [admission, ssoResult, extraResult] = await Promise.all([
+      orgAdmission(ports, session.accountId, orgId, denied, requireAdmin),
+      settle(sessionSsoOf(store, ports, session, release, true)),
+      extra === undefined ? Promise.resolve(null) : settle(extra),
+    ]);
+    if (!admission.allowed) return { admitted: false, outcome: admission.outcome };
+    return {
+      admitted: true,
+      sso: admission.sso,
+      ...(admission.authorityVersion === undefined
+        ? {}
+        : { authorityVersion: admission.authorityVersion }),
+      sessionSso: unwrapSettled(ssoResult),
+      extra: extraResult,
+    };
+  }
+
   return {
     async createPat(input) {
       if (input.orgId === null) {
@@ -394,14 +424,10 @@ export function identityStoreAccount(
           createPat(tx, input, null, personal.sessionSso, undefined, personal)
         );
       }
-      const [admission, ssoResult] = await Promise.all([
-        patAdmission(ports, input.accountId, input.orgId),
-        settle(sessionSsoOf(store, ports, input, release, true)),
-      ]);
-      if (admission.kind !== 'allowed') return { outcome: admission.kind };
-      const sessionSso = unwrapSettled(ssoResult);
+      const admitted = await admitOrg(input, input.orgId, 'org_denied', false);
+      if (!admitted.admitted) return { outcome: admitted.outcome };
       return store.transaction(tx =>
-        createPat(tx, input, admission.sso, sessionSso, admission.authorityVersion)
+        createPat(tx, input, admitted.sso, admitted.sessionSso, admitted.authorityVersion)
       );
     },
 
@@ -428,19 +454,21 @@ export function identityStoreAccount(
     },
 
     async createBotKey(input) {
-      const [admission, ssoResult, botMembershipResult] = await Promise.all([
-        botKeyAdmission(ports, input.accountId, input.orgId),
-        settle(sessionSsoOf(store, ports, input, release, true)),
-        input.botUserId
-          ? settle(orgMembershipOf(ports.orgs, input.botUserId, input.orgId))
-          : Promise.resolve(null),
-      ]);
-      if (admission.kind !== 'allowed') return { outcome: admission.kind };
-      const sessionSso = unwrapSettled(ssoResult);
+      const botMembershipLookup: Promise<OrgMembership | null> = input.botUserId
+        ? orgMembershipOf(ports.orgs, input.botUserId, input.orgId)
+        : Promise.resolve(null);
+      const admitted = await admitOrg(
+        input,
+        input.orgId,
+        'not_org_admin',
+        true,
+        botMembershipLookup
+      );
+      if (!admitted.admitted) return { outcome: admitted.outcome };
+      const botMembership = unwrapSettled(admitted.extra);
       let botMembershipOk = true;
       let botAuthorityVersion: number | undefined;
-      if (botMembershipResult !== null) {
-        const botMembership = unwrapSettled(botMembershipResult);
+      if (botMembership !== null) {
         if (botMembership.kind === 'unavailable') return { outcome: 'unavailable' };
         botMembershipOk = botMembership.kind === 'ok';
         botAuthorityVersion = botMembership.authorityVersion;
@@ -449,9 +477,9 @@ export function identityStoreAccount(
         createBotKey(
           tx,
           input,
-          admission.sso,
-          sessionSso,
-          admission.authorityVersion,
+          admitted.sso,
+          admitted.sessionSso,
+          admitted.authorityVersion,
           botMembershipOk,
           botAuthorityVersion
         )
@@ -459,14 +487,10 @@ export function identityStoreAccount(
     },
 
     async listBotKeys(session) {
-      const [admission, ssoResult] = await Promise.all([
-        botKeyAdmission(ports, session.accountId, session.orgId),
-        settle(sessionSsoOf(store, ports, session, release, true)),
-      ]);
-      if (admission.kind !== 'allowed') return { outcome: admission.kind };
-      const sessionSso = unwrapSettled(ssoResult);
+      const admitted = await admitOrg(session, session.orgId, 'not_org_admin', true);
+      if (!admitted.admitted) return { outcome: admitted.outcome };
       const row = await store.transaction(tx =>
-        readBotKeys(tx, session, admission.sso, sessionSso, admission.authorityVersion)
+        readBotKeys(tx, session, admitted.sso, admitted.sessionSso, admitted.authorityVersion)
       );
       return row.outcome === 'listed'
         ? { outcome: 'listed', botKeys: BotKeyListSchema.parse(row.keys) }
@@ -474,42 +498,30 @@ export function identityStoreAccount(
     },
 
     async revokeBotKey(input) {
-      const [admission, ssoResult] = await Promise.all([
-        botKeyAdmission(ports, input.accountId, input.orgId),
-        settle(sessionSsoOf(store, ports, input, release, true)),
-      ]);
-      if (admission.kind !== 'allowed') return { outcome: admission.kind, feedEntries: [] };
-      const sessionSso = unwrapSettled(ssoResult);
+      const admitted = await admitOrg(input, input.orgId, 'not_org_admin', true);
+      if (!admitted.admitted) return { outcome: admitted.outcome, feedEntries: [] };
       return store.transaction(tx =>
-        revokeBotKey(tx, input, admission.sso, sessionSso, admission.authorityVersion)
+        revokeBotKey(tx, input, admitted.sso, admitted.sessionSso, admitted.authorityVersion)
       );
     },
 
     async keepBotKey(input) {
-      const [admission, ssoResult] = await Promise.all([
-        botKeyAdmission(ports, input.accountId, input.orgId),
-        settle(sessionSsoOf(store, ports, input, release, true)),
-      ]);
-      if (admission.kind !== 'allowed') return admission.kind;
-      const sessionSso = unwrapSettled(ssoResult);
+      const admitted = await admitOrg(input, input.orgId, 'not_org_admin', true);
+      if (!admitted.admitted) return admitted.outcome;
       return store.transaction(tx =>
-        keepBotKey(tx, input, admission.sso, sessionSso, admission.authorityVersion)
+        keepBotKey(tx, input, admitted.sso, admitted.sessionSso, admitted.authorityVersion)
       );
     },
 
     async listOidcPolicies(session, botUserId) {
-      const [admission, ssoResult] = await Promise.all([
-        botKeyAdmission(ports, session.accountId, session.orgId),
-        settle(sessionSsoOf(store, ports, session, release, true)),
-      ]);
-      if (admission.kind !== 'allowed') return { outcome: admission.kind };
-      const sessionSso = unwrapSettled(ssoResult);
+      const admitted = await admitOrg(session, session.orgId, 'not_org_admin', true);
+      if (!admitted.admitted) return { outcome: admitted.outcome };
       // One transaction holds the session row and the subject lock across the read, so neither a
       // sign-out nor a membership change can land between the authorization and the list.
       return store.transaction(async tx => {
         await lockAccountSession(tx, session);
-        await assertMembershipAuthorityFence(tx, session.accountId, admission.authorityVersion);
-        const check = await validateOrgSession(tx, session, admission.sso, sessionSso);
+        await assertMembershipAuthorityFence(tx, session.accountId, admitted.authorityVersion);
+        const check = await validateOrgSession(tx, session, admitted.sso, admitted.sessionSso);
         if (check.outcome !== 'valid') return check;
         const policies = await listOidcPoliciesForOrg(tx, session.orgId, botUserId);
         return { outcome: 'listed' as const, policies };
@@ -517,23 +529,24 @@ export function identityStoreAccount(
     },
 
     async createOidcPolicy(input) {
-      const [admission, ssoResult, botMembershipResult] = await Promise.all([
-        botKeyAdmission(ports, input.accountId, input.orgId),
-        settle(sessionSsoOf(store, ports, input, release, true)),
-        settle(orgMembershipOf(ports.orgs, input.botUserId, input.orgId)),
-      ]);
-      if (admission.kind !== 'allowed') return { outcome: admission.kind };
-      const sessionSso = unwrapSettled(ssoResult);
-      const botMembership = unwrapSettled(botMembershipResult);
+      const admitted = await admitOrg(
+        input,
+        input.orgId,
+        'not_org_admin',
+        true,
+        orgMembershipOf(ports.orgs, input.botUserId, input.orgId)
+      );
+      if (!admitted.admitted) return { outcome: admitted.outcome };
+      const botMembership = unwrapSettled(admitted.extra);
       if (botMembership.kind === 'unavailable') return { outcome: 'unavailable' };
       try {
         return await store.transaction(tx =>
           createOidcPolicy(
             tx,
             input,
-            admission.sso,
-            sessionSso,
-            admission.authorityVersion,
+            admitted.sso,
+            admitted.sessionSso,
+            admitted.authorityVersion,
             botMembership.kind === 'ok',
             botMembership.authorityVersion
           )
@@ -548,14 +561,10 @@ export function identityStoreAccount(
     },
 
     async revokeOidcPolicy(input) {
-      const [admission, ssoResult] = await Promise.all([
-        botKeyAdmission(ports, input.accountId, input.orgId),
-        settle(sessionSsoOf(store, ports, input, release, true)),
-      ]);
-      if (admission.kind !== 'allowed') return { outcome: admission.kind, feedEntries: [] };
-      const sessionSso = unwrapSettled(ssoResult);
+      const admitted = await admitOrg(input, input.orgId, 'not_org_admin', true);
+      if (!admitted.admitted) return { outcome: admitted.outcome, feedEntries: [] };
       return store.transaction(tx =>
-        revokeOidcPolicy(tx, input, admission.sso, sessionSso, admission.authorityVersion)
+        revokeOidcPolicy(tx, input, admitted.sso, admitted.sessionSso, admitted.authorityVersion)
       );
     },
   };

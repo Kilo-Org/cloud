@@ -2,8 +2,8 @@ import 'server-only';
 
 import { pool, taggedWriterPool } from '@kilocode/web-shared/lib/drizzle';
 import {
-  USAGE_CLASS_LIMIT_NON_LLM,
-  USAGE_WRITE_SOURCES,
+  USAGE_WRITER_TELEMETRY,
+  type USAGE_WRITE_SOURCES,
   type UsageWriterAdmissionRejectionReason,
 } from '@kilocode/usage-contracts';
 
@@ -46,7 +46,9 @@ export function createQueueWriterAdmission(
 ) {
   const poolMax = writerPool.options.max;
   const limit = dedicatedNonLlm ? poolMax : Math.max(1, poolMax - 2);
-  const writerClass = dedicatedNonLlm ? USAGE_CLASS_LIMIT_NON_LLM : USAGE_WRITE_SOURCES.QUEUE;
+  const writerClass = dedicatedNonLlm
+    ? USAGE_WRITER_TELEMETRY.writerClass.nonLlm
+    : USAGE_WRITER_TELEMETRY.writerClass.queue;
   let active = 0;
   // Released slots pass directly to the oldest waiter, so `active` stays at `limit`
   // while anyone waits and new callers cannot overtake the queue.
@@ -72,10 +74,13 @@ export function createQueueWriterAdmission(
       if (sampleRate === 1 || Math.random() < sampleRate) {
         console[reason === null ? 'info' : 'warn'](
           JSON.stringify({
-            event: 'usage_writer_admission',
-            writer_caller: source,
-            writer_class: writerClass,
-            outcome: reason === null ? 'admitted' : 'rejected',
+            [USAGE_WRITER_TELEMETRY.fields.event]: USAGE_WRITER_TELEMETRY.events.admission,
+            [USAGE_WRITER_TELEMETRY.fields.writerCaller]: source,
+            [USAGE_WRITER_TELEMETRY.fields.writerClass]: writerClass,
+            [USAGE_WRITER_TELEMETRY.fields.outcome]:
+              reason === null
+                ? USAGE_WRITER_TELEMETRY.outcomes.admitted
+                : USAGE_WRITER_TELEMETRY.outcomes.rejected,
             reason,
             active,
             limit,
@@ -85,7 +90,7 @@ export function createQueueWriterAdmission(
             ...(dedicatedNonLlm ? { active_non_llm: active, non_llm_limit: limit } : {}),
             pool_max: poolMax,
             pool: gauges,
-            sample_rate: sampleRate,
+            [USAGE_WRITER_TELEMETRY.fields.sampleRate]: sampleRate,
             ...(wait ? { slot_wait_ms: wait.slotWaitMs } : {}),
             ...(wait?.waited && reason !== null ? { waited: true } : {}),
             ...(reason !== null ? { usage_id: usageId } : {}),

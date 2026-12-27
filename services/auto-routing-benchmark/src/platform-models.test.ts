@@ -111,6 +111,21 @@ describe('catalog usage cost', () => {
     expect(catalogUsageCostUsd(model, usage)).toBeCloseTo(0.02);
   });
 
+  it('uses the cache-read rate when present and falls back to the prompt rate otherwise', () => {
+    const cachedUsage = { inputTokens: 1000, cachedInputTokens: 800, outputTokens: 0 };
+    const cachedModel = BenchmarkModelCatalogSchema.parse({
+      data: [
+        {
+          id: 'synthetic/cached',
+          pricing: { prompt: '0.001', completion: '0.002', input_cache_read: '0.0001' },
+        },
+      ],
+    }).data.at(0);
+    if (!cachedModel) throw new Error('cached model missing');
+    expect(catalogUsageCostUsd(cachedModel, cachedUsage)).toBeCloseTo(0.28);
+    expect(catalogUsageCostUsd(model, cachedUsage)).toBeCloseTo(1);
+  });
+
   it.each([
     { inputTokens: -10 },
     { outputTokens: -5 },

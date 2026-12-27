@@ -1,10 +1,7 @@
-import { KNOWN_SESSION_PLATFORMS } from './session-metrics-schema';
+import { normalizeSessionMetricsPlatform } from './session-metrics-schema';
 import type { SessionMetricsParams } from './session-metrics-schema';
 import { scheduleStreamSend } from './stream-export';
 import type { SessionMetricsStreamRecord } from './stream-schemas';
-
-const KNOWN_SESSION_PLATFORM_SET: ReadonlySet<string> = new Set(KNOWN_SESSION_PLATFORMS);
-const UNKNOWN_PLATFORM_INDEX = 'unknown';
 
 /** Canonical lowercase model provider prefixes allowed as Analytics Engine labels. */
 export const KNOWN_SESSION_MODEL_PROVIDERS = [
@@ -29,13 +26,7 @@ const KNOWN_SESSION_MODEL_PROVIDER_SET: ReadonlySet<string> = new Set(
  * Unrecognized client-supplied platforms collapse to a single `unknown` index; the exported
  * stream keeps the raw value.
  */
-export function normalizeSessionMetricsPlatformIndex(platform: string): string {
-  if (KNOWN_SESSION_PLATFORM_SET.has(platform)) {
-    return platform;
-  }
-  const normalized = platform.trim().toLowerCase();
-  return KNOWN_SESSION_PLATFORM_SET.has(normalized) ? normalized : UNKNOWN_PLATFORM_INDEX;
-}
+export const normalizeSessionMetricsPlatformIndex = normalizeSessionMetricsPlatform;
 
 /** Bound organization presence to a two-value label so raw organization IDs are never exported. */
 export function normalizeSessionMetricsOrganizationScope(organizationId: string): string {
@@ -92,12 +83,13 @@ export function writeSessionMetricsDataPoint(
     params.totalTokens.reasoning +
     params.totalTokens.cacheRead +
     params.totalTokens.cacheWrite;
+  const platform = normalizeSessionMetricsPlatformIndex(params.platform);
 
   env.O11Y_SESSION_METRICS.writeDataPoint({
-    indexes: [normalizeSessionMetricsPlatformIndex(params.platform)],
+    indexes: [platform],
     blobs: [
       params.terminationReason,
-      normalizeSessionMetricsPlatformIndex(params.platform),
+      platform,
       normalizeSessionMetricsOrganizationScope(params.organizationId),
       '',
       normalizeSessionMetricsModelLabel(params.model),
@@ -119,7 +111,7 @@ export function writeSessionMetricsDataPoint(
   });
 
   // Changing this schema? Stream schemas are immutable — run:
-  //   ./pipelines/recreate-stream.sh o11y_session_metrics_stream pipelines/session-metrics-schema.json \
+  //   ./pipelines/recreate-stream.sh o11y_session_metrics_stream \
   //     o11y_session_metrics_pipeline o11y_session_metrics_sink
   const record: SessionMetricsStreamRecord = {
     platform: params.platform,

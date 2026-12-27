@@ -237,6 +237,31 @@ describe('recordUsageInPrimaryRegion', () => {
     expect(mockFetch).toHaveBeenCalledTimes(2);
   });
 
+  test.each([
+    { status: 429, retryable: true },
+    { status: 503, retryable: true },
+    { status: 400, retryable: false },
+    { status: 500, retryable: false },
+  ])(
+    'cancels the unused response body on a $status handoff response',
+    async ({ status, retryable }) => {
+      const cancel = jest.fn().mockRejectedValue(new Error('cancel failed'));
+      const errorResponse = { ...jsonResponse({ error: 'boom' }, status), body: { cancel } };
+      mockFetch.mockResolvedValueOnce(errorResponse);
+      if (retryable) mockFetch.mockResolvedValueOnce(jsonResponse(recorded));
+
+      const outcome = await recordUsageInPrimaryRegion(payload);
+
+      expect(cancel).toHaveBeenCalledTimes(1);
+      expect(mockFetch).toHaveBeenCalledTimes(retryable ? 2 : 1);
+      expect(outcome).toEqual(
+        retryable
+          ? { kind: 'ok', result: recorded.result }
+          : { kind: 'unavailable', reason: `http_${status}` }
+      );
+    }
+  );
+
   test('does not retry a 400, because the payload cannot become valid', async () => {
     mockFetch.mockResolvedValue(jsonResponse({ error: 'Invalid body' }, 400));
 

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync, statSync } from 'node:fs';
+import { parse } from 'jsonc-parser';
 import { z } from 'zod';
 import { budgetLimits } from './perf-budget.mjs';
 import {
@@ -8,8 +9,9 @@ import {
   assertManifestIdentity,
   assertRequiredStagingSecretBindings,
   checkWatchdog,
+  runIDPattern,
 } from './perf-identity.mjs';
-import { signSessionGrant } from './session-grant.mjs';
+import { sessionGrantDefaultTTLSeconds, signSessionGrant } from './session-grant.mjs';
 
 export const nativeSHA = '5b3069885d3223b96fdf1b1db51a7bda54e566e8';
 export const nativeBundleHash = '9388572658ea4c0a6a3184e872485f51e4959637cafd369fea4d4b70885b6120';
@@ -52,7 +54,7 @@ const receiptSchema = z.strictObject({
 });
 export const configSchema = z.strictObject({
   version: z.literal(1),
-  runID: z.string().regex(/^[a-z0-9-]{3,32}$/),
+  runID: z.string().regex(runIDPattern),
   mode: z.enum(['local', 'cloud']),
   baseURL: z.url(),
   nativeSHA: z.literal(nativeSHA),
@@ -88,7 +90,10 @@ export const configSchema = z.strictObject({
   organizationID: z.string().optional(),
   rawCopies: positive.max(100).default(1),
   rawPauseSeconds: z.number().int().min(0).max(30).default(0),
-  grantTTLseconds: positive.min(35).max(300).default(300),
+  grantTTLseconds: positive
+    .min(35)
+    .max(sessionGrantDefaultTTLSeconds)
+    .default(sessionGrantDefaultTTLSeconds),
   targetManifest: z.string().optional(),
   budgetStage: z.string().optional(),
   goFile: z.string().optional(),
@@ -97,6 +102,23 @@ export const configSchema = z.strictObject({
 
 export function sha256(value) {
   return createHash('sha256').update(value).digest('hex');
+}
+
+export function readSourceWranglerConfig(path = new URL('../wrangler.jsonc', import.meta.url)) {
+  const errors = [];
+  const source = parse(readFileSync(path, 'utf8'), errors, { allowTrailingComma: true });
+  assert.equal(errors.length, 0);
+  return source;
+}
+
+export function durableObjectBindings(source = readSourceWranglerConfig()) {
+  return source.durable_objects.bindings.map(({ name, class_name }) => ({ name, class_name }));
+}
+
+export function metricsDatasetConfig(runID, source = readSourceWranglerConfig()) {
+  assert.equal(source.analytics_engine_datasets?.length, 1);
+  const [{ binding }] = source.analytics_engine_datasets;
+  return { binding, dataset: `session_sync_${runID.replaceAll('-', '_')}_loadtest_metrics` };
 }
 
 export function populationMatches(actual, expected) {
@@ -237,19 +259,9 @@ export function validateTarget(config, manifest) {
   assert.deepEqual(rendered.r2_buckets, [
     { binding: 'SESSION_SYNC_R2', bucket_name: manifest.r2Bucket },
   ]);
-  assert.deepEqual(rendered.analytics_engine_datasets, [
-    {
-      binding: 'SESSION_SYNC_METRICS',
-      dataset: `session_sync_${config.runID.replaceAll('-', '_')}_loadtest_metrics`,
-    },
-  ]);
-  assert.deepEqual(rendered.durable_objects.bindings, [
-    { name: 'SESSION_SYNC_DO', class_name: 'SessionSyncDO' },
-    { name: 'SESSION_SYNC_TENANT_DO', class_name: 'SessionSyncTenantDO' },
-    { name: 'SESSION_RELAY_DO', class_name: 'SessionRelayDO' },
-    { name: 'SESSION_PRESENCE_DO', class_name: 'SessionPresenceDO' },
-    { name: 'SESSION_NOTIFICATIONS_DO', class_name: 'SessionNotificationsDO' },
-  ]);
+  const expectedDurableObjectBindings = durableObjectBindings();
+  assert.deepEqual(rendered.analytics_engine_datasets, [metricsDatasetConfig(config.runID)]);
+  assert.deepEqual(rendered.durable_objects.bindings, expectedDurableObjectBindings);
   assert.equal(rendered.secrets_store_secrets.length, 3);
   assertRequiredStagingSecretBindings(rendered.secrets_store_secrets.map(secret => secret.binding));
   assert(
@@ -279,12 +291,12 @@ export function validateTarget(config, manifest) {
     inventory.checkedAt <= manifest.resourceCreatedAt &&
       manifest.resourceCreatedAt - inventory.checkedAt <= 900000
   );
-  assert.equal(manifest.namespaces.length, 5);
+  assert.equal(manifest.namespaces.length, expectedDurableObjectBindings.length);
   assert.deepEqual(
     manifest.namespaces.map(row => row.id).sort(),
     [...manifest.namespaceIDs].sort()
   );
-  assert.equal(new Set(manifest.namespaceIDs).size, 5);
+  assert.equal(new Set(manifest.namespaceIDs).size, expectedDurableObjectBindings.length);
   assert.deepEqual(
     manifest.namespaces.map(row => row.binding).sort(),
     rendered.durable_objects.bindings.map(row => row.name).sort()
@@ -367,7 +379,13 @@ export function event(s, sequence, scheduled, sent) {
   assert.equal(Buffer.byteLength(JSON.stringify(body)), 512);
   return { channel: 'events', type, body };
 }
-export function grant(s, secret, environment, organizationID, ttlSeconds = 300) {
+export function grant(
+  s,
+  secret,
+  environment,
+  organizationID,
+  ttlSeconds = sessionGrantDefaultTTLSeconds
+) {
   return signSessionGrant({
     subject: s.user,
     tenant: organizationID
@@ -440,7 +458,7 @@ export class Pending {
 }
 
 export function limiterConfig(runID) {
-  assert(/^[a-z0-9-]{3,32}$/.test(runID));
+  assert(runIDPattern.test(runID));
   // Five adjacent IDs in the positive signed-31-bit range; inventory still refuses collisions.
   const base = 1000000000 + (Number.parseInt(sha256(runID).slice(0, 8), 16) % 143435456) * 8;
   return rateLimitPolicies.map(({ name, limit, period }, index) => ({

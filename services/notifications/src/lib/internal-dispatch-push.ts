@@ -14,6 +14,7 @@ import {
 
 import {
   DEFAULT_USER_NOTIFICATION_PREFERENCES,
+  isPushDataPreferenceEnabled,
   type UserNotificationPreferences,
 } from './cloud-agent-session-push';
 import { classifyDispatchError } from './dispatch-error';
@@ -193,21 +194,6 @@ function buildDispatchInput(userId: string, input: InternalDispatchRequest): Dis
   }
 }
 
-function categoryEnabled(
-  prefs: UserNotificationPreferences,
-  kind: Exclude<InternalDispatchRequest['kind'], 'agent_briefing' | 'account_security'>
-): boolean {
-  switch (kind) {
-    case 'low_balance':
-      return prefs.balanceAlertsEnabled;
-    case 'spend_alert':
-      return prefs.spendAlertsEnabled;
-    case 'security_finding':
-    case 'security_lifecycle':
-      return prefs.securityFindingsEnabled;
-  }
-}
-
 /** Narrow DO outcomes that cannot occur with null presence / no rate limit. */
 function mapOutcome(kind: DispatchPushOutcome['kind']): PerRecipientResult['outcome'] {
   if (kind === 'suppressed_presence' || kind === 'suppressed_rate_limit') {
@@ -289,15 +275,15 @@ export async function dispatchInternalPushCore(
 
   const results = await Promise.allSettled(
     recipients.map(async (userId): Promise<Omit<PerRecipientResult, 'userId'>> => {
+      const dispatchInput = buildDispatchInput(userId, input);
       if (kind !== 'account_security') {
         const prefs = preferences?.get(userId) ?? DEFAULT_USER_NOTIFICATION_PREFERENCES;
-        if (!categoryEnabled(prefs, kind)) {
+        if (!isPushDataPreferenceEnabled(prefs, dispatchInput.push.data)) {
           return { outcome: 'suppressed_preference' };
         }
       }
 
       const stub = deps.getRecipientDOStub(userId);
-      const dispatchInput = buildDispatchInput(userId, input);
       const outcome = await stub.dispatchPush(dispatchInput);
       if (outcome.kind === 'failed') {
         const reason = classifyDispatchError(outcome.error);

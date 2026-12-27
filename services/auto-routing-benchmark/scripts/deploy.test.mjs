@@ -97,6 +97,11 @@ function packageCopy(t) {
       mkdirSync(dirname(join(root, to)), { recursive: true });
       renameSync(join(root, from), join(root, to));
     },
+    write(file, content) {
+      const path = join(root, file);
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, content);
+    },
   };
 }
 
@@ -885,7 +890,7 @@ describe('deploy', { concurrency: DEPLOY_CONCURRENCY }, () => {
       assert.equal(state.count('deploy_containers_configured'), 2);
 
       copy.edit('wrangler.jsonc', text =>
-        text.replace('"max_instances": 250', '"max_instances": 249')
+        text.replace('"instance_type": "standard-2"', '"instance_type": "standard-1"')
       );
       const configChanged = await deploy();
       assert.notEqual(configChanged, serverChanged);
@@ -1004,6 +1009,108 @@ describe('deploy', { concurrency: DEPLOY_CONCURRENCY }, () => {
       released(state);
     }
   );
+
+  test(
+    'reads the D1 binding and migrations directory from wrangler.jsonc',
+    { timeout: 45_000 },
+    async t => {
+      const state = fixture(t);
+      const copy = packageCopy(t);
+      copy.move('migrations', 'db/migrations');
+      copy.edit('wrangler.jsonc', text => {
+        const binding = text.replace('"binding": "BENCH_DB"', '"binding": "RENAMED_DB"');
+        assert.notEqual(binding, text, 'wrangler.jsonc still has the original D1 binding');
+        const migrations = binding.replace(
+          '"migrations_dir": "migrations"',
+          '"migrations_dir": "db/migrations"'
+        );
+        assert.notEqual(
+          migrations,
+          binding,
+          'wrangler.jsonc still has the original migrations_dir'
+        );
+        return migrations;
+      });
+      const first = await state.start([], {}, copy.script);
+      assert.equal(first.code, 0, first.stdout + first.stderr);
+      assert.equal(state.count('migrations'), 1);
+      assert.equal(state.count('unguarded_migrations'), 0);
+
+      copy.write('db/migrations/9999_pending.sql', 'CREATE TABLE pending_custom (id INTEGER);');
+      const result = await state.start([], {}, copy.script);
+      assert.equal(result.code, 0, result.stdout + result.stderr);
+      assert.equal(state.count('acquire'), 2);
+      assert.equal(state.count('migrations'), 2);
+      assert.equal(state.count('drainless_deploy'), 0);
+      assert.equal(state.count('unguarded_migrations'), 0);
+      assert.ok(
+        diagnostics(result).some(
+          row => row.event === 'benchmark_deploy_migrations_pending' && row.pending === 1
+        )
+      );
+      released(state);
+    }
+  );
+
+  for (const [name, mutate] of [
+    ['missing', text => text.replace(/"d1_databases": \[[\s\S]*?\n {2}\],\n/, '')],
+    ['empty', text => text.replace(/"d1_databases": \[[\s\S]*?\n {2}\],/, '"d1_databases": [],')],
+    [
+      'multi-entry',
+      text =>
+        text.replace(
+          '"d1_databases": [',
+          '"d1_databases": [\n    {\n      "binding": "OTHER_DB",\n    },'
+        ),
+    ],
+    [
+      'missing-migrations-directory',
+      text => {
+        const changed = text.replace(
+          '"migrations_dir": "migrations"',
+          '"migrations_dir": "does-not-exist"'
+        );
+        assert.notEqual(changed, text);
+        return changed;
+      },
+    ],
+    [
+      'file-migrations-directory',
+      text => {
+        const changed = text.replace(
+          '"migrations_dir": "migrations"',
+          '"migrations_dir": "wrangler.jsonc"'
+        );
+        assert.notEqual(changed, text);
+        return changed;
+      },
+    ],
+    [
+      'mismatched-container-max-instances',
+      text => {
+        const changed = text.replace('"max_instances": 250', '"max_instances": 249');
+        assert.notEqual(changed, text);
+        return changed;
+      },
+    ],
+    [
+      'mismatched-queue-max-concurrency',
+      text => {
+        const changed = text.replace('"max_concurrency": 250', '"max_concurrency": 249');
+        assert.notEqual(changed, text);
+        return changed;
+      },
+    ],
+  ]) {
+    test(`rejects ${name} configuration`, async t => {
+      const state = fixture(t);
+      const copy = packageCopy(t);
+      copy.edit('wrangler.jsonc', mutate);
+      const result = await state.start([], {}, copy.script);
+      failed(result, 'invalid_configuration');
+      assert.equal(state.count('migrations'), 0);
+    });
+  }
 
   test(
     'drains under the lease when a migration is pending even though container inputs are unchanged',

@@ -102,19 +102,13 @@ export async function POST(request: Request) {
 function mapRefreshFailure(error: unknown): RefreshResult | null {
   if (!(error instanceof TRPCError)) return null;
   const cause = hostedWorkspacePullRequestRefreshFailureCauseSchema.safeParse(error.cause).data;
-  const mapped = cause && hostedWorkspacePullRequestRefreshFailureStatusByReason[cause.reason];
-  const status =
-    error.code === 'BAD_REQUEST'
-      ? mapped === 'no_integration'
-        ? 'no_integration'
-        : 'failed'
-      : error.code === 'TOO_MANY_REQUESTS'
-        ? mapped === 'throttled'
-          ? 'throttled'
-          : 'rate_limited'
-        : error.code === 'SERVICE_UNAVAILABLE'
-          ? 'unavailable'
-          : 'failed';
+  const status = cause
+    ? hostedWorkspacePullRequestRefreshFailureStatusByReason[cause.reason]
+    : error.code === 'TOO_MANY_REQUESTS'
+      ? 'rate_limited'
+      : error.code === 'SERVICE_UNAVAILABLE'
+        ? 'unavailable'
+        : 'failed';
   const retryable = status === 'rate_limited' || status === 'throttled' || status === 'unavailable';
   return { status, retryAt: retryable ? (cause?.retryAt ?? null) : null };
 }

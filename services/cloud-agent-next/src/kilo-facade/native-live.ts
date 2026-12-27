@@ -3,12 +3,14 @@ import {
   agentBoardSchema,
   backgroundActivityInventorySchema,
 } from '@kilocode/session-ingest-contracts';
+import { classifyDurableObjectFailure, redactErrorForLog } from '@kilocode/worker-utils';
 import type {
   ControlPlaneControlResult,
   ControlPlaneNativeOperation,
 } from '../shared/control-plane-protocol.js';
 import type {} from '../control-plane/session/session-do.js';
 import type { Env } from '../types.js';
+import { logger } from '../logger.js';
 import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
 import {
   projectPublicStructuredPaths,
@@ -221,6 +223,19 @@ export function defaultNativeLiveReader(deps: DefaultNativeLiveReaderDeps): Nati
     getSandboxSessionStub(deps.env, deps.userId, deps.cloudAgentSessionId).kiloRequest(operation);
 }
 
+export const NATIVE_LIVE_READ_FAILED_LOG_TAG = 'native_live_read_failed';
+
+function reportNativeLiveReadFailure(operation: ControlPlaneNativeOperation, error: unknown): void {
+  logger
+    .withFields({
+      logTag: NATIVE_LIVE_READ_FAILED_LOG_TAG,
+      operation: operation.name,
+      reason: classifyDurableObjectFailure(error) ?? 'unexpected',
+      ...redactErrorForLog(error),
+    })
+    .warn('Native live read RPC failed');
+}
+
 /**
  * Reads one allowlisted native operation. A stopped session returns `not_ready`
  * without waking or billing compute; the Session DO and Sandbox DO fence the
@@ -239,7 +254,8 @@ export async function readNativeLiveOperation(
   let result: ControlPlaneControlResult;
   try {
     result = await read(params.operation);
-  } catch {
+  } catch (error) {
+    reportNativeLiveReadFailure(params.operation, error);
     return {
       kind: 'failed',
       code: 'KILO_LIVE_RUNTIME_UNAVAILABLE',

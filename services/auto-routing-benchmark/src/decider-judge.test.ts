@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { OPENROUTER_SYSTEM_ONE_URL } from '@kilocode/auto-routing-contracts/classifier';
+import type * as ClassifierModule from '@kilocode/auto-routing-contracts/classifier';
+import {
+  DEFAULT_CLASSIFIER_MODEL,
+  OPENROUTER_SYSTEM_ONE_URL,
+} from '@kilocode/auto-routing-contracts/classifier';
 import { createDeciderJudge, DEFAULT_DECIDER_JUDGE_MODEL } from './decider-judge';
 
 const client = { apiKey: 'test-key', attributionHeaders: { 'X-Title': 'benchmark-test' } };
@@ -22,8 +26,21 @@ afterEach(() => {
 });
 
 describe('createDeciderJudge', () => {
-  it('pins the canonical default judge model', () => {
-    expect(DEFAULT_DECIDER_JUDGE_MODEL).toBe('typesafe/jev-1.13');
+  it('derives the default judge model from the shared classifier default', async () => {
+    expect(DEFAULT_DECIDER_JUDGE_MODEL).toBe(DEFAULT_CLASSIFIER_MODEL);
+
+    vi.resetModules();
+    vi.doMock('@kilocode/auto-routing-contracts/classifier', async importOriginal => ({
+      ...(await importOriginal<typeof ClassifierModule>()),
+      DEFAULT_CLASSIFIER_MODEL: 'synthetic/test-model',
+    }));
+    try {
+      const reloaded = await import('./decider-judge');
+      expect(reloaded.DEFAULT_DECIDER_JUDGE_MODEL).toBe('synthetic/test-model');
+    } finally {
+      vi.doUnmock('@kilocode/auto-routing-contracts/classifier');
+      vi.resetModules();
+    }
   });
 
   it('maps the System One request and probability response', async () => {

@@ -670,11 +670,26 @@ export type PlatformPublishHold = {
   pendingPairs: BenchmarkPair[];
 };
 
-function platformEntryHoldsPublish(entry: SubscriptionSnapshot[number]): boolean {
-  if (!entry.model.startsWith('~') || entry.servingPairs.length === 0) return false;
-  if (entry.resolutionError !== null) return true;
+export type PlatformPublishHoldClassification =
+  | { model: string; reason: 'resolution_error'; error: string }
+  | { model: string; reason: 'replacement_pending'; held: BenchmarkPair[] }
+  | null;
+
+/**
+ * Classifies whether a subscription entry holds routing-table publishing. A non-null
+ * resolution error (including the empty string) always wins over a moved target.
+ */
+export function classifyPlatformPublishHold(
+  entry: SubscriptionSnapshot[number]
+): PlatformPublishHoldClassification {
+  if (!entry.model.startsWith('~') || entry.servingPairs.length === 0) return null;
+  if (entry.resolutionError !== null) {
+    return { model: entry.model, reason: 'resolution_error', error: entry.resolutionError };
+  }
   const targetKeys = new Set(entry.pairs.map(benchmarkPairKey));
-  return entry.servingPairs.some(pair => !targetKeys.has(benchmarkPairKey(pair)));
+  const held = entry.servingPairs.filter(pair => !targetKeys.has(benchmarkPairKey(pair)));
+  if (held.length > 0) return { model: entry.model, reason: 'replacement_pending', held };
+  return null;
 }
 
 /**
@@ -692,8 +707,9 @@ export function platformSubscriptionPublishHold(
   const readyKeys = new Set(readyPairs.map(benchmarkPairKey));
   const claimableKeys = new Set(claimablePairs.map(benchmarkPairKey));
   for (const entry of snapshot) {
-    if (!platformEntryHoldsPublish(entry)) continue;
-    if (entry.resolutionError !== null) {
+    const hold = classifyPlatformPublishHold(entry);
+    if (!hold) continue;
+    if (hold.reason === 'resolution_error') {
       return { model: entry.model, reason: 'resolution_error', pendingPairs: [] };
     }
     const pendingPairs = entry.pairs.filter(
@@ -714,7 +730,7 @@ export async function readPlatformSubscriptionPublishHold(
   const row = await readRow(db, config.router, PLATFORM_SUBSCRIPTION_OWNER);
   if (!row) return null;
   const snapshot = StoredSnapshotSchema.parse(JSON.parse(row.snapshot)).entries;
-  const heldEntries = snapshot.filter(platformEntryHoldsPublish);
+  const heldEntries = snapshot.filter(entry => classifyPlatformPublishHold(entry) !== null);
   if (heldEntries.length === 0) return null;
   const ready = await listReadyCurrentProfilesForEntries(
     db,
@@ -753,7 +769,7 @@ export async function servingSubscriptionSnapshot(
       .map(entry => benchmarkPairKey({ model: entry.model, variant: entry.variant || null }))
   );
   const promoted = snapshot.map(entry => {
-    if (entry.resolutionError || entry.pairs.length === 0) return entry;
+    if (entry.resolutionError !== null || entry.pairs.length === 0) return entry;
     const targetKeys = new Set(entry.pairs.map(benchmarkPairKey));
     const readyPairs = entry.pairs.filter(pair => readyKeys.has(benchmarkPairKey(pair)));
     // A serving pair leaves only once its replacement is ready: the whole new target set,

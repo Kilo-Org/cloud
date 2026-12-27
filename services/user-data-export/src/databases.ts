@@ -6,7 +6,12 @@ import {
 } from '@kilocode/db/user-data-export-file';
 import {
   USER_DATA_EXPORT_ACTIVE_STATUS_SQL,
+  USER_DATA_EXPORT_ARCHIVE_FILENAME,
+  USER_DATA_EXPORT_LEASED_STATUS_SQL,
   USER_DATA_EXPORT_MAX_EMAIL_ATTEMPTS,
+  USER_DATA_EXPORT_MAX_LEASE_ATTEMPTS,
+  USER_DATA_EXPORT_OBJECT_KEY_PREFIX,
+  userDataExportObjectKey,
   type UserDataExportStatus,
 } from '@kilocode/worker-uts-auth';
 import { sql, type SQL } from 'drizzle-orm';
@@ -27,12 +32,21 @@ export type PendingOutboxClaim = OutboxClaim & { export_id: string; generation: 
 // available_at is the retry time or the current dispatch lease deadline. Keep updated_at
 // monotonic across every update so its exact PostgreSQL value fences older producers.
 const nextOutboxVersion = sql`GREATEST(clock_timestamp(), outbox.updated_at + interval '1 microsecond')`;
+const nextRetryAt = sql`now() + make_interval(
+  secs => LEAST(3600, 30 * power(2, LEAST(attempt_count, 7)))::integer
+)`;
 const activeStatusesSql = sql.raw(USER_DATA_EXPORT_ACTIVE_STATUS_SQL);
+const leasedStatusesSql = sql.raw(USER_DATA_EXPORT_LEASED_STATUS_SQL);
 
 function liveOutboxClaim(claim: OutboxClaim) {
   return sql`outbox.id = ${claim.id} AND outbox.updated_at = ${claim.version}
     AND outbox.sent_at IS NULL AND outbox.available_at > clock_timestamp()`;
 }
+
+const archiveObjectKeyPrefixSql = sql.raw(
+  `'${USER_DATA_EXPORT_OBJECT_KEY_PREFIX.replaceAll("'", "''")}'`
+);
+const archiveFilenameSql = sql.raw(`'${USER_DATA_EXPORT_ARCHIVE_FILENAME.replaceAll("'", "''")}'`);
 
 /**
  * Fails exports and queues their archive keys for deletion in one statement.
@@ -45,7 +59,7 @@ function failAndScheduleObjectDeletion(failExports: SQL): SQL {
   return sql`
     WITH failed AS (${failExports} RETURNING id)
     INSERT INTO user_data_export_object_deletions (object_key, available_at)
-    SELECT 'exports/' || failed.id::text || '/kilo-data-export.jsonl.gz', now()
+    SELECT ${archiveObjectKeyPrefixSql} || failed.id::text || '/' || ${archiveFilenameSql}, now()
     FROM failed
     ON CONFLICT (object_key) DO UPDATE
     SET available_at = LEAST(user_data_export_object_deletions.available_at, now()),
@@ -148,7 +162,7 @@ export function createStateDb(binding: HyperdriveBinding) {
           SELECT EXISTS (SELECT 1 FROM user_data_exports WHERE id = ${input.exportId}) AS export_exists
         ), cleanup AS (
           INSERT INTO user_data_export_object_deletions (object_key, multipart_upload_id)
-          SELECT ${`exports/${input.exportId}/kilo-data-export.jsonl.gz`}, ${input.multipartUploadId}
+          SELECT ${userDataExportObjectKey(input.exportId)}, ${input.multipartUploadId}
           WHERE NOT EXISTS (SELECT 1 FROM attached)
             AND NOT (SELECT export_exists FROM existing)
           ON CONFLICT (object_key) DO UPDATE
@@ -270,7 +284,7 @@ export function createStateDb(binding: HyperdriveBinding) {
             last_error_redacted = ${input.redactedMessage}, lease_token = NULL,
             lease_expires_at = NULL, updated_at = now()
           WHERE id = ${input.exportId} AND dispatch_generation = ${input.generation}
-            AND status IN ('processing', 'finalizing') AND lease_token = ${input.leaseToken}
+            AND status IN (${leasedStatusesSql}) AND lease_token = ${input.leaseToken}
         `)
       );
     },
@@ -356,9 +370,7 @@ export function createStateDb(binding: HyperdriveBinding) {
         UPDATE user_data_export_outbox outbox
         SET
           attempt_count = attempt_count + 1,
-          available_at = now() + make_interval(
-            secs => LEAST(3600, 30 * power(2, LEAST(attempt_count, 7)))::integer
-          ),
+          available_at = ${nextRetryAt},
           updated_at = ${nextOutboxVersion}
         WHERE ${liveOutboxClaim(claim)}
       `);
@@ -381,9 +393,7 @@ export function createStateDb(binding: HyperdriveBinding) {
         UPDATE user_data_export_outbox outbox
         SET
           attempt_count = attempt_count + 1,
-          available_at = now() + make_interval(
-            secs => LEAST(3600, 30 * power(2, LEAST(attempt_count, 7)))::integer
-          ),
+          available_at = ${nextRetryAt},
           updated_at = ${nextOutboxVersion}
         FROM unnest(${sql.param(claims.map(claim => claim.id))}::uuid[], ${sql.param(claims.map(claim => claim.version))}::timestamptz[]) AS claimed(id, version)
         WHERE outbox.id = claimed.id
@@ -408,7 +418,7 @@ export function createStateDb(binding: HyperdriveBinding) {
         UPDATE user_data_exports
         SET status = 'queued', lease_token = NULL, lease_expires_at = NULL, updated_at = now()
         WHERE id = ${exportId} AND dispatch_generation = ${generation}
-          AND status IN ('processing', 'finalizing') AND lease_token = ${leaseToken}
+          AND status IN (${leasedStatusesSql}) AND lease_token = ${leaseToken}
       `);
     },
     async reconcile(): Promise<void> {
@@ -418,7 +428,8 @@ export function createStateDb(binding: HyperdriveBinding) {
           SET status = 'failed', failure_code = 'processing_attempts_exhausted',
             last_error_redacted = 'The export could not be completed after multiple attempts.',
             lease_token = NULL, lease_expires_at = NULL, updated_at = now()
-          WHERE status IN ('processing', 'finalizing') AND attempt_count >= 5
+          WHERE status IN (${leasedStatusesSql})
+            AND attempt_count >= ${USER_DATA_EXPORT_MAX_LEASE_ATTEMPTS}
             AND lease_expires_at < now()
         `)
       );
@@ -426,7 +437,8 @@ export function createStateDb(binding: HyperdriveBinding) {
         WITH stale AS (
           UPDATE user_data_exports
           SET status = 'queued', lease_token = NULL, lease_expires_at = NULL, updated_at = now()
-          WHERE status IN ('processing', 'finalizing') AND attempt_count < 5
+          WHERE status IN (${leasedStatusesSql})
+            AND attempt_count < ${USER_DATA_EXPORT_MAX_LEASE_ATTEMPTS}
             AND lease_expires_at < now()
           RETURNING id, dispatch_generation
         )
@@ -492,9 +504,7 @@ export function createStateDb(binding: HyperdriveBinding) {
       await db.execute(sql`
         UPDATE user_data_export_object_deletions
         SET attempt_count = attempt_count + 1,
-          available_at = now() + make_interval(
-            secs => LEAST(3600, 30 * power(2, LEAST(attempt_count, 7)))::integer
-          ),
+          available_at = ${nextRetryAt},
           updated_at = now()
         WHERE object_key = ${objectKey}
       `);
@@ -511,9 +521,7 @@ export function createStateDb(binding: HyperdriveBinding) {
       await db.execute(sql`
         UPDATE user_data_export_object_deletions
         SET attempt_count = attempt_count + 1,
-          available_at = now() + make_interval(
-            secs => LEAST(3600, 30 * power(2, LEAST(attempt_count, 7)))::integer
-          ),
+          available_at = ${nextRetryAt},
           updated_at = now()
         WHERE object_key = ANY(${sql.param(objectKeys)}::text[])
       `);

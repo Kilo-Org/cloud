@@ -8,6 +8,7 @@ import {
   type CloudAgentSyncAuthorizationBinding,
   type CloudAgentRunnerAuthorization,
   type HostedProducer,
+  type SessionSyncLiveRole,
 } from '@kilocode/worker-utils/cloud-agent-session-sync';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import { clientGeoContext, networkIdentity } from '@kilocode/worker-utils/client-geo';
@@ -16,6 +17,8 @@ import type { Principal } from './protocol';
 import { jsonResponse } from './metrics';
 import { clientGeoHashKey, type SessionSyncSecretsEnv } from './secrets';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
+
+import { RETRY_AFTER } from './http-error';
 
 export type CloudAgentUploadEnv = Partial<SessionSyncSecretsEnv> & {
   CLOUD_AGENT_SYNC_AUTH?: CloudAgentSyncAuthorizationBinding;
@@ -84,7 +87,7 @@ function failure(status: number, code: string, message: string): Response {
       status,
       headers: {
         'Cache-Control': 'no-store',
-        ...(status === 503 ? { 'Retry-After': '3' } : {}),
+        ...(status === 503 ? { 'Retry-After': RETRY_AFTER.service_overloaded } : {}),
       },
     }
   );
@@ -248,7 +251,7 @@ export async function authorizeCloudAgentPresenceRunner(
   request: Request,
   env: CloudAgentUploadEnv,
   handle: string,
-  role: 'viewer' | 'runner' | 'controller',
+  role: SessionSyncLiveRole,
   ctx?: SecretsExecutionContext
 ): Promise<
   | {

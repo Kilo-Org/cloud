@@ -67,6 +67,14 @@ jobs:
         uses: actions/cache@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
         with:
           path: ${{ runner.temp }}/trufflehog-bin
+          # Recheck literal diagnostics in the scanner source on every version change:
+          # "finished scanning", "encountered errors during scan", "error handling binary file"
+          # (exit status, signal:, error running git cat-file:, error starting git cat-file:,
+          # git cat-file timeout, context deadline exceeded, context canceled),
+          # "Error waiting for git command to complete.",
+          # "failed to parse Git input. Recovering at the latest commit or diff...",
+          # "Failed to parse BinaryFileLine", "Failed to parse ToFileLine",
+          # "failed to write to diff" and "failed to finalize diff".
           key: trufflehog-3.93.0-${{ runner.os }}-${{ runner.arch }}
 
       - name: Install native TruffleHog binary
@@ -74,37 +82,60 @@ jobs:
         run: |
           set -euo pipefail
           bin_dir="$RUNNER_TEMP/trufflehog-bin"
-          if command -v trufflehog >/dev/null 2>&1 && trufflehog --version 2>&1 | grep -q '3\.93\.0'; then
-            exit 0
-          fi
-          if [ -x "$bin_dir/trufflehog" ] && "$bin_dir/trufflehog" --version 2>&1 | grep -q '3\.93\.0'; then
-            echo "$bin_dir" >> "$GITHUB_PATH"
-            exit 0
+          binary="$bin_dir/trufflehog"
+          if ! sha256sum </dev/null >/dev/null 2>&1; then
+            echo '::error::sha256sum is required to verify TruffleHog' >&2
+            exit 1
           fi
           arch=$(uname -m)
           case "$arch" in
             x86_64|amd64)
               asset="trufflehog_3.93.0_linux_amd64.tar.gz"
               sha256="7e8f989913207141e4c6aa9c5596419cde1ac5d89f10662cc39939ae17c979ea"
+              binary_sha256="f6e1f9e4933330aee6c1f67e0db1fc5483b369053e63150ba69a79ded2b60f4f"
               ;;
             aarch64|arm64)
               asset="trufflehog_3.93.0_linux_arm64.tar.gz"
               sha256="bc99f0d867d4f1780371a4755f421332104ed21eef993cdbcbffea1d92e758e9"
+              binary_sha256="8fb49ce28834576ee5fe4eb13e7d419a8beed099d762bacfa1628c4ecce0942f"
               ;;
             *)
               echo "::error::Unsupported architecture: $arch" >&2
               exit 1
               ;;
           esac
+          verified_binary() {
+            [[ -f "$1" && -x "$1" ]] &&
+              printf '%s  %s\n' "$binary_sha256" "$1" | sha256sum --check --status -
+          }
+          if verified_binary "$binary"; then
+            echo "$bin_dir" >> "$GITHUB_PATH"
+            exit 0
+          fi
+          if [[ -f "$binary" && -x "$binary" ]]; then
+            echo '::warning::Cached TruffleHog executable checksum mismatch; removing the local copy' >&2
+          fi
+          rm -f -- "$binary"
+          if verified_binary "$(type -P trufflehog || true)"; then
+            exit 0
+          fi
           mkdir -p "$bin_dir"
           tmp_tar="$RUNNER_TEMP/$asset"
-          curl -fsSL --retry 3 --retry-all-errors \
+          if ! curl -fsSL --retry 3 --retry-all-errors \
             "https://github.com/trufflesecurity/trufflehog/releases/download/v3.93.0/$asset" \
-            -o "$tmp_tar"
+            -o "$tmp_tar" 2>/dev/null; then
+            echo '::error::TruffleHog release archive download failed' >&2
+            exit 1
+          fi
           printf '%s  %s\n' "$sha256" "$tmp_tar" | sha256sum -c -
           tar -xzf "$tmp_tar" -C "$bin_dir" trufflehog
           rm -f "$tmp_tar"
-          chmod +x "$bin_dir/trufflehog"
+          chmod +x "$binary"
+          if ! verified_binary "$binary"; then
+            rm -f -- "$binary"
+            echo '::error::TruffleHog executable checksum mismatch'
+            exit 1
+          fi
           echo "$bin_dir" >> "$GITHUB_PATH"
 
       - name: Secret Scanning (full history schedule)
@@ -112,11 +143,112 @@ jobs:
         env:
           GIT_LFS_SKIP_SMUDGE: '1'
         run: |
-          trufflehog git file://. \
-            --no-update \
-            --results=verified,unknown \
-            --fail \
-            --exclude-paths=.github/trufflehog-exclude-paths.txt
+          set -euo pipefail
+
+          [[ "$(git rev-parse --is-shallow-repository 2>/dev/null)" == false ]] ||
+            { echo '::error::Incomplete history checkout'; exit 1; }
+
+          fail() { printf '::error::%s\n' "$1"; exit 1; }
+
+          # Git wait failures are only logged at verbosity 2. Never forward diagnostic text.
+          status=0
+          counts=$(
+            trufflehog git file://. \
+              --no-update \
+              --json \
+              --log-level=2 \
+              --results=verified,unknown \
+              --fail-on-scan-errors \
+              --exclude-paths=.github/trufflehog-exclude-paths.txt \
+              2>&1 >/dev/null |
+            jq -neRr '
+              def count: type == "number" and . >= 0 and isfinite and . == floor;
+              def result:
+                if ([.chunks, .verified_secrets, .unverified_secrets] | all(count) | not)
+                then ["invalid", 0]
+                elif .chunks == 0 then ["empty", 0]
+                else ["complete", .unverified_secrets] end;
+              def gitParseFailure:
+                . == "failed to parse Git input. Recovering at the latest commit or diff..." or
+                . == "Failed to parse BinaryFileLine" or . == "Failed to parse ToFileLine" or
+                . == "failed to write to diff" or . == "failed to finalize diff";
+              # A signalled Git child logs the same error before and after sending a full blob.
+              # Fail closed. Three offline scans of one commit and its ancestors per run saw none.
+              # The 2026-12-27 online schedule separately reported zero error records.
+              def binaryReadFailure:
+                type == "string" and
+                (contains("exit status ") or contains("signal:") or
+                 contains("error running git cat-file:") or contains("error starting git cat-file:") or
+                 contains("git cat-file timeout") or contains("context deadline exceeded") or
+                 contains("context canceled"));
+              def firstClass:
+                if startswith("{") then "object-open"
+                elif startswith("[") then "array-open"
+                elif test("^[[:alpha:]]") then "letter"
+                elif test("^[[:digit:]]") then "digit"
+                else "other" end;
+              def diagnostic:
+                . as $line
+                | (try (fromjson | {record: .}) catch {}) as $parsed
+                | if ($parsed.record | type == "object" and (.msg | type == "string"))
+                  then $parsed.record
+                  else
+                    (if ($parsed | has("record")) then "json-without-string-msg" else "plain-text" end) as $kind
+                    | "malformed diagnostic: length=\($line | length) kind=\($kind) first=\($line | firstClass)"
+                  end;
+              reduce (inputs | select(test("\\S")) | diagnostic) as $r
+                ({waits: 0, binaries: 0, parses: 0, errors: 0, malformed: [],
+                  scanError: false, completions: 0, verified: false};
+                 if ($r | type) == "string" then .malformed += [$r]
+                 else
+                   if $r.level == "error" then
+                     .errors += 1
+                     | if $r.msg == "encountered errors during scan" then .scanError = true
+                       elif $r.msg == "error handling binary file" and ($r.error | binaryReadFailure)
+                       then .binaries += 1
+                       elif ($r.msg | gitParseFailure) then .parses += 1
+                       else . end
+                   else . end
+                   | if $r.msg == "Error waiting for git command to complete." then .waits += 1
+                     elif $r.msg == "finished scanning" then
+                       .completions += 1 | .result = ($r | result)
+                       | .verified = (.verified or (($r.verified_secrets | count) and $r.verified_secrets > 0))
+                     else . end
+                 end)
+              | ([.verified, .waits, .binaries, .parses, .errors, (.malformed | length),
+                  .scanError, .completions, .result[]?] | @tsv), .malformed[]
+            ' 2>/dev/null
+          ) || status=$?
+
+          [[ -n "$counts" ]] || fail 'could not parse scanner diagnostics'
+          IFS=$'\t' read -r verified waits binaries parses errors malformed \
+            scan_error completions result unknown <<< "$counts"
+          if [[ "$verified" == true ]]; then
+            echo '::error::Verified secret found in repository history'
+          fi
+          printf 'scanner exit status: %s\n' "$status"
+          printf 'git wait failures: %s\nscanner error records: %s\n' "$waits" "$errors"
+          printf 'git binary read failures: %s\ngit parse failures: %s\n' "$binaries" "$parses"
+          printf 'malformed scanner diagnostics: %s\n' "$malformed"
+          if (( malformed > 0 )); then
+            printf '%s\n' "${counts#*$'\n'}"
+            fail "Malformed scanner diagnostics: $malformed; contents intentionally omitted"
+          fi
+          (( waits == 0 )) || fail 'the git history read did not complete'
+          (( binaries == 0 )) || fail 'git could not read binary content'
+          (( parses == 0 )) || fail 'git history parsing did not complete'
+          [[ "$scan_error" == false ]] || fail 'the scanner reported scan errors'
+          if (( status > 128 && status <= 192 && status != 183 )); then
+            fail 'the scanner exited with a signal status'
+          fi
+          (( status == 0 )) || fail 'the scanner exited unsuccessfully'
+          (( completions > 0 )) || fail 'missing completion record'
+          (( completions == 1 )) || fail 'repeated completion record'
+          [[ "$result" != invalid ]] || fail 'invalid completion counts'
+          [[ "$result" != empty ]] || fail 'zero chunks scanned'
+
+          printf 'Unknown results: %s\n' "$unknown"
+          [[ "$verified" == false ]] || exit 183
 
       - name: Secret Scanning (commit range diff)
         if: github.event_name != 'schedule' && steps.main_reuse.outputs.reused != 'true'

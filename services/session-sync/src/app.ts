@@ -25,10 +25,8 @@ import {
   overloaded,
 } from './overload';
 import {
-  ERROR_STATUS,
   LIMITS,
   decodeCursor,
-  errorBody,
   fail,
   hashSchema,
   ok,
@@ -39,7 +37,8 @@ import {
   type Result,
   type SyncError,
 } from './protocol';
-import { RATE_LIMIT_RETRY_AFTER, rateLimit } from './rate-limit';
+import { failureResponse as failure } from './http-error';
+import { rateLimit } from './rate-limit';
 import { declaredLength, readRequestJson, readRequestText } from './request-body';
 import {
   diagnostic,
@@ -63,14 +62,6 @@ type C = Context<AppContext>;
 
 function json(body: unknown, status: number): Response {
   return jsonResponse(body, { status, headers: { 'cache-control': 'no-store' } });
-}
-
-function failure(error: SyncError): Response {
-  const response = json(errorBody(error), ERROR_STATUS[error.code]);
-  if (error.code === 'tenant_unavailable') response.headers.set('Retry-After', '60');
-  if (error.code === 'rate_limited') response.headers.set('Retry-After', RATE_LIMIT_RETRY_AFTER);
-  if (error.code === 'service_overloaded') response.headers.set('Retry-After', '3');
-  return response;
 }
 
 function respond<T>(result: Result<T>): Response {

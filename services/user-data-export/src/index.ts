@@ -30,6 +30,7 @@ import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   RESOURCE_METADATA_PATH,
   stsFeedAuthFromEnv,
+  USER_DATA_EXPORT_ARCHIVE_CONTENT_DISPOSITION,
   type UserBearerEnv,
   type UtsUserGate,
 } from '@kilocode/worker-uts-auth';
@@ -41,7 +42,6 @@ import {
 } from './uts-route';
 
 const DOWNLOAD_EXPIRES_SECONDS = 300;
-const DOWNLOAD_CONTENT_DISPOSITION = 'attachment; filename="kilo-data-export.jsonl.gz"';
 const MAX_INTERNAL_REQUEST_BYTES = 16_384;
 
 /**
@@ -460,7 +460,7 @@ export default {
           object.r2_object_key,
           expiration.expiresIn,
           {
-            responseContentDisposition: DOWNLOAD_CONTENT_DISPOSITION,
+            responseContentDisposition: USER_DATA_EXPORT_ARCHIVE_CONTENT_DISPOSITION,
             signingTime: expiration.signedAt,
           }
         );

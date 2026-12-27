@@ -1,4 +1,8 @@
 import { describe, it, expect, jest } from '@jest/globals';
+import {
+  AUTO_ROUTING_PRODUCTION_ORIGIN,
+  AUTO_ROUTING_BENCHMARK_PRODUCTION_ORIGIN,
+} from '@kilocode/auto-routing-contracts';
 import { GATEWAY_PRODUCTION_SECRET_NAMES } from './ai-gateway/production-secret-names';
 import { resourceOriginOf, USER_DATA_EXPORT_AUDIENCE } from '@kilocode/uts-contracts';
 import { BOUNCER_STS_ORIGIN } from './bouncer/sts-auth-contract';
@@ -376,6 +380,80 @@ describe('BOUNCER_URL', () => {
       jest.dontMock(contractSpecifier);
       jest.resetModules();
     }
+  });
+});
+
+describe('AUTO_ROUTING_WORKER_URL', () => {
+  function withConfigEnv(
+    overrides: Partial<NodeJS.ProcessEnv>,
+    use: (config: typeof ConfigServer) => void
+  ): void {
+    const replacement = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      AUTO_ROUTING_WORKER_URL: undefined,
+      VERCEL_ENV: undefined,
+      VERCEL_TARGET_ENV: undefined,
+      ...overrides,
+    });
+    try {
+      jest.isolateModules(() => use(jest.requireActual('./config.server')));
+    } finally {
+      replacement.restore();
+    }
+  }
+
+  it('re-exports the canonical production origin', () => {
+    withConfigEnv({}, config => {
+      expect(config.AUTO_ROUTING_PRODUCTION_ORIGIN).toBe(AUTO_ROUTING_PRODUCTION_ORIGIN);
+      expect(config.AUTO_ROUTING_BENCHMARK_PRODUCTION_ORIGIN).toBe(
+        AUTO_ROUTING_BENCHMARK_PRODUCTION_ORIGIN
+      );
+    });
+  });
+
+  it('defaults to the canonical production origin in confirmed production', () => {
+    for (const value of [undefined, '']) {
+      withConfigEnv({ ...production, AUTO_ROUTING_WORKER_URL: value }, config => {
+        expect(config.AUTO_ROUTING_WORKER_URL).toBe(AUTO_ROUTING_PRODUCTION_ORIGIN);
+      });
+    }
+  });
+
+  it('keeps an explicit non-production URL in production', () => {
+    const explicit = 'https://auto-routing-staging.example.test';
+    withConfigEnv({ ...production, AUTO_ROUTING_WORKER_URL: explicit }, config => {
+      expect(config.AUTO_ROUTING_WORKER_URL).toBe(explicit);
+    });
+  });
+
+  describe.each(outsideProduction)('%s', (_name, env) => {
+    it('is unconfigured when unset or empty', () => {
+      for (const value of [undefined, '']) {
+        withConfigEnv({ ...env, AUTO_ROUTING_WORKER_URL: value }, config => {
+          expect(config.AUTO_ROUTING_WORKER_URL).toBe('');
+        });
+      }
+    });
+
+    it('refuses the production origin', () => {
+      for (const value of [
+        AUTO_ROUTING_PRODUCTION_ORIGIN,
+        `${AUTO_ROUTING_PRODUCTION_ORIGIN}/`,
+        'https://AUTO-ROUTING.kiloapps.io/path',
+        'https://auto-routing.kiloapps.io.',
+      ]) {
+        withConfigEnv({ ...env, AUTO_ROUTING_WORKER_URL: value }, config => {
+          expect(config.AUTO_ROUTING_WORKER_URL).toBe('');
+        });
+      }
+    });
+
+    it('keeps an explicit non-production URL exactly', () => {
+      const explicit = 'https://auto-routing-staging.example.test';
+      withConfigEnv({ ...env, AUTO_ROUTING_WORKER_URL: explicit }, config => {
+        expect(config.AUTO_ROUTING_WORKER_URL).toBe(explicit);
+      });
+    });
   });
 });
 

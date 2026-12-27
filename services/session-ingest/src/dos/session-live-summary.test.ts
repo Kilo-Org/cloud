@@ -546,22 +546,41 @@ describe('foldSessionLiveSummary', () => {
     ).toEqual(active);
   });
 
-  it('applies a busy transition by clearing the failure', () => {
-    const failed = { ...EMPTY_SESSION_LIVE_SUMMARY_STATE, failure: { kind: 'provider' as const } };
-    expect(applySessionLiveSummaryStatus(failed, 'busy').failure).toBeNull();
-  });
+  it.each(['busy', 'working', 'running'] as const)(
+    'applies a %s transition by clearing the failure',
+    status => {
+      const failed = {
+        ...EMPTY_SESSION_LIVE_SUMMARY_STATE,
+        failure: { kind: 'provider' as const },
+      };
+      expect(applySessionLiveSummaryStatus(failed, status).failure).toBeNull();
+    }
+  );
 
-  it('applies an idle transition by clearing the step and plan', () => {
+  it.each(['idle', 'failed'] as const)(
+    'applies a %s transition by clearing the step and plan',
+    status => {
+      const active = {
+        step: { verb: 'editing' as const, target: 'a.ts' },
+        plan: { done: 1, total: 2, current: 'b' },
+        changes: { files: 1, added: 1, removed: 0 },
+        failure: { kind: 'tool' as const },
+      };
+      const settled = applySessionLiveSummaryStatus(active, status);
+      expect(settled.step).toBeNull();
+      expect(settled.plan).toBeNull();
+      expect(settled.changes).toEqual({ files: 1, added: 1, removed: 0 });
+      expect(settled.failure).toEqual({ kind: 'tool' });
+    }
+  );
+
+  it('leaves the summary unchanged for other statuses', () => {
     const active = {
+      ...EMPTY_SESSION_LIVE_SUMMARY_STATE,
       step: { verb: 'editing' as const, target: 'a.ts' },
-      plan: { done: 1, total: 2, current: 'b' },
-      changes: { files: 1, added: 1, removed: 0 },
-      failure: null,
+      failure: { kind: 'provider' as const },
     };
-    const idle = applySessionLiveSummaryStatus(active, 'idle');
-    expect(idle.step).toBeNull();
-    expect(idle.plan).toBeNull();
-    expect(idle.changes).toEqual({ files: 1, added: 1, removed: 0 });
+    expect(applySessionLiveSummaryStatus(active, 'question')).toBe(active);
   });
 
   it('reports a visible change only when a drawn field moves', () => {

@@ -184,6 +184,71 @@ describe('session card layout: states', () => {
     expect(shown).not.toContain('Reading auth.ts');
   });
 
+  it('parses PostgreSQL and date-only timestamps and omits invalid date-only values', () => {
+    const today = new Date(NOW);
+    const month = String(today.getMonth() + 1).padStart(2, '0');
+    const day = String(today.getDate()).padStart(2, '0');
+    const localDateOnly = `${today.getFullYear()}-${month}-${day}`;
+    const hasTimeText = (state: State, environment = ENVIRONMENT) =>
+      collect(render(state, environment).banner).some(
+        item => item.kind === 'Text' && item.props.dateStyle === 'time'
+      );
+    const postgres = render(
+      {
+        ...BASE,
+        statusKind: 'idle',
+        statusSince: '2026-10-12 10:00:00.000+00',
+        updatedAt: '2026-10-12 10:00:00.000+00',
+      },
+      { colorScheme: 'light', isStale: true }
+    ).banner;
+    expect(texts(postgres)).toContain('Last known ·');
+    expect(
+      collect(postgres).some(item => item.kind === 'Text' && item.props.dateStyle === 'time')
+    ).toBe(true);
+    expect(
+      hasTimeText({
+        ...BASE,
+        statusKind: 'scheduled',
+        scheduledAt: '2026-10-12 11:00:00.000+00',
+      })
+    ).toBe(true);
+    expect(hasTimeText({ ...BASE, statusKind: 'idle', statusSince: localDateOnly })).toBe(true);
+    const invalid = texts(
+      render({ ...BASE, statusKind: 'scheduled', scheduledAt: '2026-02-30' }).banner
+    );
+    const missing = texts(
+      render({ ...BASE, statusKind: 'scheduled', scheduledAt: undefined }).banner
+    );
+    expect(invalid).toEqual(missing);
+  });
+
+  it('treats malformed non-string timestamps as unusable instead of throwing', () => {
+    const malformed = texts(
+      render({
+        ...BASE,
+        statusKind: 'scheduled',
+        statusSince: 1_750_000_000_000 as unknown as string,
+        updatedAt: 1_750_000_000_000 as unknown as string,
+        lastActivityAt: 1_750_000_000_000 as unknown as string,
+        startedAt: 1_750_000_000_000 as unknown as string,
+        scheduledAt: { bad: true } as unknown as string,
+      }).banner
+    );
+    const missing = texts(
+      render({
+        ...BASE,
+        statusKind: 'scheduled',
+        statusSince: undefined,
+        updatedAt: undefined,
+        lastActivityAt: undefined,
+        startedAt: undefined,
+        scheduledAt: undefined,
+      }).banner
+    );
+    expect(malformed).toEqual(missing);
+  });
+
   it('names the state time of a scheduled and a finished card once', () => {
     const times = (state: State) =>
       collect(render(state).banner).filter(item => item.props.dateStyle === 'time');

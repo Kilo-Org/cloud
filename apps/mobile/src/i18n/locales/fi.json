@@ -5023,7 +5023,10 @@
       "myUsageNotice": "Katselet omaa käyttöäsi organisaatiossa {{organization}}.",
       "thisOrganization": "tämä organisaatio",
       "viewOrgWide": "Näytä koko organisaation käyttö"
-    }
+    },
+    "topProjects": "Käytetyimmät projektit",
+    "topUsers": "Käytetyimmät käyttäjät",
+    "unattributed": "Kohdistamaton"
   },
   "integrations": {
     "title": "Integraatiot",

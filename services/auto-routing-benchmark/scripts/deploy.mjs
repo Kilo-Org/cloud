@@ -12,10 +12,10 @@ import {
   DISPATCH_LEASE_ID,
   OPERATOR_PAUSE_PREFIX,
 } from '../src/scheduler-dispatch-lock.js';
+import { BENCHMARK_CONTAINER_BUDGET } from '../node_modules/@kilocode/auto-routing-contracts/src/benchmark-budget.mjs';
 
 const directory = fileURLToPath(new URL('..', import.meta.url));
 const config = fileURLToPath(new URL('../wrangler.jsonc', import.meta.url));
-const migrationsDirectory = fileURLToPath(new URL('../migrations/', import.meta.url));
 const token = randomUUID();
 const abort = new AbortController();
 const startedAt = Date.now();
@@ -177,6 +177,18 @@ const occupancyRows = z
   )
   .length(1);
 const appliedMigrationRows = z.array(z.object({ name: z.string() }));
+const queueProducer = z
+  .object({
+    binding: z.string().min(1),
+    queue: z.string().min(1),
+  })
+  .passthrough();
+const queueConsumer = z
+  .object({
+    queue: z.string().min(1),
+    max_concurrency: z.number().int().positive(),
+  })
+  .passthrough();
 const workerConfig = z.object({
   name: z.string().min(1),
   containers: z
@@ -187,10 +199,27 @@ const workerConfig = z.object({
           name: z.string().min(1).optional(),
           image: z.string().min(1),
           image_build_context: z.string().min(1).optional(),
+          max_instances: z.number().int().positive(),
         })
         .passthrough()
     )
     .min(1),
+  d1_databases: z
+    .array(
+      z
+        .object({
+          binding: z.string().min(1),
+          migrations_dir: z.string().min(1).optional(),
+        })
+        .passthrough()
+    )
+    .length(1),
+  queues: z
+    .object({
+      producers: z.array(queueProducer),
+      consumers: z.array(queueConsumer),
+    })
+    .passthrough(),
 });
 const isoTime = z
   .string()
@@ -236,12 +265,27 @@ function filesUnder(root) {
  * `containers` configuration, each local image's Dockerfile (which may sit outside
  * its build context) and every file in that build context.
  */
-function containerInputs() {
+function loadWorkerConfig() {
   const errors = [];
   const parsed = workerConfig.safeParse(
     parseJsonc(readFileSync(config, 'utf8'), errors, { allowTrailingComma: true })
   );
   if (errors.length > 0 || !parsed.success) throw new DeploymentError('invalid_configuration');
+  const container = parsed.data.containers.find(
+    entry => entry.class_name === 'BenchRunnerContainer'
+  );
+  const jobsProducer = parsed.data.queues.producers.find(
+    producer => producer.binding === 'BENCH_QUEUE'
+  );
+  const jobsConsumer = parsed.data.queues.consumers.find(
+    consumer => consumer.queue === jobsProducer?.queue
+  );
+  if (
+    container?.max_instances !== BENCHMARK_CONTAINER_BUDGET ||
+    jobsConsumer?.max_concurrency !== BENCHMARK_CONTAINER_BUDGET
+  ) {
+    throw new DeploymentError('invalid_configuration');
+  }
   const hash = createHash('sha256').update(canonicalJson(parsed.data.containers));
   const base = dirname(config);
   const addFile = (role, file) => {
@@ -257,6 +301,14 @@ function containerInputs() {
       : dirname(image);
     for (const file of filesUnder(context)) addFile('context', file);
   }
+  const [d1] = parsed.data.d1_databases;
+  const migrationsDirectory = resolve(base, d1.migrations_dir ?? 'migrations');
+  let migrationNames;
+  try {
+    migrationNames = readdirSync(migrationsDirectory).filter(name => name.endsWith('.sql'));
+  } catch {
+    throw new DeploymentError('invalid_configuration');
+  }
   return {
     hash: hash.digest('hex'),
     applications: new Set(
@@ -264,6 +316,8 @@ function containerInputs() {
         container => container.name ?? `${parsed.data.name}-${container.class_name}`
       )
     ),
+    d1Binding: d1.binding,
+    migrationNames,
   };
 }
 
@@ -276,9 +330,9 @@ function isD1AuthPropagationError(error) {
   );
 }
 
-async function executeOnce(sql, timeoutMs, signal = abort.signal) {
+async function executeOnce(d1Binding, sql, timeoutMs, signal = abort.signal) {
   const stdout = await runWrangler(
-    ['d1', 'execute', 'BENCH_DB', '--remote', '--json', '--command', sql],
+    ['d1', 'execute', d1Binding, '--remote', '--json', '--command', sql],
     timeoutMs,
     signal,
     true
@@ -306,8 +360,8 @@ async function deploy() {
   if (commandTimeoutMs >= leaseMs / 2 || renewalMs < 1 || safetyMs < 1) {
     throw new DeploymentError('invalid_configuration');
   }
-  const inputs = containerInputs();
-  const migrationNames = readdirSync(migrationsDirectory).filter(name => name.endsWith('.sql'));
+  const inputs = loadWorkerConfig();
+  const migrationNames = inputs.migrationNames;
   let d1Ready = false;
   let d1AuthDeadline;
   const authDeadline = () => (d1AuthDeadline ??= Date.now() + authReadyTimeoutMs);
@@ -334,7 +388,7 @@ async function deploy() {
         throw lastAuthError ?? new DeploymentError('command_timeout');
       }
       try {
-        const rows = await executeOnce(sql, attemptTimeoutMs, signal);
+        const rows = await executeOnce(inputs.d1Binding, sql, attemptTimeoutMs, signal);
         d1Ready = true;
         return rows;
       } catch (error) {
@@ -383,6 +437,7 @@ async function deploy() {
     intentSet = false;
     try {
       await executeOnce(
+        inputs.d1Binding,
         `UPDATE scheduler_dispatch_lock SET token = NULL, lease_until = 0
         WHERE id = ${DEPLOY_INTENT_LEASE_ID} AND token = ${sqlString(intentToken)}`,
         commandTimeoutMs,
@@ -756,7 +811,10 @@ async function deploy() {
     await renew();
     phase = 'migrations';
     report('started');
-    await runWrangler(['d1', 'migrations', 'apply', 'BENCH_DB', '--remote'], migrationTimeoutMs);
+    await runWrangler(
+      ['d1', 'migrations', 'apply', inputs.d1Binding, '--remote'],
+      migrationTimeoutMs
+    );
     report('completed');
     await renew();
     phase = 'deploy';
@@ -804,6 +862,7 @@ async function deploy() {
       phase = 'release';
       try {
         const rows = await executeOnce(
+          inputs.d1Binding,
           `UPDATE scheduler_dispatch_lock SET token = NULL, lease_until = 0
           WHERE id = ${DISPATCH_LEASE_ID} AND token = '${token}' RETURNING id`,
           commandTimeoutMs,

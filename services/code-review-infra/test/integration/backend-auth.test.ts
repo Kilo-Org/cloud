@@ -1,5 +1,5 @@
 import { env } from 'cloudflare:test';
-import { STS_ISSUERS } from '@kilocode/sts-contracts';
+import { CODE_REVIEW_PRODUCTION_ORIGIN, STS_ISSUERS } from '@kilocode/sts-contracts';
 import { resetInternalAuthObservation } from '@kilocode/worker-utils/internal-auth-observation';
 import { Hono } from 'hono';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -21,7 +21,7 @@ import {
 const ISSUER = STS_ISSUERS.production;
 const JWKS_URL = `${ISSUER}/.well-known/jwks.json`;
 const SECRET = 'synthetic-backend-token';
-const ORIGIN = 'https://kilo-code-review-worker.engineering-e11.workers.dev';
+const ORIGIN = CODE_REVIEW_PRODUCTION_ORIGIN;
 const METADATA_URL = `${ORIGIN}/.well-known/oauth-protected-resource`;
 const ROUTE_NAMES: readonly ReviewRouteName[] = ['dispatch', 'statusRead', 'cancel', 'retryFresh'];
 

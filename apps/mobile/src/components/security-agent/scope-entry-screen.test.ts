@@ -474,6 +474,17 @@ describe('ScopeEntryScreen organization access', () => {
     expect(host(root, 'PlatformErrorScreen')).toHaveLength(0);
   });
 
+  it('shows the no-access state when only the repository count query is denied', async () => {
+    configData.isEnabled = true;
+    deniedProcedures = new Set(['getRepositoryCount']);
+    const root = await mount('org_123');
+    expect(host(root, 'ScopeAccessDeniedScreen')).toHaveLength(1);
+    expect(host(root, 'ScopeAccessDeniedScreen')[0]?.props.kind).toBe('denied');
+    expect(host(root, 'DashboardScreen')).toHaveLength(0);
+    expect(host(root, 'SecurityAgentSetup')).toHaveLength(0);
+    expect(host(root, 'PlatformErrorScreen')).toHaveLength(0);
+  });
+
   it('shows the organization landing again when Retry finds access restored', async () => {
     permissionData = { hasIntegration: true, hasPermissions: true, reauthorizeUrl: null };
     configData.isEnabled = true;

@@ -5023,7 +5023,10 @@
       "myUsageNotice": "Nakikita mo ang sarili mong paggamit sa {{organization}}.",
       "thisOrganization": "organisasyong ito",
       "viewOrgWide": "Tingnan ang paggamit sa buong organisasyon"
-    }
+    },
+    "topProjects": "Nangungunang mga proyekto",
+    "topUsers": "Nangungunang mga user",
+    "unattributed": "Hindi nakatalaga"
   },
   "integrations": {
     "title": "Mga Integration",

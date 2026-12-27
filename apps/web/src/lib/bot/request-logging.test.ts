@@ -1,10 +1,10 @@
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   createBotRequest as createBotRequestRow,
-  markBotRequestCloudAgentSessionTerminal,
+  markBotRequestCloudAgentSessionTerminalStrict,
   recordBotRequestCloudAgentSession,
-  recordBotRequestCloudAgentSessionResult,
-  recordBotRequestCloudAgentSessionResultError,
+  recordBotRequestCloudAgentSessionResultErrorStrict,
+  recordBotRequestCloudAgentSessionResultStrict,
 } from '@/lib/bot/request-logging';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
@@ -198,7 +198,7 @@ describe('bot request logging', () => {
       cloudAgentSessionId,
     });
 
-    await markBotRequestCloudAgentSessionTerminal({
+    await markBotRequestCloudAgentSessionTerminalStrict({
       botRequestId,
       cloudAgentSessionId,
       status: 'failed',
@@ -234,13 +234,13 @@ describe('bot request logging', () => {
       spawnGroupId,
       cloudAgentSessionId,
     });
-    await recordBotRequestCloudAgentSessionResultError({
+    await recordBotRequestCloudAgentSessionResultErrorStrict({
       botRequestId,
       cloudAgentSessionId,
       errorMessage: 'previous fetch error',
     });
 
-    await recordBotRequestCloudAgentSessionResult({
+    await recordBotRequestCloudAgentSessionResultStrict({
       botRequestId,
       cloudAgentSessionId,
       finalMessage: 'final assistant message',
@@ -272,7 +272,7 @@ describe('bot request logging', () => {
       cloudAgentSessionId,
     });
 
-    await markBotRequestCloudAgentSessionTerminal({
+    await markBotRequestCloudAgentSessionTerminalStrict({
       botRequestId,
       cloudAgentSessionId,
       status: 'completed',
@@ -294,7 +294,7 @@ describe('bot request logging', () => {
     expect(new Date(row.final_message_fetched_at ?? '').toISOString()).toBe(fetchedAt);
     expect(row.final_message_error).toBeNull();
 
-    await markBotRequestCloudAgentSessionTerminal({
+    await markBotRequestCloudAgentSessionTerminalStrict({
       botRequestId,
       cloudAgentSessionId,
       status: 'completed',
@@ -325,13 +325,13 @@ describe('bot request logging', () => {
       spawnGroupId,
       cloudAgentSessionId,
     });
-    await recordBotRequestCloudAgentSessionResult({
+    await recordBotRequestCloudAgentSessionResultStrict({
       botRequestId,
       cloudAgentSessionId,
       finalMessage: 'stale final message',
     });
 
-    await recordBotRequestCloudAgentSessionResultError({
+    await recordBotRequestCloudAgentSessionResultErrorStrict({
       botRequestId,
       cloudAgentSessionId,
       errorMessage: 'x'.repeat(4100),

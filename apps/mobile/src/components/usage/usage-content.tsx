@@ -1,5 +1,5 @@
 /* eslint-disable max-lines -- the usage dashboard owns its totals, chart, breakdown and dimension filters */
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
@@ -48,6 +48,8 @@ import {
 } from './usage-filters';
 import { UsageFiltersBar } from './usage-filters-bar';
 import { formatUsageCost, formatUsageCostPrecise } from './usage-format';
+import { projectDisplayLabel, projectDisplayLabels } from './usage-project-labels';
+import { scopeIncludesUserDimension } from './usage-scope';
 
 const VIEW_OPTIONS = [
   { value: 'usage', labelKey: 'usage.title' },
@@ -128,8 +130,9 @@ function StatTile({
 
 /**
  * The usage screen's body for one scope. Totals, a daily chart and the cost
- * leaders per model and per feature — the three questions web's usage page
- * answers, without its tables or CSV export.
+ * leaders per model, feature and project — plus per user for an org-wide
+ * organization scope — so every breakdown web's usage page shows is reachable
+ * without its tables or CSV export.
  */
 export function UsageContent({
   scope,
@@ -196,8 +199,15 @@ export function UsageContent({
   const summaryErrorView = failed || staleTotals ? selectUsageErrorView(usage.summaryError) : null;
   const seriesErrorView =
     usage.seriesError === null ? null : selectUsageErrorView(usage.seriesError);
-  const breakdownErrorView =
-    usage.breakdownError === null ? null : selectUsageErrorView(usage.breakdownError);
+  const showsUsers = scopeIncludesUserDimension(scope);
+  const projectLabels = useMemo(
+    () =>
+      projectDisplayLabels(
+        (usage.projects ?? []).map(entry => entry.key),
+        t('usage.unattributed')
+      ),
+    [usage.projects, t]
+  );
   const showHistoryNotice = usage.historyPartial && !loading && !failed;
   const retryAll = () => {
     usage.refetch();
@@ -391,22 +401,53 @@ export function UsageContent({
                   />
                 )}
               </View>
+            </>
+          )}
 
-              {breakdownErrorView !== null ? (
-                <QueryError
-                  variant={breakdownErrorView.variant}
-                  onRetry={breakdownErrorView.showRetry ? retryAll : undefined}
+          {!empty && (
+            <>
+              <UsageBreakdownList
+                title={t('usage.topModels')}
+                entries={usage.models ?? []}
+                loading={usage.isLoading}
+                error={usage.modelsError}
+                emptyTitle={t('usage.emptyTitle')}
+                onRetry={retryAll}
+                isRetrying={usage.isFetching}
+              />
+              <UsageBreakdownList
+                title={t('usage.topFeatures')}
+                entries={usage.features ?? []}
+                humanize
+                loading={usage.isLoading}
+                error={usage.featuresError}
+                emptyTitle={t('usage.emptyTitle')}
+                onRetry={retryAll}
+                isRetrying={usage.isFetching}
+              />
+              <UsageBreakdownList
+                title={t('usage.topProjects')}
+                entries={usage.projects ?? []}
+                labelFor={entry =>
+                  projectLabels.get(entry.key) ??
+                  projectDisplayLabel(entry.key, t('usage.unattributed'))
+                }
+                loading={usage.isLoading}
+                error={usage.projectsError}
+                emptyTitle={t('usage.emptyTitle')}
+                onRetry={retryAll}
+                isRetrying={usage.isFetching}
+              />
+              {showsUsers && (
+                <UsageBreakdownList
+                  title={t('usage.topUsers')}
+                  entries={usage.users ?? []}
+                  loading={usage.isLoading}
+                  error={usage.usersError}
+                  emptyTitle={t('usage.emptyTitle')}
+                  onRetry={retryAll}
                   isRetrying={usage.isFetching}
                 />
-              ) : (
-                <>
-                  <UsageBreakdownList title={t('usage.topModels')} entries={usage.models ?? []} />
-                  <UsageBreakdownList
-                    title={t('usage.topFeatures')}
-                    entries={usage.features ?? []}
-                    humanize
-                  />
-                </>
               )}
             </>
           )}

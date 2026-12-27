@@ -74,10 +74,11 @@ export default function SessionDetailScreen() {
      * ingest row has not been written yet) is retried up to 8 times at
      * 1s each before falling through to the permanent not-found screen —
      * whether or not this param is present. The param only marks the
-     * spawn flow itself; every other open gets the same window through
-     * the young-route retry, except an open that began on the restored
-     * identity, whose denial must stay immediate (the retry callback
-     * below owns that skip).
+     * spawn flow itself; every other open — including an open that began on
+     * the identity restored from storage — gets the same window, because the
+     * retry callback below applies `shouldRetrySessionNotFound` to every
+     * open. Access denials stay immediate because `UNAUTHORIZED`/`FORBIDDEN`
+     * are never retried.
      */
     spawned?: string;
     /** `'1'` when the spawn cloned a session onto a remote CLI; its first page waits for the sync. */

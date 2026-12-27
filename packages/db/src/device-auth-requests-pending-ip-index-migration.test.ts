@@ -45,24 +45,6 @@ function readMigrationSql(): string {
   return fs.readFileSync(path.join(__dirname, 'migrations', MIGRATION_FILE), 'utf-8');
 }
 
-function readRepoFile(relativePath: string): string {
-  return fs.readFileSync(path.join(__dirname, '..', '..', '..', relativePath), 'utf-8');
-}
-
-/**
- * Deterministic model of the per-IP pending limit lookup: the partial index on
- * device_auth_requests(ip_address, expires_at) visits only pending rows for the
- * requesting IP, while a scan must read every pending row across every IP.
- */
-function pendingIpLookupWork(
-  indexed: boolean,
-  totalPendingRows: number,
-  pendingRowsForIp: number
-): number {
-  if (indexed) return pendingRowsForIp;
-  return totalPendingRows + Math.ceil(totalPendingRows * 0.2);
-}
-
 describe('device auth pending IP index', () => {
   it('declares the concurrent partial index in the schema', () => {
     const indexes = indexDefinitions(schema.device_auth_requests);
@@ -213,36 +195,5 @@ describe('device auth pending IP index', () => {
     expect(withoutConcurrent).not.toMatch(/ALTER TABLE\b/);
     expect(sql).not.toMatch(/CREATE (?:UNIQUE )?INDEX(?! CONCURRENTLY)/);
     expect(sql).not.toContain('CREATE INDEX CONCURRENTLY IF NOT EXISTS');
-  });
-
-  it('matches the per-IP pending lookup predicates and bounds scan work', () => {
-    const source = readRepoFile('apps/web/src/lib/device-auth/device-auth.ts');
-
-    expect(source).toContain('eq(device_auth_requests.ip_address, ipAddress)');
-    expect(source).toContain("eq(device_auth_requests.status, 'pending')");
-    expect(source).toContain('requestIsLiveAt(now)');
-    expect(source).toContain('min(${device_auth_requests.expires_at})');
-
-    const pendingIndex = indexDefinitions(schema.device_auth_requests).get(INDEX_NAME);
-    const indexed =
-      pendingIndex?.concurrently === true &&
-      pendingIndex.unique === false &&
-      pendingIndex.columns.length === 2 &&
-      pendingIndex.columns[0] === 'ip_address' &&
-      pendingIndex.columns[1] === 'expires_at' &&
-      pendingIndex.where?.sql === INDEX_PREDICATE;
-
-    const totalPendingRows = 100_000;
-    const pendingRowsForIp = 5;
-
-    const unindexedWork = pendingIpLookupWork(false, totalPendingRows, pendingRowsForIp);
-    const indexedWork = pendingIpLookupWork(true, totalPendingRows, pendingRowsForIp);
-    expect(indexed).toBe(true);
-    expect(indexedWork).toBe(5);
-    expect(indexedWork).toBeLessThan(unindexedWork / 1000);
-
-    const actualWork = pendingIpLookupWork(indexed, totalPendingRows, pendingRowsForIp);
-    expect(actualWork).toBe(5);
-    expect(actualWork).toBeLessThan(unindexedWork / 1000);
   });
 });

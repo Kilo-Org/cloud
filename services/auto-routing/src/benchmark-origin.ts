@@ -4,7 +4,6 @@ import {
   BENCHMARK_ROUTING_TABLE_PATH,
   BenchmarkRoutingTableResponseSchema,
   ClassifierWinnerResponseSchema,
-  CustomRouterBenchmarkContextSchema,
   CustomRouterTableVersionResponseSchema,
   CustomRoutingTableResponseSchema,
   CUSTOM_ROUTER_TABLE_PATH,
@@ -12,11 +11,9 @@ import {
   CUSTOM_ROUTER_TABLE_VERSION_PATH,
   CustomRouterEpochResponseSchema,
   DEFAULT_AUTO_ROUTER,
-  customRouterEntryKey,
   type AutoRouter,
   type ClassifierWinner,
   type CustomRouterBenchmarkContext,
-  type CustomRouterDefinition,
   type CustomRoutingTable,
   type RoutingTable,
 } from '@kilocode/auto-routing-contracts';
@@ -26,7 +23,6 @@ import {
   STS_AUTO_ROUTING_BENCHMARK_CLIENT_EVAL,
   STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ,
 } from '@kilocode/sts-contracts';
-import { isDirectByokModelId } from '@kilocode/worker-utils/direct-byok-model';
 import { internalAuthorization } from './internal-authorization';
 
 /**
@@ -145,22 +141,6 @@ export async function fetchClassifierWinnerFromOrigin(
     );
   }
   return parsed.data.winner;
-}
-
-// The platform key serves gateway models except Kilo-stored direct-BYOK IDs; the owner's CLI
-// measures those and every client entry (ADR 0005).
-export function customRouterBenchmarkContext(
-  router: CustomRouterDefinition
-): CustomRouterBenchmarkContext {
-  return CustomRouterBenchmarkContextSchema.parse({
-    ownerType: router.ownerType,
-    ownerId: router.ownerId,
-    baseRouter: router.baseRouter,
-    entries: router.entries,
-    clientEvalEntryKeys: router.entries
-      .filter(entry => entry.kind === 'client' || isDirectByokModelId(entry.model))
-      .map(customRouterEntryKey),
-  });
 }
 
 /**

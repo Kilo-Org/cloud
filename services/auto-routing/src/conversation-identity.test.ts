@@ -77,6 +77,22 @@ describe('computeContentHashes', () => {
     expect(left.loose).toBe(right.loose);
     expect(left.exact).not.toBe(right.exact);
   });
+
+  it('hashes the same surrogate-safe prompt prefixes as classifier state', async () => {
+    const boundaryInput = {
+      ...baseInput,
+      systemPromptPrefix: `${'s'.repeat(199)}😀suffix`,
+      userPromptPrefix: `${'u'.repeat(799)}😀suffix`,
+      latestUserPromptPrefix: `${'l'.repeat(799)}😀suffix`,
+    };
+    const classifierVisible = await computeContentHashes({
+      ...baseInput,
+      systemPromptPrefix: 's'.repeat(199),
+      userPromptPrefix: 'u'.repeat(799),
+      latestUserPromptPrefix: 'l'.repeat(799),
+    });
+    await expect(computeContentHashes(boundaryInput)).resolves.toEqual(classifierVisible);
+  });
 });
 
 describe('deriveConversationKey', () => {

@@ -1,3 +1,4 @@
+import { KILO_AUTO_MODEL_NAMESPACE_PREFIX } from '@kilocode/app-shared/organizations/model-access';
 import {
   parseCustomRouterModelId,
   type CustomRouterReference,
@@ -36,7 +37,7 @@ export function isOrganizationAutoRouteEligible(
 ): boolean {
   if (model.isCustomLlm) return false;
   if (isOrganizationCustomRouterTarget(model.id)) return true;
-  if (model.id.startsWith('kilo-auto/')) {
+  if (model.id.startsWith(KILO_AUTO_MODEL_NAMESPACE_PREFIX)) {
     return !hasActiveModelPolicy && isOrganizationAutoTargetModel(model.id);
   }
   return true;

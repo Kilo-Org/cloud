@@ -97,6 +97,30 @@ async function auditEnd(
   });
 }
 
+async function sessionAndFamilyFeedEntries(
+  tx: UtsDb,
+  sessionIds: string | readonly string[],
+  familyIds: readonly string[]
+): Promise<FeedEntry[]> {
+  const entries = await liveFeedEntries(tx, 'session', sessionIds);
+  return familyIds.length === 0
+    ? entries
+    : [...entries, ...(await liveFeedEntries(tx, 'third_party_family', familyIds))];
+}
+
+async function replayedSessionAndFamilyFeedEntries(
+  tx: UtsDb,
+  accountId: string,
+  sessionIds: string | readonly string[],
+  revokedAt: string | null
+): Promise<FeedEntry[]> {
+  const entries = await liveFeedEntries(tx, 'session', sessionIds);
+  if (revokedAt === null) return entries;
+  const ids = typeof sessionIds === 'string' ? [sessionIds] : sessionIds;
+  const families = await liveRevokedBackchannelFamilyFeedEntries(tx, accountId, ids, revokedAt);
+  return [...entries, ...families];
+}
+
 export async function endWebSession(tx: UtsDb, input: HandleInput): Promise<EndResult> {
   // Acquire the subject advisory lock BEFORE spending the client assertion so concurrent calls
   // reusing the same assertion with `lockWebSessionForWriteWithAssertion` lock in the same order.
@@ -144,19 +168,14 @@ export async function endWebSession(tx: UtsDb, input: HandleInput): Promise<EndR
           .for('update');
   const sessionIds = successor === undefined ? [named.id] : [named.id, successor.id];
   if (named.status === 'revoked') {
-    const sessionEntries = await liveFeedEntries(tx, 'session', sessionIds);
-    const familyEntries =
-      named.revokedAt === null
-        ? []
-        : await liveRevokedBackchannelFamilyFeedEntries(
-            tx,
-            named.accountId,
-            sessionIds,
-            named.revokedAt
-          );
     return {
       outcome: 'already_ended',
-      feedEntries: [...sessionEntries, ...familyEntries],
+      feedEntries: await replayedSessionAndFamilyFeedEntries(
+        tx,
+        named.accountId,
+        sessionIds,
+        named.revokedAt
+      ),
     };
   }
   // Revoke bound OIDC families BEFORE updating browser_sessions with deferred feed writes so no
@@ -172,15 +191,10 @@ export async function endWebSession(tx: UtsDb, input: HandleInput): Promise<EndR
   await tx.update(browserSessions).set(endedAt).where(inArray(browserSessions.id, sessionIds));
   await flushThirdPartyFamilyFeedEntries(tx, deferredFamilyFeedIds);
   await auditEnd(tx, input.environment, named, 'current_session', sessionIds.length, true);
-  const sessionEntries = await liveFeedEntries(tx, 'session', sessionIds);
-  const familyEntries =
-    revokedFamilies.length === 0
-      ? []
-      : await liveFeedEntries(tx, 'third_party_family', revokedFamilies);
   return {
     outcome: 'ended',
     sessionId: named.id,
-    feedEntries: [...sessionEntries, ...familyEntries],
+    feedEntries: await sessionAndFamilyFeedEntries(tx, sessionIds, revokedFamilies),
   };
 }
 
@@ -238,15 +252,10 @@ export async function endAllWebSessions(
     await flushThirdPartyFamilyFeedEntries(tx, deferredFamilyFeedIds);
     await auditEnd(tx, input.environment, named, 'all_browser_sessions', rows.length, true);
     const endedIds = rows.map(row => row.id);
-    const sessionEntries = await liveFeedEntries(tx, 'session', endedIds);
-    const familyEntries =
-      revokedFamilies.length === 0
-        ? []
-        : await liveFeedEntries(tx, 'third_party_family', revokedFamilies);
     return {
       outcome: 'ended',
       ended: rows.length,
-      feedEntries: [...sessionEntries, ...familyEntries],
+      feedEntries: await sessionAndFamilyFeedEntries(tx, endedIds, revokedFamilies),
     };
   }
   const { revokeReason, revokedAt } = named;
@@ -279,18 +288,16 @@ export async function endAllWebSessions(
       )
     );
   const endedIds = rows.map(row => row.id);
-  const sessionEntries = await liveFeedEntries(tx, 'session', endedIds);
-  const familyEntries = await liveRevokedBackchannelFamilyFeedEntries(
-    tx,
-    named.accountId,
-    endedIds,
-    revokedAt
-  );
   return {
     outcome: 'ended',
     ended: 0,
     replayed: true,
-    feedEntries: [...sessionEntries, ...familyEntries],
+    feedEntries: await replayedSessionAndFamilyFeedEntries(
+      tx,
+      named.accountId,
+      endedIds,
+      revokedAt
+    ),
   };
 }
 
@@ -545,17 +552,15 @@ export async function endIssuerBrowserSessionWithBackchannelLogouts(
   if (session.status !== 'active') {
     // On a retry after a transient feed-publish failure, return live feed entries for BOTH the
     // ended browser session and any families previously revoked with it so no feed entry is lost.
-    const sessionEntries = await liveFeedEntries(tx, 'session', session.id);
-    const familyEntries =
-      session.revokedAt === null
-        ? []
-        : await liveRevokedBackchannelFamilyFeedEntries(
-            tx,
-            session.accountId,
-            [session.id],
-            session.revokedAt
-          );
-    return { feedEntries: [...sessionEntries, ...familyEntries], targets: [] };
+    return {
+      feedEntries: await replayedSessionAndFamilyFeedEntries(
+        tx,
+        session.accountId,
+        session.id,
+        session.revokedAt
+      ),
+      targets: [],
+    };
   }
 
   const {
@@ -602,14 +607,9 @@ export async function endIssuerBrowserSessionWithBackchannelLogouts(
   const revokedIds = allRevokeIds.filter(id => revokedSet.has(id));
 
   await auditEnd(tx, environment, ended, 'current_session', 1, false);
-  const sessionEntries = await liveFeedEntries(tx, 'session', ended.id);
-  if (revokedIds.length === 0) {
-    return { feedEntries: sessionEntries, targets: [] };
-  }
-  const familyEntries = await liveFeedEntries(tx, 'third_party_family', revokedIds);
   return {
-    feedEntries: [...sessionEntries, ...familyEntries],
-    targets: targets.filter(target => revokedSet.has(target.sid)),
+    feedEntries: await sessionAndFamilyFeedEntries(tx, ended.id, revokedIds),
+    targets: revokedIds.length === 0 ? [] : targets.filter(target => revokedSet.has(target.sid)),
   };
 }
 

@@ -281,10 +281,50 @@ const validStartedWaitCondition = sql`${cloud_agent_code_reviews.started_at} IS 
 const attemptWaitSecondsExpr = sql<number>`EXTRACT(EPOCH FROM (${cloud_agent_code_review_attempts.started_at} - ${cloud_agent_code_review_attempts.created_at}))`;
 const validAttemptStartedWaitCondition = sql`${cloud_agent_code_review_attempts.started_at} IS NOT NULL AND ${cloud_agent_code_review_attempts.started_at} >= ${cloud_agent_code_review_attempts.created_at}`;
 
+const attemptsJoinCondition = eq(
+  cloud_agent_code_review_attempts.code_review_id,
+  cloud_agent_code_reviews.id
+);
+
+function getRetryAccountingConfig(input: FilterInput) {
+  const allAttempts = isAllAttemptsMode(input.retryAccountingMode);
+  return {
+    allAttempts,
+    table: allAttempts ? cloud_agent_code_review_attempts : cloud_agent_code_reviews,
+    createdAt: allAttempts
+      ? cloud_agent_code_review_attempts.created_at
+      : cloud_agent_code_reviews.created_at,
+    errorMessageColumn: allAttempts
+      ? cloud_agent_code_review_attempts.error_message
+      : cloud_agent_code_reviews.error_message,
+    errorCategory: allAttempts ? attemptErrorCategoryExpr : errorCategoryExpr,
+    billingError: allAttempts ? isBillingAttemptError : isBillingError,
+    modelUnavailable: allAttempts ? isModelNotFoundAttempt : isModelNotFound,
+    excludeBilling: allAttempts ? excludeBillingAttemptErrors : excludeBillingErrors,
+    excludeModelUnavailable: allAttempts ? excludeModelNotFoundAttempt : excludeModelNotFound,
+    startedAt: allAttempts
+      ? cloud_agent_code_review_attempts.started_at
+      : cloud_agent_code_reviews.started_at,
+    completedAt: allAttempts
+      ? cloud_agent_code_review_attempts.completed_at
+      : cloud_agent_code_reviews.completed_at,
+    waitCondition: allAttempts ? validAttemptStartedWaitCondition : validStartedWaitCondition,
+    waitSeconds: allAttempts ? attemptWaitSecondsExpr : waitSecondsExpr,
+    sessionId: allAttempts
+      ? cloud_agent_code_review_attempts.session_id
+      : cloud_agent_code_reviews.session_id,
+    cliSessionId: allAttempts
+      ? cloud_agent_code_review_attempts.cli_session_id
+      : cloud_agent_code_reviews.cli_session_id,
+    attemptId: allAttempts ? cloud_agent_code_review_attempts.id : sql<string | null>`NULL`,
+    attemptNumber: allAttempts
+      ? cloud_agent_code_review_attempts.attempt_number
+      : sql<number | null>`NULL`,
+  };
+}
+
 function accountingCreatedAt(input: FilterInput) {
-  return isAllAttemptsMode(input.retryAccountingMode)
-    ? cloud_agent_code_review_attempts.created_at
-    : cloud_agent_code_reviews.created_at;
+  return getRetryAccountingConfig(input).createdAt;
 }
 
 function accountingDayExpr(input: FilterInput): SQL {
@@ -392,41 +432,22 @@ function mapOverviewStats(
 }
 
 async function getDashboardAggregateData(input: FilterInput) {
+  const config = getRetryAccountingConfig(input);
   const conditions = buildBaseConditions(input);
   const dayExpr = accountingDayExpr(input);
-  const statusTable = isAllAttemptsMode(input.retryAccountingMode)
-    ? cloud_agent_code_review_attempts
-    : cloud_agent_code_reviews;
-  const billingError = isAllAttemptsMode(input.retryAccountingMode)
-    ? isBillingAttemptError
-    : isBillingError;
-  const excludeBilling = isAllAttemptsMode(input.retryAccountingMode)
-    ? excludeBillingAttemptErrors
-    : excludeBillingErrors;
-  const excludeModelUnavailable = isAllAttemptsMode(input.retryAccountingMode)
-    ? excludeModelNotFoundAttempt
-    : excludeModelNotFound;
-  const modelUnavailable = isAllAttemptsMode(input.retryAccountingMode)
-    ? isModelNotFoundAttempt
-    : isModelNotFound;
-  const durationStartedAt = isAllAttemptsMode(input.retryAccountingMode)
-    ? cloud_agent_code_review_attempts.started_at
-    : cloud_agent_code_reviews.started_at;
-  const durationCompletedAt = isAllAttemptsMode(input.retryAccountingMode)
-    ? cloud_agent_code_review_attempts.completed_at
-    : cloud_agent_code_reviews.completed_at;
-  const waitCondition = isAllAttemptsMode(input.retryAccountingMode)
-    ? validAttemptStartedWaitCondition
-    : validStartedWaitCondition;
-  const waitSeconds = isAllAttemptsMode(input.retryAccountingMode)
-    ? attemptWaitSecondsExpr
-    : waitSecondsExpr;
-  const waitCreatedAt = isAllAttemptsMode(input.retryAccountingMode)
-    ? cloud_agent_code_review_attempts.created_at
-    : cloud_agent_code_reviews.created_at;
-  const waitStartedAt = isAllAttemptsMode(input.retryAccountingMode)
-    ? cloud_agent_code_review_attempts.started_at
-    : cloud_agent_code_reviews.started_at;
+  const {
+    table: statusTable,
+    billingError,
+    excludeBilling,
+    excludeModelUnavailable,
+    modelUnavailable,
+    startedAt: durationStartedAt,
+    completedAt: durationCompletedAt,
+    waitCondition,
+    waitSeconds,
+    createdAt: waitCreatedAt,
+    startedAt: waitStartedAt,
+  } = config;
 
   const durationExpr = sql`EXTRACT(EPOCH FROM (${durationCompletedAt}::timestamp - ${durationStartedAt}::timestamp))`;
   const performanceCondition = sql`${statusTable.status} = 'completed' AND ${durationCompletedAt} IS NOT NULL AND ${durationStartedAt} IS NOT NULL`;
@@ -458,12 +479,9 @@ async function getDashboardAggregateData(input: FilterInput) {
     })
     .from(cloud_agent_code_reviews);
 
-  const rows: DashboardAggregateRow[] = isAllAttemptsMode(input.retryAccountingMode)
+  const rows: DashboardAggregateRow[] = config.allAttempts
     ? await query
-        .innerJoin(
-          cloud_agent_code_review_attempts,
-          eq(cloud_agent_code_review_attempts.code_review_id, cloud_agent_code_reviews.id)
-        )
+        .innerJoin(cloud_agent_code_review_attempts, attemptsJoinCondition)
         .where(and(...conditions))
         .groupBy(groupingSets)
     : await query.where(and(...conditions)).groupBy(groupingSets);
@@ -604,13 +622,8 @@ async function getQueueHealthStatsData(
 }
 
 async function getCancellationAnalysisData(input: FilterInput) {
-  const createdAt = accountingCreatedAt(input);
-  const statusTable = isAllAttemptsMode(input.retryAccountingMode)
-    ? cloud_agent_code_review_attempts
-    : cloud_agent_code_reviews;
-  const modelUnavailable = isAllAttemptsMode(input.retryAccountingMode)
-    ? isModelNotFoundAttempt
-    : isModelNotFound;
+  const config = getRetryAccountingConfig(input);
+  const { createdAt, table: statusTable, modelUnavailable } = config;
 
   const conditions = [
     sql`(${statusTable.status} = 'cancelled' OR (${statusTable.status} = 'failed' AND ${modelUnavailable}))`,
@@ -637,12 +650,9 @@ async function getCancellationAnalysisData(input: FilterInput) {
     })
     .from(cloud_agent_code_reviews);
 
-  const reasons = isAllAttemptsMode(input.retryAccountingMode)
+  const reasons = config.allAttempts
     ? await query
-        .innerJoin(
-          cloud_agent_code_review_attempts,
-          eq(cloud_agent_code_review_attempts.code_review_id, cloud_agent_code_reviews.id)
-        )
+        .innerJoin(cloud_agent_code_review_attempts, attemptsJoinCondition)
         .where(and(...conditions))
         .groupBy(cancellationReasonExpr)
         .orderBy(desc(sql`COUNT(*)`))
@@ -660,22 +670,15 @@ async function getCancellationAnalysisData(input: FilterInput) {
 }
 
 async function getErrorAnalysisData(input: FilterInput): Promise<CodeReviewErrorAnalysisData> {
-  const createdAt = accountingCreatedAt(input);
-  const statusTable = isAllAttemptsMode(input.retryAccountingMode)
-    ? cloud_agent_code_review_attempts
-    : cloud_agent_code_reviews;
-  const errorCategory = isAllAttemptsMode(input.retryAccountingMode)
-    ? attemptErrorCategoryExpr
-    : errorCategoryExpr;
-  const errorMessageColumn = isAllAttemptsMode(input.retryAccountingMode)
-    ? cloud_agent_code_review_attempts.error_message
-    : cloud_agent_code_reviews.error_message;
-  const excludeBilling = isAllAttemptsMode(input.retryAccountingMode)
-    ? excludeBillingAttemptErrors
-    : excludeBillingErrors;
-  const excludeModelUnavailable = isAllAttemptsMode(input.retryAccountingMode)
-    ? excludeModelNotFoundAttempt
-    : excludeModelNotFound;
+  const config = getRetryAccountingConfig(input);
+  const {
+    createdAt,
+    table: statusTable,
+    errorCategory,
+    errorMessageColumn,
+    excludeBilling,
+    excludeModelUnavailable,
+  } = config;
 
   const conditions = [
     eq(statusTable.status, 'failed'),
@@ -707,7 +710,7 @@ async function getErrorAnalysisData(input: FilterInput): Promise<CodeReviewError
         MAX(${createdAt}) AS last_occurrence
       FROM ${cloud_agent_code_reviews}
       ${
-        isAllAttemptsMode(input.retryAccountingMode)
+        config.allAttempts
           ? sql`INNER JOIN ${cloud_agent_code_review_attempts}
               ON ${cloud_agent_code_review_attempts.code_review_id} = ${cloud_agent_code_reviews.id}`
           : sql``
@@ -779,48 +782,30 @@ async function getTopUsersData(input: FilterInput) {
   if (input.userId) {
     return [];
   }
+  const config = getRetryAccountingConfig(input);
   const baseConditions = buildBaseConditions(input);
-  const rows = isAllAttemptsMode(input.retryAccountingMode)
-    ? await db
-        .select({
-          user_id: cloud_agent_code_reviews.owned_by_user_id,
-          email: kilocode_users.google_user_email,
-          name: kilocode_users.google_user_name,
-          review_count: sql<number>`COUNT(*)`,
-          completed_count: sql<number>`COUNT(*) FILTER (WHERE ${cloud_agent_code_review_attempts.status} = 'completed')`,
-        })
-        .from(cloud_agent_code_reviews)
-        .innerJoin(
-          cloud_agent_code_review_attempts,
-          eq(cloud_agent_code_review_attempts.code_review_id, cloud_agent_code_reviews.id)
-        )
-        .leftJoin(kilocode_users, eq(cloud_agent_code_reviews.owned_by_user_id, kilocode_users.id))
-        .where(and(isNotNull(cloud_agent_code_reviews.owned_by_user_id), ...baseConditions))
-        .groupBy(
-          cloud_agent_code_reviews.owned_by_user_id,
-          kilocode_users.google_user_email,
-          kilocode_users.google_user_name
-        )
-        .orderBy(desc(sql`COUNT(*)`))
-        .limit(10)
-    : await db
-        .select({
-          user_id: cloud_agent_code_reviews.owned_by_user_id,
-          email: kilocode_users.google_user_email,
-          name: kilocode_users.google_user_name,
-          review_count: sql<number>`COUNT(*)`,
-          completed_count: sql<number>`COUNT(*) FILTER (WHERE ${cloud_agent_code_reviews.status} = 'completed')`,
-        })
-        .from(cloud_agent_code_reviews)
-        .leftJoin(kilocode_users, eq(cloud_agent_code_reviews.owned_by_user_id, kilocode_users.id))
-        .where(and(isNotNull(cloud_agent_code_reviews.owned_by_user_id), ...baseConditions))
-        .groupBy(
-          cloud_agent_code_reviews.owned_by_user_id,
-          kilocode_users.google_user_email,
-          kilocode_users.google_user_name
-        )
-        .orderBy(desc(sql`COUNT(*)`))
-        .limit(10);
+  const baseQuery = db
+    .select({
+      user_id: cloud_agent_code_reviews.owned_by_user_id,
+      email: kilocode_users.google_user_email,
+      name: kilocode_users.google_user_name,
+      review_count: sql<number>`COUNT(*)`,
+      completed_count: sql<number>`COUNT(*) FILTER (WHERE ${config.table.status} = 'completed')`,
+    })
+    .from(cloud_agent_code_reviews);
+  const joinedQuery = config.allAttempts
+    ? baseQuery.innerJoin(cloud_agent_code_review_attempts, attemptsJoinCondition)
+    : baseQuery;
+  const rows = await joinedQuery
+    .leftJoin(kilocode_users, eq(cloud_agent_code_reviews.owned_by_user_id, kilocode_users.id))
+    .where(and(isNotNull(cloud_agent_code_reviews.owned_by_user_id), ...baseConditions))
+    .groupBy(
+      cloud_agent_code_reviews.owned_by_user_id,
+      kilocode_users.google_user_email,
+      kilocode_users.google_user_name
+    )
+    .orderBy(desc(sql`COUNT(*)`))
+    .limit(10);
   return rows.map(row => ({
     userId: row.user_id,
     email: row.email,
@@ -834,54 +819,33 @@ async function getTopOrgsData(input: FilterInput) {
   if (input.organizationId) {
     return [];
   }
+  const config = getRetryAccountingConfig(input);
   const baseConditions = buildBaseConditions(input);
-  const rows = isAllAttemptsMode(input.retryAccountingMode)
-    ? await db
-        .select({
-          org_id: cloud_agent_code_reviews.owned_by_organization_id,
-          org_name: organizations.name,
-          org_plan: organizations.plan,
-          review_count: sql<number>`COUNT(*)`,
-          completed_count: sql<number>`COUNT(*) FILTER (WHERE ${cloud_agent_code_review_attempts.status} = 'completed')`,
-        })
-        .from(cloud_agent_code_reviews)
-        .innerJoin(
-          cloud_agent_code_review_attempts,
-          eq(cloud_agent_code_review_attempts.code_review_id, cloud_agent_code_reviews.id)
-        )
-        .leftJoin(
-          organizations,
-          eq(cloud_agent_code_reviews.owned_by_organization_id, organizations.id)
-        )
-        .where(and(isNotNull(cloud_agent_code_reviews.owned_by_organization_id), ...baseConditions))
-        .groupBy(
-          cloud_agent_code_reviews.owned_by_organization_id,
-          organizations.name,
-          organizations.plan
-        )
-        .orderBy(desc(sql`COUNT(*)`))
-        .limit(10)
-    : await db
-        .select({
-          org_id: cloud_agent_code_reviews.owned_by_organization_id,
-          org_name: organizations.name,
-          org_plan: organizations.plan,
-          review_count: sql<number>`COUNT(*)`,
-          completed_count: sql<number>`COUNT(*) FILTER (WHERE ${cloud_agent_code_reviews.status} = 'completed')`,
-        })
-        .from(cloud_agent_code_reviews)
-        .leftJoin(
-          organizations,
-          eq(cloud_agent_code_reviews.owned_by_organization_id, organizations.id)
-        )
-        .where(and(isNotNull(cloud_agent_code_reviews.owned_by_organization_id), ...baseConditions))
-        .groupBy(
-          cloud_agent_code_reviews.owned_by_organization_id,
-          organizations.name,
-          organizations.plan
-        )
-        .orderBy(desc(sql`COUNT(*)`))
-        .limit(10);
+  const baseQuery = db
+    .select({
+      org_id: cloud_agent_code_reviews.owned_by_organization_id,
+      org_name: organizations.name,
+      org_plan: organizations.plan,
+      review_count: sql<number>`COUNT(*)`,
+      completed_count: sql<number>`COUNT(*) FILTER (WHERE ${config.table.status} = 'completed')`,
+    })
+    .from(cloud_agent_code_reviews);
+  const joinedQuery = config.allAttempts
+    ? baseQuery.innerJoin(cloud_agent_code_review_attempts, attemptsJoinCondition)
+    : baseQuery;
+  const rows = await joinedQuery
+    .leftJoin(
+      organizations,
+      eq(cloud_agent_code_reviews.owned_by_organization_id, organizations.id)
+    )
+    .where(and(isNotNull(cloud_agent_code_reviews.owned_by_organization_id), ...baseConditions))
+    .groupBy(
+      cloud_agent_code_reviews.owned_by_organization_id,
+      organizations.name,
+      organizations.plan
+    )
+    .orderBy(desc(sql`COUNT(*)`))
+    .limit(10);
   return rows.map(row => ({
     orgId: row.org_id,
     name: row.org_name,
@@ -897,40 +861,21 @@ export const adminCodeReviewsRouter = createTRPCRouter({
   }),
 
   getOverviewStats: adminProcedure.input(FilterSchema).query(async ({ input }) => {
+    const config = getRetryAccountingConfig(input);
     const conditions = buildBaseConditions(input);
-    const statusTable = isAllAttemptsMode(input.retryAccountingMode)
-      ? cloud_agent_code_review_attempts
-      : cloud_agent_code_reviews;
-    const billingError = isAllAttemptsMode(input.retryAccountingMode)
-      ? isBillingAttemptError
-      : isBillingError;
-    const excludeBilling = isAllAttemptsMode(input.retryAccountingMode)
-      ? excludeBillingAttemptErrors
-      : excludeBillingErrors;
-    const excludeModelUnavailable = isAllAttemptsMode(input.retryAccountingMode)
-      ? excludeModelNotFoundAttempt
-      : excludeModelNotFound;
-    const modelUnavailable = isAllAttemptsMode(input.retryAccountingMode)
-      ? isModelNotFoundAttempt
-      : isModelNotFound;
-    const durationStartedAt = isAllAttemptsMode(input.retryAccountingMode)
-      ? cloud_agent_code_review_attempts.started_at
-      : cloud_agent_code_reviews.started_at;
-    const durationCompletedAt = isAllAttemptsMode(input.retryAccountingMode)
-      ? cloud_agent_code_review_attempts.completed_at
-      : cloud_agent_code_reviews.completed_at;
-    const waitCondition = isAllAttemptsMode(input.retryAccountingMode)
-      ? validAttemptStartedWaitCondition
-      : validStartedWaitCondition;
-    const waitSeconds = isAllAttemptsMode(input.retryAccountingMode)
-      ? attemptWaitSecondsExpr
-      : waitSecondsExpr;
-    const waitCreatedAt = isAllAttemptsMode(input.retryAccountingMode)
-      ? cloud_agent_code_review_attempts.created_at
-      : cloud_agent_code_reviews.created_at;
-    const waitStartedAt = isAllAttemptsMode(input.retryAccountingMode)
-      ? cloud_agent_code_review_attempts.started_at
-      : cloud_agent_code_reviews.started_at;
+    const {
+      table: statusTable,
+      billingError,
+      excludeBilling,
+      excludeModelUnavailable,
+      modelUnavailable,
+      startedAt: durationStartedAt,
+      completedAt: durationCompletedAt,
+      waitCondition,
+      waitSeconds,
+      createdAt: waitCreatedAt,
+      startedAt: waitStartedAt,
+    } = config;
 
     const query = db
       .select({
@@ -956,12 +901,9 @@ export const adminCodeReviewsRouter = createTRPCRouter({
       })
       .from(cloud_agent_code_reviews);
 
-    const result = isAllAttemptsMode(input.retryAccountingMode)
+    const result = config.allAttempts
       ? await query
-          .innerJoin(
-            cloud_agent_code_review_attempts,
-            eq(cloud_agent_code_review_attempts.code_review_id, cloud_agent_code_reviews.id)
-          )
+          .innerJoin(cloud_agent_code_review_attempts, attemptsJoinCondition)
           .where(and(...conditions))
       : await query.where(and(...conditions));
 
@@ -1007,23 +949,16 @@ export const adminCodeReviewsRouter = createTRPCRouter({
   }),
 
   getDailyStats: adminProcedure.input(FilterSchema).query(async ({ input }) => {
+    const config = getRetryAccountingConfig(input);
     const conditions = buildBaseConditions(input);
     const dayExpr = accountingDayExpr(input);
-    const statusTable = isAllAttemptsMode(input.retryAccountingMode)
-      ? cloud_agent_code_review_attempts
-      : cloud_agent_code_reviews;
-    const billingError = isAllAttemptsMode(input.retryAccountingMode)
-      ? isBillingAttemptError
-      : isBillingError;
-    const excludeBilling = isAllAttemptsMode(input.retryAccountingMode)
-      ? excludeBillingAttemptErrors
-      : excludeBillingErrors;
-    const excludeModelUnavailable = isAllAttemptsMode(input.retryAccountingMode)
-      ? excludeModelNotFoundAttempt
-      : excludeModelNotFound;
-    const modelUnavailable = isAllAttemptsMode(input.retryAccountingMode)
-      ? isModelNotFoundAttempt
-      : isModelNotFound;
+    const {
+      table: statusTable,
+      billingError,
+      excludeBilling,
+      excludeModelUnavailable,
+      modelUnavailable,
+    } = config;
 
     const query = db
       .select({
@@ -1038,12 +973,9 @@ export const adminCodeReviewsRouter = createTRPCRouter({
       })
       .from(cloud_agent_code_reviews);
 
-    const result = isAllAttemptsMode(input.retryAccountingMode)
+    const result = config.allAttempts
       ? await query
-          .innerJoin(
-            cloud_agent_code_review_attempts,
-            eq(cloud_agent_code_review_attempts.code_review_id, cloud_agent_code_reviews.id)
-          )
+          .innerJoin(cloud_agent_code_review_attempts, attemptsJoinCondition)
           .where(and(...conditions))
           .groupBy(dayExpr)
           .orderBy(dayExpr)
@@ -1065,14 +997,8 @@ export const adminCodeReviewsRouter = createTRPCRouter({
   }),
 
   getCancellationAnalysis: adminProcedure.input(FilterSchema).query(async ({ input }) => {
-    const createdAt = accountingCreatedAt(input);
-    const statusTable = isAllAttemptsMode(input.retryAccountingMode)
-      ? cloud_agent_code_review_attempts
-      : cloud_agent_code_reviews;
-
-    const modelUnavailable = isAllAttemptsMode(input.retryAccountingMode)
-      ? isModelNotFoundAttempt
-      : isModelNotFound;
+    const config = getRetryAccountingConfig(input);
+    const { createdAt, table: statusTable, modelUnavailable } = config;
 
     const conditions = [
       sql`(${statusTable.status} = 'cancelled' OR (${statusTable.status} = 'failed' AND ${modelUnavailable}))`,
@@ -1099,12 +1025,9 @@ export const adminCodeReviewsRouter = createTRPCRouter({
       })
       .from(cloud_agent_code_reviews);
 
-    const reasons = isAllAttemptsMode(input.retryAccountingMode)
+    const reasons = config.allAttempts
       ? await query
-          .innerJoin(
-            cloud_agent_code_review_attempts,
-            eq(cloud_agent_code_review_attempts.code_review_id, cloud_agent_code_reviews.id)
-          )
+          .innerJoin(cloud_agent_code_review_attempts, attemptsJoinCondition)
           .where(and(...conditions))
           .groupBy(cancellationReasonExpr)
           .orderBy(desc(sql`COUNT(*)`))
@@ -1127,18 +1050,13 @@ export const adminCodeReviewsRouter = createTRPCRouter({
 
   getErrorSessions: adminProcedure.input(ErrorSessionsFilterSchema).query(async ({ input }) => {
     const { errorMessage } = input;
-    const statusTable = isAllAttemptsMode(input.retryAccountingMode)
-      ? cloud_agent_code_review_attempts
-      : cloud_agent_code_reviews;
-    const errorMessageColumn = isAllAttemptsMode(input.retryAccountingMode)
-      ? cloud_agent_code_review_attempts.error_message
-      : cloud_agent_code_reviews.error_message;
-    const excludeBilling = isAllAttemptsMode(input.retryAccountingMode)
-      ? excludeBillingAttemptErrors
-      : excludeBillingErrors;
-    const excludeModelUnavailable = isAllAttemptsMode(input.retryAccountingMode)
-      ? excludeModelNotFoundAttempt
-      : excludeModelNotFound;
+    const config = getRetryAccountingConfig(input);
+    const {
+      table: statusTable,
+      errorMessageColumn,
+      excludeBilling,
+      excludeModelUnavailable,
+    } = config;
 
     const conditions = [
       eq(statusTable.status, 'failed'),
@@ -1154,35 +1072,22 @@ export const adminCodeReviewsRouter = createTRPCRouter({
     const query = db
       .select({
         review_id: cloud_agent_code_reviews.id,
-        session_id: isAllAttemptsMode(input.retryAccountingMode)
-          ? cloud_agent_code_review_attempts.session_id
-          : cloud_agent_code_reviews.session_id,
-        cli_session_id: isAllAttemptsMode(input.retryAccountingMode)
-          ? cloud_agent_code_review_attempts.cli_session_id
-          : cloud_agent_code_reviews.cli_session_id,
-        attempt_id: isAllAttemptsMode(input.retryAccountingMode)
-          ? cloud_agent_code_review_attempts.id
-          : sql<string | null>`NULL`,
-        attempt_number: isAllAttemptsMode(input.retryAccountingMode)
-          ? cloud_agent_code_review_attempts.attempt_number
-          : sql<number | null>`NULL`,
+        session_id: config.sessionId,
+        cli_session_id: config.cliSessionId,
+        attempt_id: config.attemptId,
+        attempt_number: config.attemptNumber,
         user_id: cloud_agent_code_reviews.owned_by_user_id,
         org_id: cloud_agent_code_reviews.owned_by_organization_id,
         error_message: errorMessageColumn,
-        created_at: isAllAttemptsMode(input.retryAccountingMode)
-          ? cloud_agent_code_review_attempts.created_at
-          : cloud_agent_code_reviews.created_at,
+        created_at: config.createdAt,
         repo_full_name: cloud_agent_code_reviews.repo_full_name,
         pr_number: cloud_agent_code_reviews.pr_number,
       })
       .from(cloud_agent_code_reviews);
 
-    const rows = isAllAttemptsMode(input.retryAccountingMode)
+    const rows = config.allAttempts
       ? await query
-          .innerJoin(
-            cloud_agent_code_review_attempts,
-            eq(cloud_agent_code_review_attempts.code_review_id, cloud_agent_code_reviews.id)
-          )
+          .innerJoin(cloud_agent_code_review_attempts, attemptsJoinCondition)
           .where(and(...conditions))
           .orderBy(desc(cloud_agent_code_review_attempts.created_at))
           .limit(20)
@@ -1195,8 +1100,8 @@ export const adminCodeReviewsRouter = createTRPCRouter({
       reviewId: row.review_id,
       sessionId: row.session_id,
       cliSessionId: row.cli_session_id,
-      attemptId: isAllAttemptsMode(input.retryAccountingMode) ? row.attempt_id : null,
-      attemptNumber: isAllAttemptsMode(input.retryAccountingMode) ? row.attempt_number : null,
+      attemptId: config.allAttempts ? row.attempt_id : null,
+      attemptNumber: config.allAttempts ? row.attempt_number : null,
       userId: row.user_id,
       orgId: row.org_id,
       errorMessage: row.error_message,
@@ -1208,23 +1113,15 @@ export const adminCodeReviewsRouter = createTRPCRouter({
 
   // Get user segmentation (note: this doesn't use filters since it shows top users/orgs for selection)
   getUserSegmentation: adminProcedure.input(FilterSchema).query(async ({ input }) => {
-    const { userId, organizationId } = input;
     const baseConditions = buildBaseConditions(input);
-    const statusTable = isAllAttemptsMode(input.retryAccountingMode)
-      ? cloud_agent_code_review_attempts
-      : cloud_agent_code_reviews;
-    const excludeBilling = isAllAttemptsMode(input.retryAccountingMode)
-      ? excludeBillingAttemptErrors
-      : excludeBillingErrors;
-    const excludeModelUnavailable = isAllAttemptsMode(input.retryAccountingMode)
-      ? excludeModelNotFoundAttempt
-      : excludeModelNotFound;
-    const waitCondition = isAllAttemptsMode(input.retryAccountingMode)
-      ? validAttemptStartedWaitCondition
-      : validStartedWaitCondition;
-    const waitSeconds = isAllAttemptsMode(input.retryAccountingMode)
-      ? attemptWaitSecondsExpr
-      : waitSecondsExpr;
+    const config = getRetryAccountingConfig(input);
+    const {
+      table: statusTable,
+      excludeBilling,
+      excludeModelUnavailable,
+      waitCondition,
+      waitSeconds,
+    } = config;
 
     const ownershipBreakdownQuery = db
       .select({
@@ -1238,119 +1135,18 @@ export const adminCodeReviewsRouter = createTRPCRouter({
       })
       .from(cloud_agent_code_reviews);
 
-    const ownershipBreakdown = isAllAttemptsMode(input.retryAccountingMode)
-      ? await ownershipBreakdownQuery
-          .innerJoin(
-            cloud_agent_code_review_attempts,
-            eq(cloud_agent_code_review_attempts.code_review_id, cloud_agent_code_reviews.id)
-          )
+    const ownershipBreakdownPromise = config.allAttempts
+      ? ownershipBreakdownQuery
+          .innerJoin(cloud_agent_code_review_attempts, attemptsJoinCondition)
           .where(and(...baseConditions))
           .groupBy(ownershipTypeExpr)
-      : await ownershipBreakdownQuery.where(and(...baseConditions)).groupBy(ownershipTypeExpr);
+      : ownershipBreakdownQuery.where(and(...baseConditions)).groupBy(ownershipTypeExpr);
 
-    const topUsers = userId
-      ? []
-      : isAllAttemptsMode(input.retryAccountingMode)
-        ? await db
-            .select({
-              user_id: cloud_agent_code_reviews.owned_by_user_id,
-              email: kilocode_users.google_user_email,
-              name: kilocode_users.google_user_name,
-              review_count: sql<number>`COUNT(*)`,
-              completed_count: sql<number>`COUNT(*) FILTER (WHERE ${cloud_agent_code_review_attempts.status} = 'completed')`,
-            })
-            .from(cloud_agent_code_reviews)
-            .innerJoin(
-              cloud_agent_code_review_attempts,
-              eq(cloud_agent_code_review_attempts.code_review_id, cloud_agent_code_reviews.id)
-            )
-            .leftJoin(
-              kilocode_users,
-              eq(cloud_agent_code_reviews.owned_by_user_id, kilocode_users.id)
-            )
-            .where(and(isNotNull(cloud_agent_code_reviews.owned_by_user_id), ...baseConditions))
-            .groupBy(
-              cloud_agent_code_reviews.owned_by_user_id,
-              kilocode_users.google_user_email,
-              kilocode_users.google_user_name
-            )
-            .orderBy(desc(sql`COUNT(*)`))
-            .limit(10)
-        : await db
-            .select({
-              user_id: cloud_agent_code_reviews.owned_by_user_id,
-              email: kilocode_users.google_user_email,
-              name: kilocode_users.google_user_name,
-              review_count: sql<number>`COUNT(*)`,
-              completed_count: sql<number>`COUNT(*) FILTER (WHERE ${cloud_agent_code_reviews.status} = 'completed')`,
-            })
-            .from(cloud_agent_code_reviews)
-            .leftJoin(
-              kilocode_users,
-              eq(cloud_agent_code_reviews.owned_by_user_id, kilocode_users.id)
-            )
-            .where(and(isNotNull(cloud_agent_code_reviews.owned_by_user_id), ...baseConditions))
-            .groupBy(
-              cloud_agent_code_reviews.owned_by_user_id,
-              kilocode_users.google_user_email,
-              kilocode_users.google_user_name
-            )
-            .orderBy(desc(sql`COUNT(*)`))
-            .limit(10);
-
-    const topOrgs = organizationId
-      ? []
-      : isAllAttemptsMode(input.retryAccountingMode)
-        ? await db
-            .select({
-              org_id: cloud_agent_code_reviews.owned_by_organization_id,
-              org_name: organizations.name,
-              org_plan: organizations.plan,
-              review_count: sql<number>`COUNT(*)`,
-              completed_count: sql<number>`COUNT(*) FILTER (WHERE ${cloud_agent_code_review_attempts.status} = 'completed')`,
-            })
-            .from(cloud_agent_code_reviews)
-            .innerJoin(
-              cloud_agent_code_review_attempts,
-              eq(cloud_agent_code_review_attempts.code_review_id, cloud_agent_code_reviews.id)
-            )
-            .leftJoin(
-              organizations,
-              eq(cloud_agent_code_reviews.owned_by_organization_id, organizations.id)
-            )
-            .where(
-              and(isNotNull(cloud_agent_code_reviews.owned_by_organization_id), ...baseConditions)
-            )
-            .groupBy(
-              cloud_agent_code_reviews.owned_by_organization_id,
-              organizations.name,
-              organizations.plan
-            )
-            .orderBy(desc(sql`COUNT(*)`))
-            .limit(10)
-        : await db
-            .select({
-              org_id: cloud_agent_code_reviews.owned_by_organization_id,
-              org_name: organizations.name,
-              org_plan: organizations.plan,
-              review_count: sql<number>`COUNT(*)`,
-              completed_count: sql<number>`COUNT(*) FILTER (WHERE ${cloud_agent_code_reviews.status} = 'completed')`,
-            })
-            .from(cloud_agent_code_reviews)
-            .leftJoin(
-              organizations,
-              eq(cloud_agent_code_reviews.owned_by_organization_id, organizations.id)
-            )
-            .where(
-              and(isNotNull(cloud_agent_code_reviews.owned_by_organization_id), ...baseConditions)
-            )
-            .groupBy(
-              cloud_agent_code_reviews.owned_by_organization_id,
-              organizations.name,
-              organizations.plan
-            )
-            .orderBy(desc(sql`COUNT(*)`))
-            .limit(10);
+    const [ownershipBreakdown, topUsers, topOrgs] = await Promise.all([
+      ownershipBreakdownPromise,
+      getTopUsersData(input),
+      getTopOrgsData(input),
+    ]);
 
     return {
       ownershipBreakdown: ownershipBreakdown.map(row => ({
@@ -1362,30 +1158,14 @@ export const adminCodeReviewsRouter = createTRPCRouter({
         avgWaitSeconds: Number(row.avg_wait_seconds) || 0,
         p95WaitSeconds: Number(row.p95_wait_seconds) || 0,
       })),
-      topUsers: topUsers.map(row => ({
-        userId: row.user_id,
-        email: row.email,
-        name: row.name,
-        reviewCount: Number(row.review_count) || 0,
-        completedCount: Number(row.completed_count) || 0,
-      })),
-      topOrgs: topOrgs.map(row => ({
-        orgId: row.org_id,
-        name: row.org_name,
-        plan: row.org_plan,
-        reviewCount: Number(row.review_count) || 0,
-        completedCount: Number(row.completed_count) || 0,
-      })),
+      topUsers,
+      topOrgs,
     };
   }),
 
   getWaitTimeStats: adminProcedure.input(FilterSchema).query(async ({ input }) => {
-    const waitCondition = isAllAttemptsMode(input.retryAccountingMode)
-      ? validAttemptStartedWaitCondition
-      : validStartedWaitCondition;
-    const waitSeconds = isAllAttemptsMode(input.retryAccountingMode)
-      ? attemptWaitSecondsExpr
-      : waitSecondsExpr;
+    const config = getRetryAccountingConfig(input);
+    const { waitCondition, waitSeconds } = config;
     const conditions = [...buildBaseConditions(input), waitCondition] as SQL[];
 
     const dayExpr = accountingDayExpr(input);
@@ -1401,12 +1181,9 @@ export const adminCodeReviewsRouter = createTRPCRouter({
       })
       .from(cloud_agent_code_reviews);
 
-    const result = isAllAttemptsMode(input.retryAccountingMode)
+    const result = config.allAttempts
       ? await query
-          .innerJoin(
-            cloud_agent_code_review_attempts,
-            eq(cloud_agent_code_review_attempts.code_review_id, cloud_agent_code_reviews.id)
-          )
+          .innerJoin(cloud_agent_code_review_attempts, attemptsJoinCondition)
           .where(and(...conditions))
           .groupBy(dayExpr, ownershipTypeExpr)
           .orderBy(dayExpr, ownershipTypeExpr)
@@ -1426,15 +1203,8 @@ export const adminCodeReviewsRouter = createTRPCRouter({
   }),
 
   getPerformanceStats: adminProcedure.input(FilterSchema).query(async ({ input }) => {
-    const statusTable = isAllAttemptsMode(input.retryAccountingMode)
-      ? cloud_agent_code_review_attempts
-      : cloud_agent_code_reviews;
-    const startedAt = isAllAttemptsMode(input.retryAccountingMode)
-      ? cloud_agent_code_review_attempts.started_at
-      : cloud_agent_code_reviews.started_at;
-    const completedAt = isAllAttemptsMode(input.retryAccountingMode)
-      ? cloud_agent_code_review_attempts.completed_at
-      : cloud_agent_code_reviews.completed_at;
+    const config = getRetryAccountingConfig(input);
+    const { table: statusTable, startedAt, completedAt } = config;
 
     const conditions = [
       eq(statusTable.status, 'completed'),
@@ -1456,12 +1226,9 @@ export const adminCodeReviewsRouter = createTRPCRouter({
       })
       .from(cloud_agent_code_reviews);
 
-    const result = isAllAttemptsMode(input.retryAccountingMode)
+    const result = config.allAttempts
       ? await query
-          .innerJoin(
-            cloud_agent_code_review_attempts,
-            eq(cloud_agent_code_review_attempts.code_review_id, cloud_agent_code_reviews.id)
-          )
+          .innerJoin(cloud_agent_code_review_attempts, attemptsJoinCondition)
           .where(and(...conditions))
           .groupBy(dayExpr)
           .orderBy(dayExpr)

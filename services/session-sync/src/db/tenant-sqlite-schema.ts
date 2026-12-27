@@ -1,10 +1,7 @@
 import { desc, sql } from 'drizzle-orm';
 import { index, integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
-
-/** Statuses that keep a waiting session visible in an active/recent list. */
-export const ACTIVE_SESSION_STATUSES = ['busy', 'question', 'permission', 'retry'] as const;
-
-const activeStatusSql = sql.raw(ACTIVE_SESSION_STATUSES.map(s => `'${s}'`).join(', '));
+import { ACTIVE_SESSION_STATUSES } from '@kilocode/session-ingest-contracts';
+export { ACTIVE_SESSION_STATUSES };
 
 export const leases = sqliteTable('leases', {
   session_id: text('session_id').primaryKey(),
@@ -52,7 +49,7 @@ export const createdSessions = sqliteTable(
       .where(sql`${table.cloud_agent_session_id} IS NOT NULL`),
     index('created_sessions_active')
       .on(table.tenant_type, table.tenant_id, table.status)
-      .where(sql`${table.status} IN (${activeStatusSql})`),
+      .where(sql`${table.status} IN (${sql.raw(`'${ACTIVE_SESSION_STATUSES.join("', '")}'`)})`),
   ]
 );
 

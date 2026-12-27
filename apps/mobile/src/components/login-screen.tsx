@@ -204,39 +204,42 @@ export function LoginScreen() {
         bottomOffset={fieldActionReserve}
         mode="layout"
       >
-        <View
-          className={
-            compactViewport
-              ? 'w-full max-w-sm items-center gap-2'
-              : 'w-full max-w-sm items-center gap-3 pt-2'
-          }
-        >
-          <Image
-            source={logo}
-            className={compactViewport ? 'size-12' : 'size-14'}
-            transition={0}
-            accessibilityLabel={t('login.logo')}
-          />
-          <Text variant="h3" className="text-center">
-            {t('login.welcome')}
-          </Text>
-          <Text variant="muted" className="text-center">
-            {t('login.subtitle')}
-          </Text>
-        </View>
-
-        <View
-          className={compactViewport ? 'w-full max-w-sm gap-3' : 'w-full max-w-sm gap-3 flex-1'}
-        >
-          {phase === 'failed' && (
-            <Text className="text-center text-sm text-destructive" accessibilityLiveRegion="polite">
-              {t('login.couldNotCompleteSignIn')}
-            </Text>
-          )}
-
+        <View className={compactViewport ? 'w-full max-w-sm gap-3' : 'w-full max-w-sm gap-3 grow'}>
           <IdleAuth
             key={restoredDraft ? 'restored-draft' : 'blank-draft'}
             compact={compactViewport}
+            header={
+              <>
+                <View
+                  className={
+                    compactViewport
+                      ? 'w-full max-w-sm items-center gap-2'
+                      : 'w-full max-w-sm items-center gap-3 pt-2'
+                  }
+                >
+                  <Image
+                    source={logo}
+                    className={compactViewport ? 'size-12' : 'size-14'}
+                    transition={0}
+                    accessibilityLabel={t('login.logo')}
+                  />
+                  <Text variant="h3" className="text-center">
+                    {t('login.welcome')}
+                  </Text>
+                  <Text variant="muted" className="text-center">
+                    {t('login.subtitle')}
+                  </Text>
+                </View>
+                {phase === 'failed' && (
+                  <Text
+                    className="text-center text-sm text-destructive"
+                    accessibilityLiveRegion="polite"
+                  >
+                    {t('login.couldNotCompleteSignIn')}
+                  </Text>
+                )}
+              </>
+            }
             start={start}
             initialEmail={draft?.email ?? ''}
             initialSsoRecovery={draft?.ssoRecovery ?? null}

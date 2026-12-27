@@ -285,13 +285,6 @@ describe('every admin call names the route family its receiver governs', () => {
       () => benchmark.requeueBenchmarkRegistry(queueSelector),
       () => benchmark.readmitBenchmarkProfile(benchmarkPair),
       () => benchmark.getBenchmarkRoutingTable('efficient'),
-      () =>
-        benchmark.registerOwnerBenchmarkProfiles({
-          router: 'efficient',
-          ownerType: 'org',
-          ownerId: 'org-1',
-          entries: [],
-        }),
       () => benchmark.getCustomRouterStatus(context),
       () => benchmark.getCustomRouterStatusesBatch([context]),
       () => benchmark.getCustomRouterTable(context),
@@ -411,29 +404,6 @@ describe('the clients without a token', () => {
       status: 504,
       error: { code: 'timeout' },
     });
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
-
-  it('answers a profile registration 503, or throws past its deadline', async () => {
-    const request = {
-      router: 'efficient' as const,
-      ownerType: 'org' as const,
-      ownerId: 'org-1',
-      entries: [],
-    };
-    const { benchmark, adminFetch } = await loadClients(tokenUnavailable);
-
-    await expect(
-      benchmark.registerOwnerBenchmarkProfiles(request, new AbortController().signal)
-    ).resolves.toEqual({
-      ok: false,
-      status: 503,
-      error: { error: adminFetch.WORKER_TOKEN_UNAVAILABLE_ERROR },
-    });
-    const spent = AbortSignal.abort(new DOMException('spent', 'TimeoutError'));
-    await expect(benchmark.registerOwnerBenchmarkProfiles(request, spent)).rejects.toBe(
-      spent.reason
-    );
     expect(fetchMock).not.toHaveBeenCalled();
   });
 

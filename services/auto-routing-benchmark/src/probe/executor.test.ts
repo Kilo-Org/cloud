@@ -1,5 +1,6 @@
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { BENCHMARK_PROBE_RESPONSE_MAX_BYTES } from '@kilocode/auto-routing-contracts';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { CatalogModel } from '../platform-models';
 import {
@@ -13,7 +14,6 @@ import { gradeProbeOutput } from '../grading';
 import { getProbeCases } from '../datasets/probe-cases';
 import {
   BenchmarkProbeFamilyError,
-  PROBE_STREAM_MAX_BYTES,
   PROBE_TIMEOUT_MS,
   probeHeaders,
   runCancellableProbeCase,
@@ -501,7 +501,7 @@ describe('probe executor — chat endpoint', () => {
     expect(result.tools.calls).toBe(1);
     expect(result.tools.finalFinishReason).toBe('tool-calls');
     expect(result.costUsd).toBe(0.0004);
-    expect(result.inputTokens).toBe(3000);
+    expect(result.inputTokens).toBe(2000);
     expect(result.cachedInputTokens).toBe(1000);
     expect(result.outputTokens).toBe(12);
     expect(
@@ -585,7 +585,9 @@ describe('probe executor — body limits', () => {
     const upstream = endless(200);
     await expect(run({ fetchImpl: upstream.fetchImpl })).rejects.toThrow('exceeded');
     expect(upstream.state().cancelled).toBe(true);
-    expect(upstream.state().sent).toBeLessThanOrEqual(PROBE_STREAM_MAX_BYTES + 3 * 1024 * 1024);
+    expect(upstream.state().sent).toBeLessThanOrEqual(
+      BENCHMARK_PROBE_RESPONSE_MAX_BYTES + 3 * 1024 * 1024
+    );
   });
 
   it('reads only the head of an error body', async () => {

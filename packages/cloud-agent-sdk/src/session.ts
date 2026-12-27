@@ -5,6 +5,7 @@
  * `resolveSession` determines the session type and routes to Cloud Agent,
  * CLI live, or CLI historical transport.
  */
+import { isControlPlaneSessionId } from '@kilocode/session-ingest-contracts';
 import type { ToolDisplayMode } from './tool-detail-marker';
 import type { NormalizedEvent, ServiceEvent } from './normalizer';
 import type { RemoteModelState } from './remote-model-catalog';
@@ -564,7 +565,7 @@ function createCloudAgentSession(config: CloudAgentSessionConfig): CloudAgentSes
         if (
           !config.transport.fetchSnapshot &&
           !config.transport.fetchSnapshotPage &&
-          !resolved.cloudAgentSessionId.startsWith('workspace_')
+          !isControlPlaneSessionId(resolved.cloudAgentSessionId)
         ) {
           throw new Error(
             'CloudAgentSession transport.fetchSnapshot or transport.fetchSnapshotPage is required for Cloud Agent sessions'

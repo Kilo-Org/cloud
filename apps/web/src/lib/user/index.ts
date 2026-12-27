@@ -1,4 +1,8 @@
 import { getTrustedSignupClientIp } from '@/lib/auth/trusted-signup-ip';
+import {
+  USER_DATA_EXPORT_ARCHIVE_FILENAME,
+  USER_DATA_EXPORT_OBJECT_KEY_PREFIX,
+} from '@kilocode/uts-contracts';
 import { safeDbErrorLog } from '@/lib/auth/safe-db-error-log';
 import { deleteStepUpRowsForUser } from '@kilocode/web-shared/lib/admin/step-up-store';
 import {
@@ -179,6 +183,8 @@ import {
   kiloclaw_access_codes,
   user_feedback,
   cloud_agent_feedback,
+  app_reported_messages,
+  cliSessions,
   security_advisor_scans,
   kilo_pass_scheduled_changes,
   security_analysis_owner_state,
@@ -2373,6 +2379,7 @@ function normalizedEmailCondition(address: SQLWrapper, targets: readonly string[
  * - App Store account token and retained Kilo Pass store purchase/event token fields
  * - user_feedback (deleted, including feedback text and context JSON)
  * - cloud_agent_feedback (deleted, including feedback text and recent messages)
+ * - app_reported_messages (deleted, including message and signature JSON)
  * - user_data_exports and their multipart/outbox state (external object keys
  *   are copied to durable deletion tombstones for Worker cleanup)
  * - Stripe early-fraud-warning/dispute retained user links (FK nulled)
@@ -2638,7 +2645,7 @@ export async function anonymizeCloudUserData(
   await tx.delete(uts_auth_import_handoffs).where(eq(uts_auth_import_handoffs.user_id, userId));
   await tx.execute(sql`
     INSERT INTO user_data_export_object_deletions (object_key, multipart_upload_id, available_at)
-    SELECT COALESCE(r2_object_key, 'exports/' || id::text || '/kilo-data-export.jsonl.gz'),
+    SELECT COALESCE(r2_object_key, ${USER_DATA_EXPORT_OBJECT_KEY_PREFIX}::text || id::text || '/'::text || ${USER_DATA_EXPORT_ARCHIVE_FILENAME}::text),
       multipart_upload_id,
       CASE
         WHEN lease_expires_at > now() THEN lease_expires_at
@@ -3652,6 +3659,20 @@ export async function anonymizeCloudUserData(
   // ── 4. Delete owned content and nullify FK references ───────────────
   await tx.delete(user_feedback).where(eq(user_feedback.kilo_user_id, userId));
   await tx.delete(cloud_agent_feedback).where(eq(cloud_agent_feedback.kilo_user_id, userId));
+  await tx
+    .delete(app_reported_messages)
+    .where(
+      or(
+        eq(app_reported_messages.kilo_user_id, userId),
+        inArray(
+          app_reported_messages.cli_session_id,
+          tx
+            .select({ session_id: cliSessions.session_id })
+            .from(cliSessions)
+            .where(eq(cliSessions.kilo_user_id, userId))
+        )
+      )
+    );
   await tx
     .update(stripe_early_fraud_warning_cases)
     .set({ kilo_user_id: null })

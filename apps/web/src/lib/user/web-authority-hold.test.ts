@@ -399,6 +399,57 @@ describe('durable Web authority hold', () => {
     ]);
   });
 
+  it('keeps recovery custody when a committed hold replays its recovery refusal', async () => {
+    const subject = await setup();
+    let applied = 0;
+    let recoveryRefused = false;
+    const transport: WebAuthorityHoldTransport = {
+      ...noRecoveryTransport,
+      ready: async () => true,
+      async command(action, request) {
+        if (action === 'prepare') {
+          return {
+            outcome: 'prepared',
+            intent_id: request.intent_id,
+            batch_digest: digest,
+            applied_count: 0,
+          };
+        }
+        if (action === 'status') {
+          if (recoveryRefused) return { outcome: 'refused', error: 'credential_recovery_required' };
+          return {
+            outcome: 'prepared',
+            intent_id: request.intent_id,
+            batch_digest: digest,
+            applied_count: applied,
+          };
+        }
+        // The commit resolved, but its response never reached Web.
+        return null;
+      },
+      async effect() {
+        applied++;
+        return true;
+      },
+    };
+    await expect(runHeldWebAuthorityMutation(mutationFor(subject), transport)).resolves.toBe(
+      'done'
+    );
+    await expect(drainWebAuthorityHold(transport)).resolves.toBe('failed');
+    await expireLease(subject);
+    recoveryRefused = true;
+    await expect(drainWebAuthorityHold(transport)).resolves.toBe('recovery_required');
+    await expect(
+      db
+        .select({
+          phase: uts_web_authority_intents.phase,
+          recovery_required: uts_web_authority_intents.recovery_required,
+        })
+        .from(uts_web_authority_intents)
+        .where(eq(uts_web_authority_intents.subject, subject))
+    ).resolves.toEqual([{ phase: 'committed', recovery_required: true }]);
+  });
+
   it('keeps custody of an ambiguous provider write instead of aborting it', async () => {
     const subject = await setup();
     let sawCustody = false;

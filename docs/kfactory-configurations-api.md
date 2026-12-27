@@ -319,8 +319,8 @@ curl -sS -X POST "$KILO_API_BASE/api/kfactory/configurations/$CONFIGURATION_ID/p
   the stored confirmed result without duplicate writes.
 - `503 unavailable` during `create`: repeat the same request and idempotency key; the server checks
   the preallocated profile ID in Cloud before creating again.
-- Revoked `can_access_factory` permission or KFactory disabled: admission returns empty `404`/`503`;
-  existing bindings and Cloud profile content are not modified.
+- Revoked `can_access_factory` permission returns an empty `404`; unavailable storage returns an
+  empty `503`. Existing bindings and Cloud profile content are not modified.
 
 ### `GET /api/kfactory/configurations/{configurationId}/journal`
 

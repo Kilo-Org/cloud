@@ -5,15 +5,20 @@
  * files and schema definitions only, so it runs without a database.
  */
 import { describe, expect, it } from '@jest/globals';
-import type { SQL } from 'drizzle-orm';
-import { PgDialect, getTableConfig, type PgTable } from 'drizzle-orm/pg-core';
-import { generateDrizzleJson, generateMigration } from 'drizzle-kit/api';
+import { getTableConfig } from 'drizzle-orm/pg-core';
 import * as fs from 'fs';
 import * as path from 'path';
+import {
+  declaredIndexDefinitions,
+  getPendingSchemaDiff,
+  readMigrationJournal,
+  readMigrationSql,
+  readSnapshot,
+  type DeclaredIndex,
+} from './__tests__/migration-test-helpers';
 import * as schema from './schema';
 
 const MIGRATION_TAG = '0558_kilocode_users_backfill_partial_indexes';
-const MIGRATION_FILE = `${MIGRATION_TAG}.sql`;
 
 const NORMALIZED_EMAIL_INDEX = 'IDX_kilocode_users_missing_normalized_email';
 const EMAIL_DOMAIN_INDEX = 'IDX_kilocode_users_missing_email_domain';
@@ -36,40 +41,6 @@ const BLOCKED_AT_PREDICATE =
 const BLOCKED_PEPPER_PREDICATE =
   `"kilocode_users"."blocked_reason" IS NOT NULL AND ` +
   `"kilocode_users"."api_token_pepper" IS NULL`;
-
-type WhereQuery = { sql: string; params: unknown[] };
-type DeclaredIndex = {
-  columns: string[];
-  unique: boolean | undefined;
-  concurrently: boolean | undefined;
-  where: WhereQuery | null;
-};
-
-function indexDefinitions(table: PgTable): Map<string, DeclaredIndex> {
-  const config = getTableConfig(table);
-  const dialect = new PgDialect();
-  return new Map(
-    config.indexes.map(index => {
-      const where = index.config.where;
-      return [
-        index.config.name ?? '',
-        {
-          columns: index.config.columns.map(column => {
-            const name = (column as { name?: unknown }).name;
-            return typeof name === 'string' ? name : dialect.sqlToQuery(column as SQL).sql;
-          }),
-          unique: index.config.unique,
-          concurrently: index.config.concurrently,
-          where: where ? (dialect.sqlToQuery(where) as WhereQuery) : null,
-        },
-      ];
-    })
-  );
-}
-
-function readMigrationSql(): string {
-  return fs.readFileSync(path.join(__dirname, 'migrations', MIGRATION_FILE), 'utf-8');
-}
 
 function readBackfillSource(file: string): string {
   return fs.readFileSync(
@@ -156,52 +127,59 @@ function backfillWork(indexes: Map<string, DeclaredIndex>, rows: UserBackfillRow
 
 describe('kilocode_users backfill partial indexes', () => {
   it('declares all four partial indexes as concurrent on (id) with matching predicates', () => {
-    const indexes = indexDefinitions(schema.kilocode_users);
+    const indexes = declaredIndexDefinitions(schema.kilocode_users);
 
     expect(indexes.get(NORMALIZED_EMAIL_INDEX)).toEqual({
       columns: ['id'],
       unique: false,
       concurrently: true,
+      method: 'btree',
       where: { sql: NORMALIZED_EMAIL_PREDICATE, params: [] },
     });
     expect(indexes.get(EMAIL_DOMAIN_INDEX)).toEqual({
       columns: ['id'],
       unique: false,
       concurrently: true,
+      method: 'btree',
       where: { sql: EMAIL_DOMAIN_PREDICATE, params: [] },
     });
     expect(indexes.get(BLOCKED_AT_INDEX)).toEqual({
       columns: ['id'],
       unique: false,
       concurrently: true,
+      method: 'btree',
       where: { sql: BLOCKED_AT_PREDICATE, params: [] },
     });
     expect(indexes.get(BLOCKED_PEPPER_INDEX)).toEqual({
       columns: ['id'],
       unique: false,
       concurrently: true,
+      method: 'btree',
       where: { sql: BLOCKED_PEPPER_PREDICATE, params: [] },
     });
   });
 
   it('keeps existing kilocode_users indexes, columns, and check constraints intact', () => {
-    const indexes = indexDefinitions(schema.kilocode_users);
+    const indexes = declaredIndexDefinitions(schema.kilocode_users);
     expect(indexes.get('IDX_kilocode_users_normalized_email')).toEqual({
       columns: ['normalized_email'],
       unique: false,
-      concurrently: undefined,
+      concurrently: false,
+      method: 'btree',
       where: null,
     });
     expect(indexes.get('IDX_kilocode_users_email_domain')).toEqual({
       columns: ['email_domain'],
       unique: false,
-      concurrently: undefined,
+      concurrently: false,
+      method: 'btree',
       where: null,
     });
     expect(indexes.get('IDX_kilocode_users_blocked_at')).toEqual({
       columns: ['blocked_at'],
       unique: false,
-      concurrently: undefined,
+      concurrently: false,
+      method: 'btree',
       where: null,
     });
     expect(indexes.get('IDX_kilocode_users_missing_safety_identifiers')).toMatchObject({
@@ -228,10 +206,7 @@ describe('kilocode_users backfill partial indexes', () => {
   });
 
   it('links the generated snapshot to the previous migration and records all four indexes', () => {
-    const migrationsDir = path.join(__dirname, 'migrations');
-    const journal = JSON.parse(
-      fs.readFileSync(path.join(migrationsDir, 'meta', '_journal.json'), 'utf-8')
-    ) as { entries: { idx: number; when: number; tag: string }[] };
+    const journal = readMigrationJournal();
     const entry = journal.entries.find(candidate => candidate.tag === MIGRATION_TAG);
     expect(entry).toBeDefined();
     if (!entry) throw new Error('missing journal entry');
@@ -240,25 +215,8 @@ describe('kilocode_users backfill partial indexes', () => {
     if (!previous) throw new Error('missing previous journal entry');
     expect(entry.when).toBeGreaterThan(previous.when);
 
-    const previousSnapshot = JSON.parse(
-      fs.readFileSync(
-        path.join(
-          migrationsDir,
-          'meta',
-          `${previous.idx.toString().padStart(4, '0')}_snapshot.json`
-        ),
-        'utf-8'
-      )
-    ) as { id: string };
-    const currentSnapshot = JSON.parse(
-      fs.readFileSync(
-        path.join(migrationsDir, 'meta', `${entry.idx.toString().padStart(4, '0')}_snapshot.json`),
-        'utf-8'
-      )
-    ) as {
-      prevId: string;
-      tables: Record<string, { indexes: Record<string, unknown> }>;
-    };
+    const previousSnapshot = readSnapshot(previous.idx);
+    const currentSnapshot = readSnapshot(entry.idx);
     expect(currentSnapshot.prevId).toBe(previousSnapshot.id);
 
     const usersIndexes = currentSnapshot.tables['public.kilocode_users']?.indexes ?? {};
@@ -285,32 +243,13 @@ describe('kilocode_users backfill partial indexes', () => {
   });
 
   it('has no pending schema diff against the latest migration snapshot', async () => {
-    const migrationsDir = path.join(__dirname, 'migrations');
-    const journal = JSON.parse(
-      fs.readFileSync(path.join(migrationsDir, 'meta', '_journal.json'), 'utf-8')
-    ) as { entries: { idx: number; tag: string }[] };
+    const journal = readMigrationJournal();
     expect(journal.entries.some(entry => entry.tag === MIGRATION_TAG)).toBe(true);
-    const latest = journal.entries.at(-1);
-    if (!latest) throw new Error('journal is empty');
-
-    const snapshotPath = path.join(
-      migrationsDir,
-      'meta',
-      `${latest.idx.toString().padStart(4, '0')}_snapshot.json`
-    );
-    // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-redundant-type-constituents -- drizzle-kit API types
-    const latestSnapshot: Parameters<typeof generateMigration>[0] & { id: string } = JSON.parse(
-      fs.readFileSync(snapshotPath, 'utf-8')
-    );
-    // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-argument, @typescript-eslint/no-unsafe-member-access -- drizzle-kit API types
-    const currentSchema = generateDrizzleJson(schema, latestSnapshot.id);
-    const pending = await generateMigration(latestSnapshot, currentSchema);
-
-    expect(pending).toEqual([]);
+    expect(await getPendingSchemaDiff(journal)).toEqual([]);
   });
 
   it('breaks out retry-safe concurrent index builds with no blocking DDL', () => {
-    const sql = readMigrationSql();
+    const sql = readMigrationSql(MIGRATION_TAG);
     expect(sql.endsWith('\n')).toBe(true);
     expect(sql).toMatch(/^COMMIT;\n--> statement-breakpoint\n/);
     expect(sql).not.toContain(';--> statement-breakpoint');
@@ -421,7 +360,7 @@ describe('kilocode_users backfill partial indexes', () => {
       }
     );
 
-    const indexes = indexDefinitions(schema.kilocode_users);
+    const indexes = declaredIndexDefinitions(schema.kilocode_users);
     const indexed = backfillWork(indexes, rows);
     const unindexed = backfillWork(new Map(), rows);
 

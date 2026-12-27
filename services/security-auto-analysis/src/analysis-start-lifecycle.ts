@@ -1,7 +1,9 @@
 import type { WorkerDb } from '@kilocode/db/client';
 import {
+  SECURITY_ANALYSIS_QUEUE_STATUSES,
   SecurityAuditLogAction,
   SecurityFindingAuditSourceContext,
+  type SecurityAnalysisQueueStatus,
 } from '@kilocode/db/schema-types';
 import {
   SECURITY_FINDING_AUDIT_SYSTEM_ACTOR,
@@ -45,7 +47,7 @@ export type AnalysisStartLifecycleOutcome =
   | {
       type: 'start-failed';
       errorMessage: string;
-      queueStatus: 'queued' | 'failed';
+      queueStatus: Exclude<AnalysisQueueStatus, 'pending' | 'running' | 'completed'>;
       failureCode: AutoAnalysisFailureCode;
       incrementAttempt: boolean;
       nextRetryAt: string | null;
@@ -65,7 +67,7 @@ export type AnalysisCallbackLifecycleOutcome =
       type: 'superseded';
     };
 
-export type AnalysisQueueStatus = 'queued' | 'pending' | 'running' | 'completed' | 'failed';
+export type AnalysisQueueStatus = SecurityAnalysisQueueStatus;
 
 /**
  * Derives the backward-compatible `security_findings.analysis_status` projection from the
@@ -91,12 +93,8 @@ export function projectFindingAnalysisStatus(
 
 /** The database column is text; normalize it to the states the queue actually uses. */
 function analysisQueueStatus(value: string): AnalysisQueueStatus {
-  return value === 'queued' ||
-    value === 'pending' ||
-    value === 'running' ||
-    value === 'completed' ||
-    value === 'failed'
-    ? value
+  return SECURITY_ANALYSIS_QUEUE_STATUSES.includes(value as AnalysisQueueStatus)
+    ? (value as AnalysisQueueStatus)
     : 'pending';
 }
 
@@ -439,7 +437,7 @@ export async function transitionAnalysisStartLifecycle(
 ): Promise<{
   transitioned: boolean;
   /** Row state before the fenced write; absent when the guard rejected the transition. */
-  fromState?: 'queued' | 'pending' | 'running' | 'completed' | 'failed' | null;
+  fromState?: AnalysisQueueStatus | null;
   /** Persisted attempt count after the write; absent when rejected. */
   attemptCount?: number | null;
 }> {
@@ -605,7 +603,7 @@ export async function transitionAnalysisStartLifecycle(
 
 function queueStatusForOutcome(
   outcome: AnalysisStartLifecycleOutcome
-): 'queued' | 'running' | 'completed' | 'failed' {
+): Exclude<AnalysisQueueStatus, 'pending'> {
   if (outcome.type === 'triage-only-completed') return 'completed';
   if (outcome.type === 'sandbox-running') return 'running';
   return outcome.queueStatus;

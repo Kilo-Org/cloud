@@ -25,18 +25,22 @@ import {
   verifyTicket,
   type LiveTicket,
 } from '../live/ticket';
-import { isBoundedJson, tenantSchema, type Tenant } from '../protocol';
+import {
+  liveCommandIDSchema,
+  liveCommandBodySchema,
+  liveCommandSchema,
+  liveCommandTypeSchema,
+  tenantSchema,
+  type Tenant,
+} from '../protocol';
 import { getPresenceStub } from './SessionPresenceDO';
 import { migrationsCurrent } from './migrations';
 import { diagnostic, metricsEnabled, phase, syncPhase } from '../metrics';
 
 const LATEST_MIGRATION_MILLIS = migrations.journal.entries.at(-1)?.when ?? 0;
 
-const commandSchema = z.strictObject({
+const commandSchema = liveCommandSchema.extend({
   channel: z.literal('commands'),
-  type: z.string().min(1).max(256),
-  body: z.unknown().default(null).refine(isBoundedJson),
-  commandID: z.string().min(1).max(256),
   liveOnly: z.boolean().optional(),
   ttlMs: z.number().int().min(1).max(LIVE_LIMITS.mailboxMaxMs).optional(),
 });
@@ -45,13 +49,13 @@ const frameSchema = z.discriminatedUnion('type', [
     type: z.literal('subscribe'),
     afterSeq: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
   }),
-  z.strictObject({ type: z.literal('ack'), commandID: z.string().min(1).max(256) }),
+  z.strictObject({ type: z.literal('ack'), commandID: liveCommandIDSchema }),
   z.strictObject({ type: z.literal('reauth'), ticket: z.string().min(1).max(8192) }),
 ]);
 const eventSchema = z.strictObject({
   channel: z.literal('events'),
-  type: z.string().min(1).max(256),
-  body: z.unknown().default(null).refine(isBoundedJson),
+  type: liveCommandTypeSchema,
+  body: liveCommandBodySchema,
 });
 const relayTicketSchema = ticketSchema.refine(ticket => ticket.aud === 'session-relay');
 const attachmentSchema = z.strictObject({
@@ -301,7 +305,7 @@ export class SessionRelayDO extends DurableObject<Env> {
     if (!this.takeRate(ticket, 'status'))
       return error(429, 'rate_limit_exceeded', 'Relay rate limit exceeded');
     await this.schedule();
-    if (!z.string().min(1).max(256).safeParse(input.commandID).success)
+    if (!liveCommandIDSchema.safeParse(input.commandID).success)
       return error(400, 'invalid_request', 'Invalid command ID');
     const row = this.db
       .select()
@@ -1160,8 +1164,10 @@ export class SessionRelayDO extends DurableObject<Env> {
       .returning()
       .get();
     this.noteCommandInserted(expiresAt, liveOnly);
-    const delivered =
-      runner && row && row.payload !== null ? this.deliverCommand(runner, row, row.payload) : false;
+    const status =
+      runner && row && row.payload !== null
+        ? this.deliverCommand(runner, row, row.payload)
+        : (row?.status ?? 'queued');
     liveMetric(this.env, {
       route: 'relay.commands',
       role: ticket.role,
@@ -1170,7 +1176,7 @@ export class SessionRelayDO extends DurableObject<Env> {
     });
     return {
       ok: true,
-      body: { commandID: command.commandID, status: delivered ? 'delivered' : 'queued' },
+      body: { commandID: command.commandID, status },
     };
   }
 
@@ -1189,14 +1195,21 @@ export class SessionRelayDO extends DurableObject<Env> {
     );
   }
 
-  private deliverCommand(ws: WebSocket, row: CommandRow, payload: string): boolean {
+  private deliverCommand(ws: WebSocket, row: CommandRow, payload: string): CommandRow['status'] {
     const state = this.attachment(ws);
-    if (!state || state.closed) return false;
-    if (!this.sendText(ws, state, this.commandText(row, payload), 'Command delivery failed'))
-      return false;
+    if (!state || state.closed) return row.status;
+    if (!this.sendText(ws, state, this.commandText(row, payload), 'Command delivery failed')) {
+      // Closing the failed runner expires live-only queued rows, so report the persisted status.
+      const current = this.db
+        .select({ status: relayCommands.status })
+        .from(relayCommands)
+        .where(eq(relayCommands.command_id, row.command_id))
+        .get();
+      return current?.status ?? row.status;
+    }
     // Delivery is not acknowledgement: a retained row replays on every runner connection. Only the
     // first hand-off changes stored state, so a replay writes nothing and announces nothing.
-    if (row.status === 'delivered' && row.delivered_at !== null) return true;
+    if (row.status === 'delivered' && row.delivered_at !== null) return row.status;
     this.db
       .update(relayCommands)
       .set({ status: 'delivered', delivered_at: row.delivered_at ?? Date.now() })
@@ -1204,7 +1217,7 @@ export class SessionRelayDO extends DurableObject<Env> {
       .run();
     if (row.status !== 'delivered')
       this.broadcastCommandStatuses([{ commandID: row.command_id, status: 'delivered' }]);
-    return true;
+    return 'delivered';
   }
 
   private deliverMailbox(ws: WebSocket): void {

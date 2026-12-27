@@ -13,6 +13,7 @@ import { addDuplicateKeyIssues } from './duplicate-keys';
 import { TaxonomyRouteKeySchema } from './taxonomy';
 import { AutoRouterSchema, DEFAULT_AUTO_ROUTER, type AutoRouter } from './router';
 import { OwnerIdentityShape } from './owner';
+import { BENCHMARK_CONTAINER_BUDGET } from './benchmark-budget.mjs';
 import {
   POLICY_SETTING_VALUE_DEFAULTS,
   POLICY_SETTING_VALUE_SCHEMAS,
@@ -47,14 +48,7 @@ export const BENCHMARK_QUEUE_SELECTORS = [...BENCHMARK_RUN_PURPOSES, 'both'] as 
 export const BenchmarkQueueSelectorSchema = z.enum(BENCHMARK_QUEUE_SELECTORS);
 export type BenchmarkQueueSelector = (typeof BENCHMARK_QUEUE_SELECTORS)[number];
 
-/**
- * Total live decider containers the benchmark runner may hold, shared by every
- * router and queue. Each queue job holds one container for its consumer
- * invocation, so this equals Cloudflare's limit of 250 concurrent push-consumer
- * invocations. Raising it needs a Cloudflare limit increase plus matching
- * container `max_instances` and jobs consumer `max_concurrency` in wrangler.jsonc.
- */
-export const BENCHMARK_CONTAINER_BUDGET = 250;
+export { BENCHMARK_CONTAINER_BUDGET };
 
 /** Scheduler limits an admin can override at runtime, without a deploy. */
 export const BENCHMARK_SCHEDULER_SETTING_KEYS = ['slots', 'modelConcurrency'] as const;
@@ -279,8 +273,9 @@ export const BenchmarkModelSummarySchema = z.object({
   // equals the golden route key, the only axes the decision engine reads.
   // Null for decider runs and for classifier runs recorded before it existed.
   routeAccuracy: z.number().min(0).max(1).nullable().default(null),
-  // Mean tokens per graded case, as the CLI reports them on `step_finish`: input excludes cache
-  // reads, output excludes reasoning. Null for summaries recorded before token capture.
+  // Mean tokens per graded case with disjoint input counts: avgInputTokens excludes cache reads
+  // (and includes cache writes), avgCachedInputTokens is the cached-read subset, and output
+  // excludes reasoning. Null for summaries recorded before token capture.
   avgInputTokens: z.number().nonnegative().nullable().default(null),
   avgCachedInputTokens: z.number().nonnegative().nullable().default(null),
   avgOutputTokens: z.number().nonnegative().nullable().default(null),

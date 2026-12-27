@@ -1,4 +1,6 @@
 import { type Href } from 'expo-router';
+import { type TFunction } from 'i18next';
+import { type ReactNode } from 'react';
 import { Cpu, Globe, Mic } from '@/components/ui/icons';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
@@ -15,6 +17,7 @@ import { RowGroup } from '@/components/ui/row-group';
 import { Section } from '@/components/ui/section';
 import { Text } from '@/components/ui/text';
 import { VoiceTestField } from '@/components/voice-test-field';
+import { SUPPORTED_LANGUAGES } from '@/i18n/languages';
 import { useSinglePushRoute } from '@/lib/hooks/use-single-push-route';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { useOrganization } from '@/lib/organization-context';
@@ -22,7 +25,14 @@ import { PROFILE_TAB_HREF } from '@/lib/profile-navigation';
 import { VOICE_INPUT_SETTINGS } from '@/lib/settings-search/preference-sources';
 import { useGatewayTranscriptionModelSelection } from '@/lib/voice-input/gateway/gateway-transcription-model-selection';
 import { useGatewayTranscriptionPreference } from '@/lib/voice-input/gateway/gateway-transcription-preference';
-import { voiceInputLanguageDisplayName } from '@/lib/voice-input/voice-input-language';
+import { useVoiceRecognitionLanguages } from '@/lib/voice-input/use-voice-recognition-languages';
+import { resolveVoiceInputEngineName } from '@/lib/voice-input/voice-input-engine-mode';
+import {
+  resolveVoiceInputLanguageSelection,
+  voiceInputLanguageDisplayName,
+  type VoiceInputLanguageOptions,
+  type VoiceInputLanguageSelection,
+} from '@/lib/voice-input/voice-input-language';
 import {
   useVoiceInputLanguage,
   useVoiceInputLanguageLoaded,
@@ -34,6 +44,79 @@ import {
  * claim a selection nor repeat the failure copy.
  */
 const NO_MODEL_VALUE = '—';
+
+function languageSelectionSubtitle(t: TFunction, selection: VoiceInputLanguageSelection): string {
+  if (selection.status === 'loading') {
+    return t('common.loading');
+  }
+  if (selection.status === 'automatic') {
+    return t('voiceLanguage.automatic');
+  }
+  return voiceInputLanguageDisplayName(selection.tag);
+}
+
+/**
+ * Shared Language row shell. The active-mode wrapper decides the subtitle so
+ * this row and the picker always name the option the picker marks selected.
+ */
+function VoiceInputLanguageRow({
+  subtitle,
+  disabled,
+  onPress,
+}: Readonly<{ subtitle: string; disabled: boolean; onPress: () => void }>) {
+  const { t } = useTranslation();
+  return (
+    <SettingsTarget item={VOICE_INPUT_SETTINGS.language}>
+      <ConfigureRow
+        icon={Globe}
+        title={t(VOICE_INPUT_SETTINGS.language.label)}
+        subtitle={subtitle}
+        disabled={disabled}
+        onPress={onPress}
+      />
+    </SettingsTarget>
+  );
+}
+
+function GatewayVoiceLanguageRow({
+  chosen,
+  onPress,
+}: Readonly<{ chosen: string | null; onPress: () => void }>) {
+  const { t } = useTranslation();
+  const selection = resolveVoiceInputLanguageSelection(chosen, {
+    status: 'ready',
+    tags: SUPPORTED_LANGUAGES,
+  });
+  return (
+    <VoiceInputLanguageRow
+      subtitle={languageSelectionSubtitle(t, selection)}
+      disabled={false}
+      onPress={onPress}
+    />
+  );
+}
+
+function DeviceVoiceLanguageRow({
+  chosen,
+  onPress,
+}: Readonly<{ chosen: string | null; onPress: () => void }>) {
+  const { t } = useTranslation();
+  const { languages, isLoading, isError } = useVoiceRecognitionLanguages();
+  let options: VoiceInputLanguageOptions = { status: 'loading' };
+  if (!isLoading && (isError || languages.length === 0)) {
+    options = { status: 'unavailable' };
+  } else if (!isLoading) {
+    options = { status: 'ready', tags: languages };
+  }
+  const selection = resolveVoiceInputLanguageSelection(chosen, options);
+  return (
+    <VoiceInputLanguageRow
+      subtitle={languageSelectionSubtitle(t, selection)}
+      disabled={false}
+      onPress={onPress}
+    />
+  );
+}
 
 /**
  * Voice input settings subpage. The gateway switch is the s1 move; the model
@@ -56,6 +139,8 @@ export function VoiceInputSettingsScreen({
   );
   const chosen = useVoiceInputLanguage();
   const languageLoaded = useVoiceInputLanguageLoaded();
+  const languageEngine = resolveVoiceInputEngineName(gatewayTranscriptionEnabled);
+  const languageRowReady = gatewayTranscriptionLoaded && languageLoaded;
   const { t } = useTranslation();
 
   // Only a live choice can open the picker; while off, loading, or without a
@@ -78,15 +163,19 @@ export function VoiceInputSettingsScreen({
     modelSubtitle = model.name;
   }
 
-  // The stored tag is a BCP-47 value the picker wrote, so naming it by its
-  // endonym reads like the picker rows. Until the SecureStore read resolves,
-  // the row shows the loading caption instead of claiming "Automatic" for a
-  // choice that may exist.
-  let languageSubtitle = t('voiceLanguage.automatic');
-  if (!languageLoaded) {
-    languageSubtitle = t('common.loading');
-  } else if (chosen) {
-    languageSubtitle = voiceInputLanguageDisplayName(chosen);
+  const openLanguagePicker = () => {
+    pushOnce('/(app)/voice-language-picker' as Href);
+  };
+
+  let languageRow: ReactNode = null;
+  if (!languageRowReady) {
+    languageRow = (
+      <VoiceInputLanguageRow subtitle={t('common.loading')} disabled onPress={openLanguagePicker} />
+    );
+  } else if (languageEngine === 'gateway') {
+    languageRow = <GatewayVoiceLanguageRow chosen={chosen} onPress={openLanguagePicker} />;
+  } else {
+    languageRow = <DeviceVoiceLanguageRow chosen={chosen} onPress={openLanguagePicker} />;
   }
 
   return (
@@ -130,17 +219,7 @@ export function VoiceInputSettingsScreen({
                 }}
               />
             </SettingsTarget>
-            <SettingsTarget item={VOICE_INPUT_SETTINGS.language}>
-              <ConfigureRow
-                icon={Globe}
-                title={t(VOICE_INPUT_SETTINGS.language.label)}
-                subtitle={languageSubtitle}
-                disabled={!languageLoaded}
-                onPress={() => {
-                  pushOnce('/(app)/voice-language-picker' as Href);
-                }}
-              />
-            </SettingsTarget>
+            {languageRow}
           </RowGroup>
           {/* The explanation is the caption the card answers to, so the switch
               row keeps its two-line budget whatever the language or width. */}

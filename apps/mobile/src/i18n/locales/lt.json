@@ -5211,7 +5211,10 @@
       "myUsageNotice": "Matote savo naudojimą organizacijoje {{organization}}.",
       "thisOrganization": "ši organizacija",
       "viewOrgWide": "Peržiūrėti visos organizacijos naudojimą"
-    }
+    },
+    "topProjects": "Populiariausi projektai",
+    "topUsers": "Aktyviausi naudotojai",
+    "unattributed": "Nepriskirta"
   },
   "integrations": {
     "title": "Integracijos",

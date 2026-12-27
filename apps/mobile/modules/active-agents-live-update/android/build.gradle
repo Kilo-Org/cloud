@@ -3,10 +3,18 @@
 // same feature as an ActivityKit Live Activity through `expo-widgets`
 // (src/glanceable-ios/); both drive the shared pipeline in
 // src/lib/glanceable/, whose one answer body is approve-ask.ts.
+import groovy.json.JsonSlurper
+
 apply plugin: 'com.android.library'
 
 group = 'com.kilocode.activeagentsliveupdate'
 version = '0.1.0'
+
+def widgetConfig = new JsonSlurper().parse(new File(projectDir, '../../../src/glanceable-android/widget-config.json'))
+def androidWidgetName = widgetConfig?.widgets?.getAt(0)?.name
+if (!(androidWidgetName instanceof String) || androidWidgetName.isEmpty()) {
+  throw new GradleException('widget-config.json must define widgets[0].name')
+}
 
 def expoModulesCorePlugin = new File(project(":expo-modules-core").projectDir.absolutePath, "ExpoModulesCorePlugin.gradle")
 apply from: expoModulesCorePlugin
@@ -17,6 +25,10 @@ useDefaultAndroidSdkVersions()
 
 android {
   namespace "com.kilocode.activeagentsliveupdate"
+  buildFeatures { buildConfig true }
+  defaultConfig {
+    buildConfigField 'String', 'ANDROID_WIDGET_NAME', "\"${androidWidgetName}\""
+  }
   lintOptions {
     abortOnError false
   }

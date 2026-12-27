@@ -440,6 +440,17 @@ describe('customRouterBenchmarks', () => {
     expect(afterModelChange?.poolVersion).not.toBe(before.poolVersion);
   });
 
+  test('rejects a stored pool that fails context validation as a bad request', async () => {
+    await createRouter({ userId: user.id, entries: [entries()[0]!, entries()[0]!] });
+    const caller = await createCallerForUser(user.id);
+
+    await expect(caller.customRouterBenchmarks.quote({ slug: 'coding' })).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: expect.stringContaining('Duplicate entry'),
+    });
+    expect(mockedQuote).not.toHaveBeenCalled();
+  });
+
   test('does not read another user’s pool', async () => {
     await createRouter({ userId: user.id });
     const other = await insertTestUser();

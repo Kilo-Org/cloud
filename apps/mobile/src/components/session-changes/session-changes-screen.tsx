@@ -29,6 +29,7 @@ import { i18n } from '@/i18n';
 import { formatDate } from '@/lib/format';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { clearDraft, saveDraft, sessionChangesReviewDraftKey } from '@/lib/persist/drafts';
+import { parseTimestamp } from '@/lib/utils';
 import { useDraftFlushOnBackground } from '@/lib/persist/use-draft-flush';
 import { useFencedDraftLoad } from '@/lib/persist/use-draft-load';
 import {
@@ -276,7 +277,9 @@ function SessionChangesScreenContent({
   const asOf = useMemo(() => {
     if (snapshot !== null) {
       return t('agentChat.sessionChanges.asOf', {
-        time: formatDate(new Date(snapshot.capturedAt), i18n.language, { timeStyle: 'short' }),
+        time: formatDate(parseTimestamp(snapshot.capturedAt), i18n.language, {
+          timeStyle: 'short',
+        }),
       });
     }
     if (diffHasCapture) {

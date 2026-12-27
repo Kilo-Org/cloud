@@ -15,6 +15,7 @@ import {
 } from 'drizzle-orm';
 import type { DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 import { SQLiteSyncDialect } from 'drizzle-orm/sqlite-core';
+import { MESSAGE_ITEM_ID_PREFIX } from '@kilocode/session-ingest-contracts';
 import {
   createEventQueries,
   prefixUpperBound,
@@ -301,7 +302,7 @@ export function createSessionEventQueries(
       }
       const cursor = advanceCursor();
       const costEntityId =
-        params.entityId !== undefined && params.entityId.startsWith('message/')
+        params.entityId !== undefined && params.entityId.startsWith(MESSAGE_ITEM_ID_PREFIX)
           ? params.entityId
           : null;
       const before = costEntityId === null ? null : costTotals.readRow(costEntityId);

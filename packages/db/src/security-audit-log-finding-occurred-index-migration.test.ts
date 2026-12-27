@@ -4,8 +4,8 @@
  * `IDX_security_audit_log_finding_occurred` on
  * `security_audit_log (finding_id, COALESCE(occurred_at, created_at))`
  * `WHERE "security_audit_log"."finding_id" IS NOT NULL`.
- * Like `migration-journal.test.ts` this reads generated files, schema
- * definitions, and production source only, so it runs without a database.
+ * Like `migration-journal.test.ts` this reads generated files and schema
+ * definitions only, so it runs without a database.
  */
 import { describe, expect, it } from '@jest/globals';
 import type { SQL } from 'drizzle-orm';
@@ -60,74 +60,6 @@ function indexDefinitions(table: PgTable): Map<string, DeclaredIndex> {
 
 function readMigrationSql(): string {
   return fs.readFileSync(path.join(__dirname, 'migrations', MIGRATION_FILE), 'utf-8');
-}
-
-type AuditRow = {
-  finding_id: string | null;
-  action: string;
-  occurred_at: number | null;
-  created_at: number;
-};
-
-const REMEDIATION_ACTIONS = new Set([
-  'security.remediation.queued',
-  'security.remediation.started',
-  'security.remediation.pr_opened',
-  'security.remediation.failed',
-  'security.remediation.blocked',
-  'security.remediation.no_changes_needed',
-  'security.remediation.cancelled',
-  'security.remediation.retried',
-]);
-
-function effectiveAt(row: AuditRow): number {
-  return row.occurred_at ?? row.created_at;
-}
-
-/**
- * Deterministic structural work model. The index leads on `finding_id` with
- * the effective timestamp second, so an equality probe plus ordered range read
- * returns matching rows already sorted and never visits non-finding audit rows.
- * Without the index the query scans the whole table, filters in the heap, and
- * sorts the matches.
- */
-function remediationTimelineWork(
-  indexes: Map<string, DeclaredIndex>,
-  rows: AuditRow[],
-  findingId: string,
-  actions: Set<string>
-): { rows: AuditRow[]; scannedRows: number; sortWork: number; total: number } {
-  const partialIndex = [...indexes.values()].find(
-    index =>
-      index.unique === false &&
-      index.concurrently === true &&
-      index.where?.sql === `"security_audit_log"."finding_id" IS NOT NULL` &&
-      index.columns.length === 2 &&
-      index.columns[0]?.name === 'finding_id' &&
-      index.columns[1]?.name ===
-        'COALESCE("security_audit_log"."occurred_at", "security_audit_log"."created_at")'
-  );
-  const matching = rows
-    .filter(row => row.finding_id === findingId && actions.has(row.action))
-    .sort((a, b) => effectiveAt(a) - effectiveAt(b));
-
-  if (partialIndex) {
-    const probeWork = Math.ceil(Math.log2(Math.max(rows.length, 1)));
-    return {
-      rows: matching,
-      scannedRows: matching.length,
-      sortWork: 0,
-      total: probeWork + matching.length + 1,
-    };
-  }
-  const sortWork =
-    matching.length <= 1 ? 0 : matching.length * Math.ceil(Math.log2(matching.length));
-  return {
-    rows: matching,
-    scannedRows: rows.length,
-    sortWork,
-    total: rows.length + matching.length + sortWork,
-  };
 }
 
 describe('security_audit_log finding occurred index', () => {
@@ -364,95 +296,5 @@ describe('security_audit_log finding occurred index', () => {
     expect(sql.indexOf('BEGIN;')).toBeGreaterThan(
       sql.indexOf(`CREATE INDEX CONCURRENTLY "${INDEX_NAME}"`)
     );
-  });
-
-  it('matches the production remediation timeline query that uses this index', () => {
-    const root = path.join(__dirname, '..', '..', '..');
-    const source = fs.readFileSync(
-      path.join(root, 'apps/web/src/lib/security-agent/router/shared-handlers.ts'),
-      'utf-8'
-    );
-    const start = source.indexOf('async function getRemediationTimeline');
-    expect(start).toBeGreaterThan(-1);
-    const querySource = source.slice(start, source.indexOf('\n}\n', start));
-    expect(querySource).toContain(
-      'sql<string>`COALESCE(${security_audit_log.occurred_at}, ${security_audit_log.created_at})`'
-    );
-    expect(querySource).toContain('eq(security_audit_log.finding_id, findingId)');
-    expect(querySource).toContain('.orderBy(asc(effectiveAt))');
-    expect(querySource).toContain('.from(security_audit_log)');
-  });
-
-  it('reduces structural remediation timeline work and preserves edge behavior', () => {
-    const rows: AuditRow[] = [];
-    for (let index = 0; index < 50000; index++) {
-      rows.push({
-        finding_id: null,
-        action: 'security.finding.created',
-        occurred_at: null,
-        created_at: index,
-      });
-    }
-    for (let index = 0; index < 2000; index++) {
-      rows.push({
-        finding_id: `other-finding-${index % 10}`,
-        action: 'security.remediation.started',
-        occurred_at: null,
-        created_at: index,
-      });
-    }
-    const targetEvents: AuditRow[] = [
-      {
-        finding_id: 'finding-1',
-        action: 'security.remediation.pr_opened',
-        occurred_at: null,
-        created_at: 500,
-      },
-      {
-        finding_id: 'finding-1',
-        action: 'security.remediation.started',
-        occurred_at: 100,
-        created_at: 900,
-      },
-      {
-        finding_id: 'finding-1',
-        action: 'security.remediation.queued',
-        occurred_at: 300,
-        created_at: 1000,
-      },
-    ];
-    rows.push(...targetEvents);
-
-    const indexes = indexDefinitions(schema.security_audit_log);
-    const indexed = remediationTimelineWork(indexes, rows, 'finding-1', REMEDIATION_ACTIONS);
-    const unindexed = remediationTimelineWork(new Map(), rows, 'finding-1', REMEDIATION_ACTIONS);
-
-    expect(indexes.get(INDEX_NAME)?.concurrently).toBe(true);
-    expect(indexed.rows.map(row => effectiveAt(row))).toEqual([100, 300, 500]);
-    expect(indexed.scannedRows).toBe(3);
-    expect(indexed.sortWork).toBe(0);
-    expect(indexed.total).toBeLessThan(unindexed.total / 1000);
-    expect(unindexed.scannedRows).toBe(rows.length);
-
-    // Null finding_id rows are excluded from the partial index and never visited.
-    const nonFindingRows = rows.filter(row => row.finding_id === null);
-    expect(nonFindingRows.every(row => row.finding_id === null)).toBe(true);
-    expect(indexed.scannedRows).toBeLessThan(nonFindingRows.length);
-
-    // Null occurred_at falls back to created_at when ordering.
-    expect(indexed.rows.at(-1)?.occurred_at).toBeNull();
-    expect(effectiveAt(targetEvents[0] as AuditRow)).toBe(500);
-
-    // Zero matching events still uses only the bounded index probe.
-    const empty = remediationTimelineWork(indexes, rows, 'missing-finding', REMEDIATION_ACTIONS);
-    const emptyUnindexed = remediationTimelineWork(
-      new Map(),
-      rows,
-      'missing-finding',
-      REMEDIATION_ACTIONS
-    );
-    expect(empty.rows).toEqual([]);
-    expect(empty.scannedRows).toBe(0);
-    expect(empty.total).toBeLessThan(emptyUnindexed.total / 1000);
   });
 });

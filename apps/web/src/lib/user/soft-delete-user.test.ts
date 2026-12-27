@@ -35,6 +35,8 @@ import {
   security_audit_log,
   organizations,
   user_feedback,
+  app_reported_messages,
+  cliSessions,
   contributor_champion_contributors,
   contributor_champion_events,
   contributor_champion_memberships,
@@ -503,6 +505,7 @@ describe('User', () => {
     await db.delete(contributor_champion_contributors);
     await db.delete(user_feedback);
     await db.delete(cloud_agent_feedback);
+    await db.delete(app_reported_messages);
     await db.delete(user_admin_notes);
     await db.delete(magic_link_tokens);
     await db.delete(bot_request_cloud_agent_sessions);
@@ -5499,6 +5502,62 @@ describe('User', () => {
       expect(feedback[0].recent_messages).toEqual([
         { role: 'assistant', text: 'other user synthetic message', ts: 2 },
       ]);
+    });
+
+    it('should delete app_reported_messages owned or session-linked to the deleted user and preserve others', async () => {
+      const user = await insertTestUser();
+      const otherUser = await insertTestUser();
+      const [userSession] = await db
+        .insert(cliSessions)
+        .values({ kilo_user_id: user.id, title: 'Synthetic user session' })
+        .returning({ id: cliSessions.session_id });
+      const [otherSession] = await db
+        .insert(cliSessions)
+        .values({ kilo_user_id: otherUser.id, title: 'Synthetic other session' })
+        .returning({ id: cliSessions.session_id });
+      const sessionIds = [userSession!.id, otherSession!.id];
+      try {
+        await db.insert(app_reported_messages).values([
+          {
+            kilo_user_id: user.id,
+            report_type: 'unparsed',
+            message: { text: 'Owned report canary do-not-leak' },
+            signature: { detail: 'owned signature canary do-not-leak' },
+          },
+          {
+            kilo_user_id: null,
+            cli_session_id: userSession!.id,
+            report_type: 'unparsed',
+            message: { text: 'Legacy session report canary do-not-leak' },
+            signature: { detail: 'legacy signature canary do-not-leak' },
+          },
+          {
+            kilo_user_id: otherUser.id,
+            cli_session_id: otherSession!.id,
+            report_type: 'unparsed',
+            message: { text: 'Other user synthetic report' },
+            signature: { detail: 'other user synthetic signature' },
+          },
+          {
+            kilo_user_id: null,
+            cli_session_id: null,
+            report_type: 'unstyled',
+            message: { text: 'Unlinked synthetic report' },
+            signature: { detail: 'unlinked synthetic signature' },
+          },
+        ]);
+
+        await softDeleteUser(user.id);
+
+        const reports = await db.select().from(app_reported_messages);
+        expect(reports).toHaveLength(2);
+        expect(new Set(reports.map(row => row.kilo_user_id))).toEqual(
+          new Set([otherUser.id, null])
+        );
+        expect(JSON.stringify(reports)).not.toContain('canary');
+      } finally {
+        await db.delete(cliSessions).where(inArray(cliSessions.session_id, sessionIds));
+      }
     });
 
     it('should nullify Stripe EFW case owner links while retaining enforcement audit history', async () => {

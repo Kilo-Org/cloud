@@ -5023,7 +5023,10 @@
       "myUsageNotice": "Itti fayyadama koo {{organization}} keessatti argaa jirta.",
       "thisOrganization": "dhaabbata kana",
       "viewOrgWide": "Itti fayyadama dhaabbata guutuu ilaali"
-    }
+    },
+    "topProjects": "Pirojektoota olaanoo",
+    "topUsers": "Fayyadamtoota olaanoo",
+    "unattributed": "Kan hin ramadamne"
   },
   "integrations": {
     "title": "Walitti hidhamiinsota",

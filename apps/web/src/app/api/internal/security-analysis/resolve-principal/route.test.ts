@@ -19,6 +19,8 @@ import { UTS_WORK_GRANT_LINK_PATH, UTS_WORK_GRANT_LINK_SCOPE } from '@kilocode/u
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import type { verifyGitHubInstallationRepository as VerifyRepository } from '@/lib/integrations/platforms/github/adapter';
+import type * as InternalApiAuth from '@/lib/internal-api-auth';
+import type { WebStsDeployment } from '@/lib/internal-api-auth';
 import type { POST as PrincipalPost } from './route';
 import type { POST as LinkPost } from '../../work-grants/validate-link/route';
 
@@ -27,14 +29,31 @@ jest.mock('@/lib/integrations/platforms/github/adapter', () => ({
 }));
 
 let verifyRepository: jest.MockedFunction<typeof VerifyRepository>;
-jest.mock('@/lib/internal-api-auth', () => ({
-  ...jest.requireActual<Record<string, unknown>>('@/lib/internal-api-auth'),
-  webStsDeployment: async () => ({
+jest.mock('@/lib/internal-api-auth', () => {
+  const actual = jest.requireActual<typeof InternalApiAuth>('@/lib/internal-api-auth');
+  const deployment: WebStsDeployment = {
     environment: 'development',
     issuer: jest.requireActual<typeof StsContracts>('@kilocode/sts-contracts').LOCAL_STS_ISSUER,
     origin: 'http://localhost:3000',
-  }),
-}));
+  };
+  return {
+    ...actual,
+    webStsDeployment: async () => deployment,
+    verifyInternalServiceCall: async (
+      request: Request,
+      grants: Parameters<typeof actual.verifyServiceToken>[2],
+      _unavailableBody: Record<string, unknown>
+    ) => {
+      const auth = await actual.verifyServiceToken(
+        request,
+        deployment,
+        grants,
+        actual.internalMetadataUrl(deployment.origin)
+      );
+      return auth.ok ? { ok: true, deployment } : { ok: false, response: auth.response };
+    },
+  };
+});
 
 const scope = 'web:security-analysis.principal.resolve';
 const org = randomUUID();

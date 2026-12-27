@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import type { WaitUntil } from '../db/client';
 import type { OrgBinding } from '../sso-authority/prefetch';
 import {
   browserSessionProofMatches,
@@ -107,6 +108,8 @@ export async function resolvePersonalGrantSso(
 /** Bounds background `observe`-mode domain-SSO telemetry probes so degraded Web lookups do not hold `waitUntil` or fallback callers for 18 s. */
 export const OBSERVE_PERSONAL_DOMAIN_SSO_TIMEOUT_MS = 500;
 
+const OBSERVE_TIMEOUT = Symbol('observe-personal-domain-sso-timeout');
+
 /**
  * Observe-mode domain-SSO telemetry for a personal grant already issued: resolves the
  * primary-email domain's live authority under a short deadline and runs the mismatch check,
@@ -120,17 +123,38 @@ export async function observePersonalDomainSso(
     proof: PersonalProof;
     meta: PersonalGrantSsoMeta;
     timeoutMs?: number;
+    waitUntil?: WaitUntil;
   }
 ): Promise<void> {
   const timeoutMs = input.timeoutMs ?? OBSERVE_PERSONAL_DOMAIN_SSO_TIMEOUT_MS;
   let domainSso: OrgAuthority;
-  const timedOut = Promise.withResolvers<OrgAuthority>();
-  const timer = setTimeout(() => timedOut.resolve({ kind: 'unavailable' }), timeoutMs);
+  const timedOut = Promise.withResolvers<typeof OBSERVE_TIMEOUT>();
+  const timer = setTimeout(() => timedOut.resolve(OBSERVE_TIMEOUT), timeoutMs);
   try {
     const lookup = Promise.resolve()
       .then(() => ssoAuthorityForDomain(ports.sso, mailboxDomain(input.primaryEmail)))
       .catch((): OrgAuthority => ({ kind: 'unavailable' }));
-    domainSso = await Promise.race([lookup, timedOut.promise]);
+    const raced = await Promise.race([lookup, timedOut.promise]);
+    if (raced === OBSERVE_TIMEOUT) {
+      input.waitUntil?.waitUntil(
+        lookup.then(
+          () => undefined,
+          () => undefined
+        )
+      );
+      console.warn(
+        JSON.stringify({
+          event: 'uts.grant.personal_domain_sso_timeout',
+          flow: input.meta.flow,
+          mode: 'observe',
+          hasProof: input.proof.connection !== null,
+          clientKind: input.meta.clientKind,
+          timeoutMs,
+        })
+      );
+      return;
+    }
+    domainSso = raced;
   } catch {
     domainSso = { kind: 'unavailable' };
   } finally {
@@ -206,6 +230,14 @@ export type PersonalGrantSsoTelemetryEvent =
       mode: PersonalDomainSsoMode;
       hasProof: boolean;
       clientKind: 'first_party' | 'third_party';
+    }
+  | {
+      event: 'uts.grant.personal_domain_sso_timeout';
+      flow: PersonalGrantFlow;
+      mode: PersonalDomainSsoMode;
+      hasProof: boolean;
+      clientKind: 'first_party' | 'third_party';
+      timeoutMs: number;
     }
   | {
       event: 'uts.grant.personal_domain_sso_mismatch';

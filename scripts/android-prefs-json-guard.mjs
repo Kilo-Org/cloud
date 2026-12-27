@@ -28,6 +28,7 @@ const baseline = [
 const BRACKET_PAIRS = { ')': '(', ']': '[', '}': '{' };
 const OPEN_TO_CLOSE = { '(': ')', '[': ']', '{': '}' };
 const IDENTIFIER = /[A-Za-z0-9_$]/;
+const PREFS_SOURCE = /\b(?:getSharedPreferences|getDefaultSharedPreferences)\s*\(/;
 const LAMBDA_METHODS = new Set([
   'all',
   'also',
@@ -141,7 +142,7 @@ function receiverExpressionStart(code, dotIndex) {
   return pos;
 }
 
-function findExpressionBodyEnd(code, start) {
+function findExpressionBodyEnd(code, start, stopAtDeclarationBoundary = false) {
   let paren = 0;
   let bracket = 0;
   let brace = 0;
@@ -149,14 +150,29 @@ function findExpressionBodyEnd(code, start) {
   for (let index = start; index < code.length; index++) {
     const char = code[index];
     if (!/\s/.test(char)) seenToken = true;
-    if (char === '(') paren++;
-    else if (char === ')') paren = Math.max(0, paren - 1);
-    else if (char === '[') bracket++;
-    else if (char === ']') bracket = Math.max(0, bracket - 1);
-    else if (char === '{') brace++;
-    else if (char === '}') {
+    if (char === '(') {
+      paren++;
+    } else if (char === ')') {
+      if (stopAtDeclarationBoundary && paren === 0) return index;
+      paren = Math.max(0, paren - 1);
+    } else if (char === '[') {
+      bracket++;
+    } else if (char === ']') {
+      if (stopAtDeclarationBoundary && bracket === 0) return index;
+      bracket = Math.max(0, bracket - 1);
+    } else if (char === '{') {
+      brace++;
+    } else if (char === '}') {
       if (brace === 0 && paren === 0 && bracket === 0) return index;
       brace = Math.max(0, brace - 1);
+    } else if (
+      stopAtDeclarationBoundary &&
+      char === ',' &&
+      paren === 0 &&
+      bracket === 0 &&
+      brace === 0
+    ) {
+      return index;
     } else if (
       (char === '\n' || char === '\r') &&
       seenToken &&
@@ -279,26 +295,106 @@ function findFunctionRanges(code) {
   return ranges;
 }
 
+function callsPrefsHelper(text, helpers) {
+  for (const name of helpers) {
+    const pattern = new RegExp(`(?<![A-Za-z0-9_$])${escapeIdentifier(name)}\\s*\\(`);
+    if (pattern.test(text)) return true;
+  }
+  return false;
+}
+
+function isPrefsSourceText(text, helpers) {
+  return PREFS_SOURCE.test(text) || callsPrefsHelper(text, helpers);
+}
+
 function findPrefsHelpers(code, ranges) {
-  const helpers = new Set(['getSharedPreferences']);
-  for (const range of ranges) {
-    if (!range.name) continue;
-    if (/\bgetSharedPreferences\s*\(/.test(code.slice(range.bodyStart, range.bodyEnd + 1))) {
-      helpers.add(range.name);
+  const helpers = new Set(['getSharedPreferences', 'getDefaultSharedPreferences']);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const range of ranges) {
+      if (!range.name || helpers.has(range.name)) continue;
+      const body = code.slice(range.bodyStart, range.bodyEnd + 1);
+      if (isPrefsSourceText(body, helpers)) {
+        helpers.add(range.name);
+        changed = true;
+      }
     }
   }
   const properties = new Set();
   const inFunction = index => ranges.some(range => index >= range.start && index <= range.bodyEnd);
+  const isDeclarationKeyword = index =>
+    ['val', 'var'].some(
+      keyword =>
+        code.startsWith(keyword, index) &&
+        !IDENTIFIER.test(code[index - 1] ?? '') &&
+        !IDENTIFIER.test(code[index + keyword.length] ?? '')
+    );
   for (const match of code.matchAll(/\b(?:val|var)\s+([A-Za-z_][A-Za-z0-9_]*)\b/g)) {
     if (inFunction(match.index)) continue;
     let pos = match.index + match[0].length;
     let angle = 0;
+    let paren = 0;
+    let bracket = 0;
+    let brace = 0;
     while (pos < code.length) {
       const char = code[pos];
-      if (char === '<') angle++;
-      else if (char === '>' && code[pos - 1] !== '-') angle = Math.max(0, angle - 1);
-      if (angle === 0) {
-        if (char === ';') break;
+      if (char === '<') {
+        angle++;
+        pos++;
+        continue;
+      }
+      if (char === '>' && code[pos - 1] !== '-') {
+        angle = Math.max(0, angle - 1);
+        pos++;
+        continue;
+      }
+      if (char === '(') {
+        paren++;
+        pos++;
+        continue;
+      }
+      if (char === '[') {
+        bracket++;
+        pos++;
+        continue;
+      }
+      if (char === '{') {
+        brace++;
+        pos++;
+        continue;
+      }
+      if (char === ')') {
+        if (paren === 0) break;
+        paren--;
+        pos++;
+        continue;
+      }
+      if (char === ']') {
+        if (bracket === 0) break;
+        bracket--;
+        pos++;
+        continue;
+      }
+      if (char === '}') {
+        if (brace === 0) break;
+        brace--;
+        pos++;
+        continue;
+      }
+      if (angle === 0 && paren === 0 && bracket === 0 && brace === 0) {
+        if (char === ';' || char === ',') break;
+        if (isDeclarationKeyword(pos)) break;
+        if (char === ':') {
+          const typeMatch =
+            /^(?:\s*[A-Za-z_][A-Za-z0-9_]*\s*\.)*\s*SharedPreferences\s*\??(?![A-Za-z0-9_$.])/.exec(
+              code.slice(pos + 1)
+            );
+          if (typeMatch) {
+            properties.add(match[1]);
+            break;
+          }
+        }
         if (
           char === '=' &&
           code[pos + 1] !== '=' &&
@@ -307,8 +403,19 @@ function findPrefsHelpers(code, ranges) {
           code[pos - 1] !== '<' &&
           code[pos - 1] !== '>'
         ) {
-          const end = findExpressionBodyEnd(code, pos + 1);
-          if (/\bgetSharedPreferences\s*\(/.test(code.slice(pos + 1, end))) {
+          const end = findExpressionBodyEnd(code, pos + 1, true);
+          if (isPrefsSourceText(code.slice(pos + 1, end), helpers)) {
+            properties.add(match[1]);
+          }
+          break;
+        }
+        if (
+          code.startsWith('by', pos) &&
+          !IDENTIFIER.test(code[pos - 1] ?? '') &&
+          !IDENTIFIER.test(code[pos + 2] ?? '')
+        ) {
+          const end = findExpressionBodyEnd(code, pos + 2, true);
+          if (isPrefsSourceText(code.slice(pos + 2, end), helpers)) {
             properties.add(match[1]);
           }
           break;
@@ -318,13 +425,13 @@ function findPrefsHelpers(code, ranges) {
           let scan = pos + getter[0].length;
           while (scan < code.length && /\s/.test(code[scan])) scan++;
           if (code[scan] === '=') {
-            const end = findExpressionBodyEnd(code, scan + 1);
-            if (/\bgetSharedPreferences\s*\(/.test(code.slice(scan + 1, end))) {
+            const end = findExpressionBodyEnd(code, scan + 1, true);
+            if (isPrefsSourceText(code.slice(scan + 1, end), helpers)) {
               properties.add(match[1]);
             }
           } else if (code[scan] === '{') {
             const close = matchingClose(code, scan);
-            if (close > 0 && /\bgetSharedPreferences\s*\(/.test(code.slice(scan + 1, close))) {
+            if (close > 0 && isPrefsSourceText(code.slice(scan + 1, close), helpers)) {
               properties.add(match[1]);
             }
           }
@@ -357,15 +464,26 @@ function extractPrefsParams(paramsText) {
   return names;
 }
 
+function extractParamNames(paramsText) {
+  const names = [];
+  for (const part of splitTopLevel(paramsText)) {
+    const colon = part.indexOf(':');
+    const head = colon < 0 ? part : part.slice(0, colon);
+    const nameMatch = /([A-Za-z_][A-Za-z0-9_]*)\s*$/.exec(head.trim());
+    if (nameMatch) names.push(nameMatch[1]);
+  }
+  return names;
+}
+
 function collectDeclarations(code, range, allRanges) {
   const nested = allRanges.filter(
     other => other !== range && other.start > range.start && other.bodyEnd <= range.bodyEnd
   );
   const inNested = pos => nested.some(other => pos >= other.start && pos <= other.bodyEnd);
   const declarations = [];
-  const bodyText = code.slice(range.bodyStart, range.bodyEnd + 1);
+  const bodyText = code.slice(range.start, range.bodyEnd + 1);
   for (const match of bodyText.matchAll(/\b(?:val|var)\s+([A-Za-z_][A-Za-z0-9_]*)\b/g)) {
-    const pos = range.bodyStart + match.index;
+    const pos = range.start + match.index;
     if (inNested(pos)) continue;
     let eq = -1;
     for (let index = pos + match[0].length; index < range.bodyEnd; index++) {
@@ -393,7 +511,7 @@ function collectDeclarations(code, range, allRanges) {
     });
   }
   for (const match of bodyText.matchAll(/\bfor\s*\(/g)) {
-    const pos = range.bodyStart + match.index;
+    const pos = range.start + match.index;
     if (inNested(pos)) continue;
     const open = pos + match[0].length - 1;
     const close = matchingClose(code, open);
@@ -424,21 +542,18 @@ function collectDeclarations(code, range, allRanges) {
 function isPrefsText(text, context) {
   const trimmed = text.trim();
   if (!trimmed) return false;
-  if (/\bgetSharedPreferences\s*\(/.test(trimmed)) return true;
+  if (context.implicitPrefs && trimmed === 'this') return true;
+  if (PREFS_SOURCE.test(trimmed)) return true;
   for (const name of context.prefsVars) {
     if (referencesIdentifier(trimmed, name)) return true;
   }
   for (const name of context.prefsProperties ?? []) {
     if (referencesIdentifier(trimmed, name)) return true;
   }
-  for (const name of context.prefsHelpers) {
-    const pattern = new RegExp(`(?<![A-Za-z0-9_$])${escapeIdentifier(name)}\\s*\\(`);
-    if (pattern.test(trimmed)) return true;
-  }
-  return false;
+  return callsPrefsHelper(trimmed, context.prefsHelpers);
 }
 
-function hasPrefsRead(text, context) {
+function hasPrefsRead(text, context, allowShadowedAll = false) {
   for (const match of text.matchAll(/(?<![A-Za-z0-9_$])getString\s*\(/g)) {
     const nameIndex = match.index;
     let before = nameIndex - 1;
@@ -450,7 +565,7 @@ function hasPrefsRead(text, context) {
       if (!isPrefsText(text.slice(receiverStart, before), context)) continue;
     } else {
       if (!context.implicitPrefs) continue;
-      if (before >= 0 && text[before] === ':') continue;
+      if (before >= 0 && text[before] === ':' && text[before - 1] !== '?') continue;
     }
     const open = nameIndex + match[0].indexOf('(');
     const close = matchingClose(text, open);
@@ -465,7 +580,8 @@ function hasPrefsRead(text, context) {
     const dotted = before >= 0 && text[before] === '.';
     if (!dotted) {
       if (!context.implicitPrefs) continue;
-      if (before >= 0 && text[before] === ':') continue;
+      if (context.allShadowed && !allowShadowedAll) continue;
+      if (before >= 0 && text[before] === ':' && text[before - 1] !== '?') continue;
     }
     let next = nameIndex + match[0].length;
     while (next < text.length && /\s/.test(text[next])) next++;
@@ -480,9 +596,9 @@ function hasPrefsRead(text, context) {
   return false;
 }
 
-function isTextTainted(text, context, index) {
+function isTextTainted(text, context, index, allowShadowedAll = false) {
   if (!text.trim()) return false;
-  if (hasPrefsRead(text, context)) return true;
+  if (hasPrefsRead(text, context, allowShadowedAll)) return true;
   for (const name of context.tainted) {
     if (referencesIdentifier(text, name)) return true;
   }
@@ -499,15 +615,16 @@ function isTextTainted(text, context, index) {
 
 function findTaintedLambdas(code, range, context) {
   const lambdas = [];
-  for (const match of code.slice(range.bodyStart, range.bodyEnd + 1).matchAll(/\{/g)) {
-    const braceStart = range.bodyStart + match.index;
-    if (braceStart <= range.bodyStart) continue;
-    const prefix = code.slice(range.bodyStart, braceStart).trimEnd();
+  const contextStart = range.start;
+  for (const match of code.slice(contextStart, range.bodyEnd + 1).matchAll(/\{/g)) {
+    const braceStart = contextStart + match.index;
+    if (braceStart <= contextStart || braceStart === range.bodyStart) continue;
+    const prefix = code.slice(contextStart, braceStart).trimEnd();
     let receiverLambda = false;
     let tainted = false;
     const callMatch = /(\?\.|\.)\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?:<[^>]*>)?$/.exec(prefix);
     if (callMatch && LAMBDA_METHODS.has(callMatch[2])) {
-      const dotIndex = range.bodyStart + callMatch.index + (callMatch[1] === '?.' ? 1 : 0);
+      const dotIndex = contextStart + callMatch.index + (callMatch[1] === '?.' ? 1 : 0);
       const receiverStart = receiverExpressionStart(code, dotIndex);
       if (receiverStart >= 0) {
         const receiverText = code.slice(receiverStart, dotIndex);
@@ -515,10 +632,10 @@ function findTaintedLambdas(code, range, context) {
         receiverLambda = RECEIVER_LAMBDA_METHODS.has(callMatch[2]);
       }
     } else if (prefix.endsWith(')')) {
-      const closeIndex = range.bodyStart + prefix.length - 1;
+      const closeIndex = contextStart + prefix.length - 1;
       const openIndex = matchingOpen(code, closeIndex);
-      if (openIndex >= range.bodyStart) {
-        const beforeOpen = code.slice(range.bodyStart, openIndex).trimEnd();
+      if (openIndex >= contextStart) {
+        const beforeOpen = code.slice(contextStart, openIndex).trimEnd();
         if (/(?:^|[^A-Za-z0-9_$.])with$/.test(beforeOpen)) {
           const argText = code.slice(openIndex + 1, closeIndex);
           tainted = isTextTainted(argText, context, braceStart);
@@ -553,6 +670,8 @@ function buildFunctionContext(code, range, ranges, prefsHelpers, prefsProperties
   const declarations = collectDeclarations(code, range, ranges);
   const prefsVars = new Set(extractPrefsParams(range.paramsText));
   const implicitPrefs = range.prefsReceiver === true;
+  const hasAllParam = extractParamNames(range.paramsText).includes('all');
+  const allShadowed = hasAllParam || declarations.some(declaration => declaration.name === 'all');
   const prefsContext = { prefsVars, prefsHelpers, prefsProperties, implicitPrefs };
   let changed = true;
   while (changed) {
@@ -575,12 +694,20 @@ function buildFunctionContext(code, range, ranges, prefsHelpers, prefsProperties
       prefsHelpers,
       prefsProperties,
       implicitPrefs,
+      allShadowed,
       tainted,
       lambdas: [...lambdas.values()],
     };
     for (const declaration of declarations) {
       if (tainted.has(declaration.name)) continue;
-      if (isTextTainted(declaration.rhs, context, declaration.pos)) {
+      if (
+        isTextTainted(
+          declaration.rhs,
+          context,
+          declaration.pos,
+          declaration.name === 'all' && implicitPrefs && !hasAllParam
+        )
+      ) {
         tainted.add(declaration.name);
         changed = true;
       }
@@ -597,6 +724,7 @@ function buildFunctionContext(code, range, ranges, prefsHelpers, prefsProperties
     prefsHelpers,
     prefsProperties,
     implicitPrefs,
+    allShadowed,
     tainted,
     lambdas: [...lambdas.values()],
   };
@@ -682,16 +810,16 @@ function enclosingParenOpen(code, index, bodyStart) {
 }
 
 function isMethodReferenceTainted(code, index, range, context) {
-  const open = enclosingParenOpen(code, index, range.bodyStart);
+  const open = enclosingParenOpen(code, index, range.start);
   if (open < 0) return false;
   let pos = open;
-  while (pos > range.bodyStart && /\s/.test(code[pos - 1])) pos--;
+  while (pos > range.start && /\s/.test(code[pos - 1])) pos--;
   const nameEnd = pos;
-  while (pos > range.bodyStart && IDENTIFIER.test(code[pos - 1])) pos--;
+  while (pos > range.start && IDENTIFIER.test(code[pos - 1])) pos--;
   if (pos === nameEnd) return false;
   const methodName = code.slice(pos, nameEnd);
   if (!LAMBDA_METHODS.has(methodName)) return false;
-  while (pos > range.bodyStart && /\s/.test(code[pos - 1])) pos--;
+  while (pos > range.start && /\s/.test(code[pos - 1])) pos--;
   if (code[pos - 1] !== '.') return false;
   let dot = pos - 1;
   if (code[dot - 1] === '?') dot--;

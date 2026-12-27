@@ -275,6 +275,167 @@ test('a waiver covers one occurrence and stale waivers are reported', () => {
   );
 });
 
+test('discovers constructor, delegated, typed, and helper-initialized preference properties', () => {
+  const source = [
+    'import android.content.SharedPreferences',
+    'class Injected(private val prefs: SharedPreferences) {',
+    '  fun parse() {',
+    '    JSONObject(prefs.getString("a", null)!!)',
+    '  }',
+    '}',
+    'class Delegated(context: Context) {',
+    '  private val prefs by lazy { context.getSharedPreferences("p", Context.MODE_PRIVATE) }',
+    '  fun parse() {',
+    '    JSONObject(prefs.getString("b", null)!!)',
+    '  }',
+    '  private val helperPrefs = prefs(context)',
+    '  fun parseHelper() {',
+    '    JSONObject(helperPrefs.getString("c", null)!!)',
+    '  }',
+    '  private val getterPrefs get() = requirePrefs(context)',
+    '  fun parseGetter() {',
+    '    JSONObject(getterPrefs.getString("d", null)!!)',
+    '  }',
+    '}',
+    'fun prefs(context: Context): SharedPreferences = context.getSharedPreferences("p", 0)',
+    'fun requirePrefs(context: Context): SharedPreferences = prefs(context)',
+  ].join('\n');
+  assert.deepEqual(violations([['scripts/properties.kt', source]], []), [
+    'Unwaived unguarded-prefs-json scripts/properties.kt:4',
+    'Unwaived unguarded-prefs-json scripts/properties.kt:10',
+    'Unwaived unguarded-prefs-json scripts/properties.kt:14',
+    'Unwaived unguarded-prefs-json scripts/properties.kt:18',
+  ]);
+});
+
+test('scopes preference property detection to a single declaration', () => {
+  const source = [
+    'import android.content.SharedPreferences',
+    'class Mixed(private val id: String, private val prefs: SharedPreferences) {',
+    '  fun parse() {',
+    '    JSONObject(id.getString("a", null)!!)',
+    '    JSONObject(prefs.getString("b", null)!!)',
+    '  }',
+    '}',
+    'class MixedHelper(context: Context, private val id: String, private val prefs = requirePrefs(context)) {',
+    '  fun parse() {',
+    '    JSONObject(id.getString("c", null)!!)',
+    '    JSONObject(prefs.getString("d", null)!!)',
+    '  }',
+    '}',
+    'class MixedBy(private val id: String, private val prefs by lazy { context.getSharedPreferences("p", 0) }) {',
+    '  fun parse() {',
+    '    JSONObject(id.getString("e", null)!!)',
+    '    JSONObject(prefs.getString("f", null)!!)',
+    '  }',
+    '}',
+    'class MixedDefault(',
+    '  private val id: String = "id",',
+    '  private val prefs: SharedPreferences,',
+    ') {',
+    '  private val other = context.getSharedPreferences("p", 0)',
+    '  fun parse() {',
+    '    JSONObject(id.getString("g", null)!!)',
+    '    JSONObject(prefs.getString("h", null)!!)',
+    '  }',
+    '}',
+    'fun requirePrefs(context: Context): SharedPreferences = context.getSharedPreferences("p", 0)',
+  ].join('\n');
+  assert.deepEqual(violations([['scripts/scope.kt', source]], []), [
+    'Unwaived unguarded-prefs-json scripts/scope.kt:5',
+    'Unwaived unguarded-prefs-json scripts/scope.kt:11',
+    'Unwaived unguarded-prefs-json scripts/scope.kt:17',
+    'Unwaived unguarded-prefs-json scripts/scope.kt:27',
+  ]);
+});
+
+test('tracks this receivers, default preferences, and transitive preference helpers', () => {
+  const source = [
+    'import android.content.SharedPreferences',
+    'fun SharedPreferences.parseThis(): String {',
+    '  validate(this.getString("k", null)!!)',
+    '  val direct = JSONObject(this.getString("a", null)!!)',
+    '  return JSONObject(this.all.values.first() as String).toString()',
+    '}',
+    'fun fromDefault(context: Context) {',
+    '  val prefs = PreferenceManager.getDefaultSharedPreferences(context)',
+    '  JSONObject(prefs.getString("b", null)!!)',
+    '}',
+    'fun base(context: Context): SharedPreferences = context.getSharedPreferences("p", 0)',
+    'fun requirePreferences(context: Context): SharedPreferences = base(context)',
+    'fun transitive(context: Context) {',
+    '  val p = requirePreferences(context)',
+    '  JSONObject(p.getString("c", null)!!)',
+    '}',
+  ].join('\n');
+  assert.deepEqual(violations([['scripts/receivers.kt', source]], []), [
+    'Unwaived unguarded-prefs-json scripts/receivers.kt:4',
+    'Unwaived unguarded-prefs-json scripts/receivers.kt:5',
+    'Unwaived unguarded-prefs-json scripts/receivers.kt:9',
+    'Unwaived unguarded-prefs-json scripts/receivers.kt:15',
+  ]);
+});
+
+test('recognizes implicit preference reads after the Elvis operator', () => {
+  const source = [
+    'import android.content.SharedPreferences',
+    'fun SharedPreferences.parse(cached: Any?): JSONObject {',
+    '  val raw = cached ?: getString("k", null)',
+    '  val first = JSONObject(raw!!)',
+    '  val entries = cached ?: all',
+    '  val second = JSONObject(entries.toString())',
+    '  val direct = JSONObject(cached ?: getString("m", null)!!)',
+    '  return first',
+    '}',
+  ].join('\n');
+  assert.deepEqual(violations([['scripts/elvis.kt', source]], []), [
+    'Unwaived unguarded-prefs-json scripts/elvis.kt:4',
+    'Unwaived unguarded-prefs-json scripts/elvis.kt:6',
+    'Unwaived unguarded-prefs-json scripts/elvis.kt:7',
+  ]);
+});
+
+test('does not treat shadowed all as the preferences collection', () => {
+  const source = [
+    'import android.content.SharedPreferences',
+    'fun SharedPreferences.parse(all: List<String>) = JSONObject(all.first())',
+    'fun SharedPreferences.local() {',
+    '  val all = listOf("x")',
+    '  JSONObject(all.first())',
+    '}',
+    'fun SharedPreferences.real(): JSONObject {',
+    '  val all = all',
+    '  return JSONObject(all.values.first() as String)',
+    '}',
+  ].join('\n');
+  assert.deepEqual(violations([['scripts/shadowed-all.kt', source]], []), [
+    'Unwaived unguarded-prefs-json scripts/shadowed-all.kt:9',
+  ]);
+});
+
+test('collects lambda and local taint context from default arguments', () => {
+  const source = [
+    'import android.content.SharedPreferences',
+    'fun defaultLambda(prefs: SharedPreferences, parsed: JSONObject? = prefs.getString("k", null)?.let { JSONObject(it) }) {',
+    '  println(parsed)',
+    '}',
+    'fun defaultLocals(prefs: SharedPreferences, parsed: JSONObject? = prefs.getString("k", null)?.let { raw ->',
+    '  val trimmed = raw.trim()',
+    '  JSONObject(trimmed)',
+    '}) {',
+    '  println(parsed)',
+    '}',
+    'fun defaultRef(prefs: SharedPreferences, parsed: Any? = prefs.getString("k", null)?.let(::JSONObject)) {',
+    '  println(parsed)',
+    '}',
+  ].join('\n');
+  assert.deepEqual(violations([['scripts/default-args.kt', source]], []), [
+    'Unwaived unguarded-prefs-json scripts/default-args.kt:2',
+    'Unwaived unguarded-prefs-json scripts/default-args.kt:7',
+    'Unwaived unguarded-prefs-json scripts/default-args.kt:11',
+  ]);
+});
+
 test('tracked Android Kotlin modules match the exact baseline inventory', () => {
   const files = [...trackedSources()];
   const paths = files.map(([path]) => path);

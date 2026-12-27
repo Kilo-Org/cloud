@@ -178,22 +178,6 @@ jobs:
           echo "$res"
           echo "reused=$(jq -r '.reused' <<< "$res")" >> "$GITHUB_OUTPUT"
 
-      # The last main commit whose Cloud Agent obligation is covered (a
-      # completed successful run, or every cloud-agent-next job successful in a
-      # non-successful run). A failed lookup widens the range to the full
-      # matrix instead of skipping Agent tests.
-      - name: Resolve Cloud Agent coverage watermark on main
-        id: cloud_agent_watermark
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          res=$(node scripts/ci/verify-main-tree-reuse.mjs --cloud-agent-watermark || echo '{"found":false}')
-          echo "$res"
-          echo "found=$(jq -r '.found // false' <<< "$res")" >> "$GITHUB_OUTPUT"
-          echo "sha=$(jq -r '.sha // empty' <<< "$res")" >> "$GITHUB_OUTPUT"
-
       # On PRs opened by the pinned KWF publisher app, verify the GPG-signed
       # KWF receipt trailer on the PR head commit via the GitHub API. Fails
       # closed to full CI on any mismatch or API error; merge_group and push
@@ -281,31 +265,6 @@ jobs:
           echo "base_sha=$sha" >> "$GITHUB_OUTPUT"
           echo "Resolved base_sha=${sha:-<full>}"
 
-      # Resolve the Cloud Agent range base from the coverage watermark.
-      - name: Resolve Cloud Agent dependency base on main
-        id: cloud_agent_base
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud'
-        env:
-          CLOUD_AGENT_WATERMARK_FOUND: ${{ steps.cloud_agent_watermark.outputs.found }}
-          CLOUD_AGENT_WATERMARK_SHA: ${{ steps.cloud_agent_watermark.outputs.sha }}
-          CLOUD_AGENT_PREVIOUS_PUSH_SHA: ${{ github.event.before }}
-          CLOUD_AGENT_HEAD_SHA: ${{ github.sha }}
-        run: |
-          set -euo pipefail
-          base=$(node scripts/ci/cloud-agent-plan.mjs --base)
-          if [ -n "$base" ] && [ "$base" != "$CLOUD_AGENT_HEAD_SHA" ]; then
-            if ! git cat-file -e "${base}^{commit}" 2>/dev/null || ! git merge-base --is-ancestor "$base" HEAD 2>/dev/null; then
-              git fetch --no-tags --filter=blob:none --unshallow origin 2>/dev/null || true
-              if ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
-                git fetch --no-tags --filter=blob:none --depth=1 origin "$base" 2>/dev/null || true
-              fi
-            fi
-            if ! git cat-file -e "${base}^{commit}" 2>/dev/null || ! git merge-base --is-ancestor "$base" HEAD 2>/dev/null; then
-              base=""
-            fi
-          fi
-          echo "base_sha=$base" >> "$GITHUB_OUTPUT"
-
       # Evaluate every CI path filter locally from git diff in one deterministic
       # pass (replaces 11 sequential dorny/paths-filter API calls and retries).
       - name: Evaluate path filters
@@ -314,18 +273,6 @@ jobs:
           BASE_SHA: ${{ steps.base.outputs.base_sha }}
           MAIN_REUSED: ${{ steps.main_reuse.outputs.reused }}
           SKIP_HEAVY: ${{ steps.main_reuse.outputs.reused == 'true' || steps.kwf_receipt.outputs.reused == 'true' }}
-        run: node scripts/ci/match-path-filters.mjs >> "$GITHUB_OUTPUT"
-
-      # The Cloud Agent dependency range on a main push starts at the coverage
-      # watermark, not the latest push, so a failed dependency commit cannot be
-      # skipped by a following unrelated push.
-      - name: Evaluate Cloud Agent range filters
-        id: cloud_agent_filters
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud'
-        env:
-          BASE_SHA: ${{ steps.cloud_agent_base.outputs.base_sha }}
-          MAIN_REUSED: 'false'
-          SKIP_HEAVY: 'false'
         run: node scripts/ci/match-path-filters.mjs >> "$GITHUB_OUTPUT"
 
       # Only dependency-input diffs call scripts/changed-dependencies.mjs
@@ -416,60 +363,19 @@ jobs:
             echo "web_test_from_test_only=$web_test_from_test_only"
           } >> "$GITHUB_OUTPUT"
 
-      # Cloud Agent runs own-file changes before merge and dependency changes on
-      # a main push. This planning runs even when the ordinary main selection is
-      # reused and empty, from the coverage watermark to the pushed commit.
+      # Pull requests select Cloud Agent only for own-file changes; merge_group
+      # and push keep today's dependency selection.
       - name: Plan Cloud Agent parts
         id: cloud_agent
         env:
-          MAIN_REUSED: ${{ steps.main_reuse.outputs.reused }}
-          SKIP_HEAVY: ${{ steps.main_reuse.outputs.reused == 'true' || steps.kwf_receipt.outputs.reused == 'true' }}
-          ORDINARY_BASE_SHA: ${{ steps.base.outputs.base_sha }}
-          ORDINARY_AFFECTED: ${{ steps.affected.outputs.affected }}
-          CLOUD_AGENT_WATERMARK_FOUND: ${{ steps.cloud_agent_watermark.outputs.found }}
-          CLOUD_AGENT_BASE_SHA: ${{ steps.cloud_agent_base.outputs.base_sha }}
-          PUSH_CLOUD_AGENT_OWN: ${{ steps.cloud_agent_filters.outputs.cloud_agent_own }}
-          PUSH_CLOUD_AGENT_NEXT_CHANGED: ${{ steps.cloud_agent_filters.outputs.cloud_agent_next }}
-          PUSH_CLOUD_AGENT_TARGETED_PARTS: ${{ steps.cloud_agent_filters.outputs.cloud_agent_next_targeted_parts }}
-          PUSH_CLOUD_AGENT_TARGETED_FILES: ${{ steps.cloud_agent_filters.outputs.cloud_agent_next_targeted_files }}
-          FILTER_CLOUD_AGENT_OWN: ${{ steps.filters.outputs.cloud_agent_own }}
-          FILTER_CLOUD_AGENT_NEXT_CHANGED: ${{ steps.filters.outputs.cloud_agent_next }}
-          FILTER_CLOUD_AGENT_TARGETED_PARTS: ${{ steps.filters.outputs.cloud_agent_next_targeted_parts }}
-          FILTER_CLOUD_AGENT_TARGETED_FILES: ${{ steps.filters.outputs.cloud_agent_next_targeted_files }}
+          CLOUD_AGENT_OWN: ${{ steps.filters.outputs.cloud_agent_own }}
+          CLOUD_AGENT_NEXT_CHANGED: ${{ steps.filters.outputs.cloud_agent_next }}
+          CLOUD_AGENT_TARGETED_PARTS: ${{ steps.filters.outputs.cloud_agent_next_targeted_parts }}
+          CLOUD_AGENT_TARGETED_FILES: ${{ steps.filters.outputs.cloud_agent_next_targeted_files }}
+          AFFECTED: ${{ steps.affected.outputs.affected }}
         run: |
           set -euo pipefail
-          if [ "$GITHUB_EVENT_NAME" = "push" ]; then
-            own="${PUSH_CLOUD_AGENT_OWN:-false}"
-            changed="${PUSH_CLOUD_AGENT_NEXT_CHANGED:-false}"
-            targeted_parts="${PUSH_CLOUD_AGENT_TARGETED_PARTS:-[]}"
-            targeted_files="${PUSH_CLOUD_AGENT_TARGETED_FILES:-[]}"
-            watermark_found="${CLOUD_AGENT_WATERMARK_FOUND:-false}"
-            if [ "$watermark_found" != "true" ] || [ -z "${CLOUD_AGENT_BASE_SHA:-}" ]; then
-              affected='{"full":true}'
-              watermark_found=false
-            elif [ "$SKIP_HEAVY" != "true" ] && [ "$CLOUD_AGENT_BASE_SHA" = "${ORDINARY_BASE_SHA:-}" ] && [ -n "${ORDINARY_AFFECTED:-}" ]; then
-              affected="$ORDINARY_AFFECTED"
-            else
-              affected=$(node scripts/affected-workspaces.mjs "$CLOUD_AGENT_BASE_SHA" 2>/dev/null) || affected='{"full":true}'
-            fi
-          else
-            own="${FILTER_CLOUD_AGENT_OWN:-false}"
-            changed="${FILTER_CLOUD_AGENT_NEXT_CHANGED:-false}"
-            targeted_parts="${FILTER_CLOUD_AGENT_TARGETED_PARTS:-[]}"
-            targeted_files="${FILTER_CLOUD_AGENT_TARGETED_FILES:-[]}"
-            watermark_found=true
-            affected="${ORDINARY_AFFECTED:-}"
-            if [ -z "$affected" ]; then affected='{"full":true}'; fi
-          fi
-          printf '%s' "$affected" | \
-            MAIN_REUSED="${MAIN_REUSED:-false}" \
-            SKIP_HEAVY="$SKIP_HEAVY" \
-            CLOUD_AGENT_WATERMARK_FOUND="$watermark_found" \
-            CLOUD_AGENT_OWN="$own" \
-            CLOUD_AGENT_NEXT_CHANGED="$changed" \
-            CLOUD_AGENT_TARGETED_PARTS="$targeted_parts" \
-            CLOUD_AGENT_TARGETED_FILES="$targeted_files" \
-            node scripts/ci/cloud-agent-plan.mjs >> "$GITHUB_OUTPUT"
+          printf '%s' "${AFFECTED:-}" | node scripts/ci/cloud-agent-plan.mjs >> "$GITHUB_OUTPUT"
 
       - name: Detect changed workspaces with tests
         id: workspaces
@@ -2728,8 +2634,8 @@ jobs:
 
   cloud-agent-next:
     needs: changes
-    # cloud_agent_next_parts is the validated plan: own-file changes before
-    # merge, dependency changes on the main push covered from the watermark.
+    # cloud_agent_next_parts is the validated plan: pull requests run only
+    # own-file changes; merge_group and push keep the dependency selection.
     if: needs.changes.outputs.cloud_agent_next_parts != '[]'
     # The suite fans out into parallel parts; test:all chains the same suites.
     strategy:

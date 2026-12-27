@@ -332,157 +332,12 @@ export async function verifyMainTreeReuse(
   return failure('no_matching_tree', candidateCount, inspectedCount);
 }
 
-function validateMainPushRun(run, workflowFile) {
-  return (
-    isRecord(run) &&
-    run.event === 'push' &&
-    run.path === `.github/workflows/${workflowFile}` &&
-    isRecord(run.repository) &&
-    run.repository.full_name === CANONICAL_REPO &&
-    isRecord(run.head_repository) &&
-    run.head_repository.full_name === CANONICAL_REPO &&
-    run.head_branch === 'main' &&
-    typeof run.head_sha === 'string' &&
-    SHA_RE.test(run.head_sha) &&
-    Number.isInteger(run.id) &&
-    run.id > 0 &&
-    Number.isInteger(run.run_attempt) &&
-    run.run_attempt > 0
-  );
-}
-
-const CLOUD_AGENT_JOB_RE = /^cloud-agent-next \(.+\)$/;
-const MAX_JOB_PAGES = 20;
-const JOBS_PER_PAGE = 100;
-
-async function readCloudAgentJobCoverage(runId, context) {
-  let cloudAgentJobs = 0;
-  for (let page = 1; page <= MAX_JOB_PAGES; page += 1) {
-    const response = await readJson(
-      `${context.apiBase}/repos/${CANONICAL_REPO}/actions/runs/${runId}/jobs?per_page=${JOBS_PER_PAGE}&page=${page}&filter=all`,
-      context
-    );
-    if (!response.ok) return { ok: false, reason: response.reason };
-    const data = response.data;
-    if (!isRecord(data) || !Array.isArray(data.jobs)) {
-      return { ok: false, reason: 'invalid_response' };
-    }
-    for (const job of data.jobs) {
-      if (!isRecord(job)) return { ok: false, reason: 'invalid_response' };
-      if (typeof job.name !== 'string' || !CLOUD_AGENT_JOB_RE.test(job.name)) continue;
-      cloudAgentJobs += 1;
-      if (job.status !== 'completed' || job.conclusion !== 'success') {
-        return { ok: true, covered: false, cloudAgentJobs };
-      }
-    }
-    if (data.jobs.length < JOBS_PER_PAGE) {
-      return { ok: true, covered: cloudAgentJobs > 0, cloudAgentJobs };
-    }
-  }
-  return { ok: false, reason: 'ambiguous_jobs' };
-}
-
-/**
- * Find the newest canonical `push` to `main` whose Cloud Agent obligation was
- * covered: either the workflow run completed successfully, or every
- * `cloud-agent-next (...)` job in a completed non-successful run concluded
- * successfully (a commit with no Cloud Agent job does not prove coverage on a
- * failed run). Any lookup failure, malformed response, or unresolved range
- * fails closed so the caller runs the dependency selection instead of assuming
- * nothing is pending.
- */
-export async function findCloudAgentWatermark(
-  {
-    eventName = process.env.GITHUB_EVENT_NAME ?? '',
-    ref = process.env.GITHUB_REF ?? '',
-    repository = process.env.GITHUB_REPOSITORY ?? '',
-    token = process.env.GH_TOKEN ?? process.env.GITHUB_TOKEN ?? '',
-    apiBase = process.env.GITHUB_API_URL ?? 'https://api.github.com',
-    workflowFile = 'ci.yml',
-    deadlineMs = TOTAL_DEADLINE_MS,
-  } = {},
-  { fetchImpl = globalThis.fetch, now = Date.now, wait = sleep } = {}
-) {
-  const failure = (reason, candidateCount = 0, inspectedCount = 0) => ({
-    found: false,
-    reason,
-    candidateCount,
-    inspectedCount,
-  });
-
-  if (eventName !== 'push' || ref !== 'refs/heads/main' || repository !== CANONICAL_REPO) {
-    return failure('not-canonical-main-push');
-  }
-  if (!token) return failure('missing-token');
-  if (!/^[A-Za-z0-9._-]+\.ya?ml$/.test(workflowFile)) return failure('invalid-workflow');
-
-  const deadline = now() + deadlineMs;
-  const context = { token, fetchImpl, now, wait, deadline, apiBase };
-  const runsResponse = await readJson(
-    `${apiBase}/repos/${CANONICAL_REPO}/actions/workflows/${workflowFile}/runs?event=push&branch=main&per_page=${MAX_WORKFLOW_RUNS}`,
-    context
-  );
-  if (!runsResponse.ok) return failure(runsResponse.reason);
-  const data = runsResponse.data;
-  if (!isRecord(data) || !Array.isArray(data.workflow_runs)) {
-    return failure('invalid_response');
-  }
-  const recentRuns = data.workflow_runs.slice(0, MAX_WORKFLOW_RUNS);
-  if (recentRuns.some(run => !isRecord(run))) return failure('invalid_response');
-  const runs = recentRuns
-    .filter(run => validateMainPushRun(run, workflowFile))
-    .slice(0, MAX_CANDIDATES);
-  const candidateCount = runs.length;
-  if (candidateCount === 0) return failure('no_candidates');
-
-  let inspectedCount = 0;
-  for (const run of runs) {
-    if (now() >= deadline) return failure('deadline', candidateCount, inspectedCount);
-    inspectedCount += 1;
-    if (now() >= deadline) return failure('deadline', candidateCount, inspectedCount);
-
-    if (run.status !== 'completed') continue;
-    if (run.conclusion === 'success') {
-      return {
-        found: true,
-        reason: 'completed-successful-main-push',
-        sha: run.head_sha,
-        runId: String(run.id),
-        runAttempt: String(run.run_attempt),
-        workflow: workflowFile,
-      };
-    }
-
-    const coverage = await readCloudAgentJobCoverage(run.id, context);
-    if (!coverage.ok) {
-      if (coverage.reason === 'deadline') {
-        return failure('deadline', candidateCount, inspectedCount);
-      }
-      return failure(coverage.reason, candidateCount, inspectedCount);
-    }
-    if (coverage.covered) {
-      return {
-        found: true,
-        reason: 'completed-successful-cloud-agent-parts',
-        sha: run.head_sha,
-        runId: String(run.id),
-        runAttempt: String(run.run_attempt),
-        workflow: workflowFile,
-        cloudAgentJobs: coverage.cloudAgentJobs,
-      };
-    }
-  }
-
-  return failure('no_covered_run', candidateCount, inspectedCount);
-}
-
 function parseCliArgs(argv) {
   const value = name => {
     const prefix = `--${name}=`;
     return argv.find(arg => arg.startsWith(prefix))?.slice(prefix.length);
   };
   return {
-    cloudAgentWatermark: argv.includes('--cloud-agent-watermark'),
     workflowFile:
       process.env.WORKFLOW_FILE ||
       value('workflow') ||
@@ -505,20 +360,10 @@ function isMainModule() {
 }
 
 if (isMainModule()) {
-  const { cloudAgentWatermark, workflowFile, events } = parseCliArgs(process.argv.slice(2));
-  if (cloudAgentWatermark) {
-    let result;
-    try {
-      result = await findCloudAgentWatermark({ workflowFile });
-    } catch {
-      result = { found: false, reason: 'unexpected-error' };
-    }
-    process.stdout.write(`${JSON.stringify(result)}\n`);
-  } else {
-    const result = await verifyMainTreeReuse({
-      workflowFile,
-      events: events.length > 0 ? events : ['merge_group'],
-    });
-    process.stdout.write(`${JSON.stringify(result)}\n`);
-  }
+  const { workflowFile, events } = parseCliArgs(process.argv.slice(2));
+  const result = await verifyMainTreeReuse({
+    workflowFile,
+    events: events.length > 0 ? events : ['merge_group'],
+  });
+  process.stdout.write(`${JSON.stringify(result)}\n`);
 }

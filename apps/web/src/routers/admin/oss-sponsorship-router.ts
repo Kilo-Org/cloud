@@ -18,6 +18,7 @@ import { asc, eq, isNull, and, or, ilike, inArray, max, desc, type SQL } from 'd
 import { organizationWorkflowGitHubConnectionSql } from '@kilocode/db';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import { platformIntegrationHealthSql } from '@/lib/integrations/core/health';
+import { sanitizedErrorDiagnostics } from '@kilocode/web-shared/lib/r2/error-diagnostics';
 import { randomUUID } from 'crypto';
 import {
   sendOssInviteNewUserEmail,
@@ -47,6 +48,10 @@ import {
   normalizeOssCreditsForTier,
   type OssTier,
 } from '@/lib/oss-sponsorship/constants';
+import {
+  runOssCsvEnrollment,
+  type OssCsvEnrollmentTask,
+} from '@/lib/oss-sponsorship/batch-enrollment';
 
 const ossTierSchema = z.custom<OssTier>(isOssTier, { message: 'Invalid OSS tier' });
 
@@ -106,31 +111,17 @@ type ProcessOssCsvResult = {
   error?: string;
 };
 
-async function processOssRow(
+async function enrollOssRow(
   adminUser: User,
-  row: z.infer<typeof OssCsvRowSchema>
-): Promise<ProcessOssCsvResult> {
+  row: z.infer<typeof OssCsvRowSchema>,
+  orgName: string,
+  existingUserId: string | null
+): Promise<OssCsvEnrollmentTask<ProcessOssCsvResult>> {
   const { githubUrl, email, creditsDollars, tier } = row;
   const normalizedCreditsDollars = normalizeOssCreditsForTier(tier, creditsDollars);
   const normalizedEmail = email.toLowerCase();
 
   try {
-    const orgName = extractRepoNameFromUrl(githubUrl);
-    if (!orgName) {
-      return {
-        email,
-        orgId: null,
-        success: false,
-        error: 'Invalid GitHub URL - could not extract repository name',
-      };
-    }
-
-    const [existingUser] = await db
-      .select({ id: kilocode_users.id })
-      .from(kilocode_users)
-      .where(eq(kilocode_users.google_user_email, normalizedEmail))
-      .limit(1);
-
     const now = new Date();
     const oneYearFromNow = new Date(now.getTime() + 365 * 24 * 60 * 60 * 1000);
     const creditsMicrodollars =
@@ -179,10 +170,10 @@ async function processOssRow(
       }
 
       let inviteToken: string | null = null;
-      if (existingUser) {
+      if (existingUserId) {
         await tx.insert(organization_memberships).values({
           organization_id: organization.id,
-          kilo_user_id: existingUser.id,
+          kilo_user_id: existingUserId,
           role: 'owner',
           invited_by: adminUser.id,
         });
@@ -223,45 +214,52 @@ async function processOssRow(
 
     if (result === null) {
       return {
-        email,
-        orgId: null,
-        success: false,
-        error: `Organization "${orgName}" already exists in OSS program`,
+        result: {
+          email,
+          orgId: null,
+          success: false,
+          error: `Organization "${orgName}" already exists in OSS program`,
+        },
       };
     }
     const { organization, inviteToken } = result;
 
-    try {
-      if (existingUser) {
-        await sendOssInviteExistingUserEmail({
-          to: normalizedEmail,
-          organizationName: orgName,
-          organizationId: organization.id,
-          tier,
-          monthlyCreditsUsd: normalizedCreditsDollars,
-        });
-      } else if (inviteToken) {
-        const acceptInviteUrl = getAcceptInviteUrl(inviteToken);
-        await sendOssInviteNewUserEmail({
-          to: normalizedEmail,
-          organizationName: orgName,
-          organizationId: organization.id,
-          acceptInviteUrl,
-          tier,
-          monthlyCreditsUsd: normalizedCreditsDollars,
-        });
+    const emailTask = async () => {
+      try {
+        if (existingUserId) {
+          await sendOssInviteExistingUserEmail({
+            to: normalizedEmail,
+            organizationName: orgName,
+            organizationId: organization.id,
+            tier,
+            monthlyCreditsUsd: normalizedCreditsDollars,
+          });
+        } else if (inviteToken) {
+          const acceptInviteUrl = getAcceptInviteUrl(inviteToken);
+          await sendOssInviteNewUserEmail({
+            to: normalizedEmail,
+            organizationName: orgName,
+            organizationId: organization.id,
+            acceptInviteUrl,
+            tier,
+            monthlyCreditsUsd: normalizedCreditsDollars,
+          });
+        }
+      } catch (emailError) {
+        console.error(
+          `[oss-sponsorship] Failed to send invite email for organization ${organization.id}`,
+          sanitizedErrorDiagnostics(emailError)
+        );
       }
-    } catch (emailError) {
-      console.error(
-        `[oss-sponsorship] Failed to send invite email for organization ${organization.id}:`,
-        emailError
-      );
-    }
+    };
 
-    return { email, orgId: organization.id, success: true };
+    return {
+      result: { email, orgId: organization.id, success: true },
+      emailTask,
+    };
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-    return { email, orgId: null, success: false, error: errorMessage };
+    return { result: { email, orgId: null, success: false, error: errorMessage } };
   }
 }
 
@@ -270,13 +268,53 @@ export const ossSponsorshipRouter = createTRPCRouter({
     .meta({ adminAudit: { kind: 'handler', actions: ['oss_sponsorship.enroll'] } })
     .input(ProcessOssCsvInputSchema)
     .mutation(async ({ input, ctx }): Promise<ProcessOssCsvResult[]> => {
-      const results: ProcessOssCsvResult[] = [];
-      const auditEntries: AdminActionEntry[] = [];
+      const parsedRows = input.map(row => ({
+        row,
+        orgName: extractRepoNameFromUrl(row.githubUrl),
+      }));
+      const results = await runOssCsvEnrollment<(typeof parsedRows)[number], ProcessOssCsvResult>({
+        rows: parsedRows,
+        getRepositoryKey: parsed => parsed.orgName?.toLowerCase() ?? null,
+        getNormalizedEmail: parsed => parsed.row.email.toLowerCase(),
+        createInvalidRowResult: parsed => ({
+          email: parsed.row.email,
+          orgId: null,
+          success: false,
+          error: 'Invalid GitHub URL - could not extract repository name',
+        }),
+        createErrorRowResult: (parsed, error) => ({
+          email: parsed.row.email,
+          orgId: null,
+          success: false,
+          error: error instanceof Error ? error.message : 'Unknown error',
+        }),
+        prefetchExistingUserIds: async emails => {
+          const users = await db
+            .select({ id: kilocode_users.id, email: kilocode_users.google_user_email })
+            .from(kilocode_users)
+            .where(inArray(sql`lower(${kilocode_users.google_user_email})`, emails));
+          return new Map(users.map(user => [user.email.toLowerCase(), user.id]));
+        },
+        enrollValidRow: async (parsed, existingUserId) => {
+          const orgName = parsed.orgName;
+          if (!orgName) {
+            return {
+              result: {
+                email: parsed.row.email,
+                orgId: null,
+                success: false,
+                error: 'Invalid GitHub URL - could not extract repository name',
+              },
+            };
+          }
+          return enrollOssRow(ctx.user, parsed.row, orgName, existingUserId);
+        },
+      });
 
-      for (const row of input) {
-        const result = await processOssRow(ctx.user, row);
-        results.push(result);
-        if (result.success && result.orgId) {
+      const auditEntries: AdminActionEntry[] = [];
+      input.forEach((row, index) => {
+        const result = results[index];
+        if (result?.success && result.orgId) {
           auditEntries.push({
             action: 'oss_sponsorship.enroll',
             target: organizationActionTarget(result.orgId),
@@ -289,7 +327,7 @@ export const ossSponsorshipRouter = createTRPCRouter({
             },
           });
         }
-      }
+      });
 
       if (auditEntries.length === 0) {
         auditEntries.push({
@@ -617,28 +655,44 @@ export const ossSponsorshipRouter = createTRPCRouter({
   searchOrganizations: adminProcedure
     .input(z.object({ query: z.string().min(1) }))
     .query(async ({ input }) => {
-      const { query } = input;
+      const searchTerm = input.query.trim();
+      if (!searchTerm) {
+        return [];
+      }
 
-      const results = await db
-        .select({
-          id: organizations.id,
-          name: organizations.name,
-          plan: organizations.plan,
-          require_seats: organizations.require_seats,
-          settings: organizations.settings,
-        })
-        .from(organizations)
-        .where(
-          and(
-            isNull(organizations.deleted_at),
-            sql`${organizations.settings}->>'oss_sponsorship_tier' IS NULL`,
-            or(
-              ilike(organizations.name, `%${escapeIlikePattern(query)}%`),
-              eq(organizations.id, query)
+      const baseConditions = [
+        isNull(organizations.deleted_at),
+        sql`${organizations.settings}->>'oss_sponsorship_tier' IS NULL`,
+      ];
+      const parsedOrganizationId = z.string().uuid().safeParse(searchTerm);
+      const results = parsedOrganizationId.success
+        ? await db
+            .select({
+              id: organizations.id,
+              name: organizations.name,
+              plan: organizations.plan,
+              require_seats: organizations.require_seats,
+              settings: organizations.settings,
+            })
+            .from(organizations)
+            .where(and(...baseConditions, eq(organizations.id, parsedOrganizationId.data)))
+            .limit(1)
+        : await db
+            .select({
+              id: organizations.id,
+              name: organizations.name,
+              plan: organizations.plan,
+              require_seats: organizations.require_seats,
+              settings: organizations.settings,
+            })
+            .from(organizations)
+            .where(
+              and(
+                ...baseConditions,
+                ilike(organizations.name, `%${escapeIlikePattern(searchTerm)}%`)
+              )
             )
-          )
-        )
-        .limit(20);
+            .limit(20);
 
       return results.map(org => ({
         id: org.id,

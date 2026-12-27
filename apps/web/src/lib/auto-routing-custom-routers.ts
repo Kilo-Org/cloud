@@ -14,9 +14,11 @@ import {
   MAX_CUSTOM_ROUTER_ENTRIES,
   RegisterClientEntryRequestSchema,
   UpdateCustomRouterRequestSchema,
+  customRouterBenchmarkContext,
   customRouterEntryKey,
   customRouterModelId,
   isVirtualAutoModelId,
+  requiresClientEval,
   type AutoRouter,
   type CreateCustomRouterRequest,
   type CustomRouterClientEntryId,
@@ -84,7 +86,6 @@ import {
   StaffRequestRefusal,
   type OrganizationAccessContext,
 } from '@kilocode/web-shared/routers/organizations/utils';
-import { isDirectByokModelId } from '@kilocode/worker-utils/direct-byok-model';
 import { captureException } from '@sentry/nextjs';
 import { TRPCError } from '@trpc/server';
 import { and, eq, sql } from 'drizzle-orm';
@@ -497,11 +498,6 @@ export function parseRouterParams(params: { scope: string; slug: string }): {
   return { scope: scope.data, slug: slug.data };
 }
 
-/** ADR 0005: the owner's CLI evaluates every entry the platform key cannot serve. */
-export function requiresClientEval(entry: CustomRouterEntry): boolean {
-  return entry.kind === 'client' || isDirectByokModelId(entry.model);
-}
-
 export function needsClientEval(
   clientEval: boolean,
   variants: readonly CustomRouterVariantStatus[]
@@ -514,18 +510,8 @@ export function needsClientEval(
   );
 }
 
-function customRouterStatusContext(
-  router: CustomRouterDefinition,
-  clientEvalKeys: string[]
-): CustomRouterStatusRequest {
-  return {
-    ownerType: router.ownerType,
-    ownerId: router.ownerId,
-    baseRouter: router.baseRouter,
-    entries: router.entries,
-    clientEvalEntryKeys: clientEvalKeys,
-    routerId: router.id,
-  };
+function customRouterStatusContext(router: CustomRouterDefinition): CustomRouterStatusRequest {
+  return { ...customRouterBenchmarkContext(router), routerId: router.id };
 }
 
 type CustomRouterStatusSnapshot = {
@@ -543,11 +529,10 @@ function statusSnapshotFromResponse(
 }
 
 async function fetchVariantStatuses(
-  router: CustomRouterDefinition,
-  clientEvalKeys: string[]
+  router: CustomRouterDefinition
 ): Promise<CustomRouterStatusSnapshot | null> {
   try {
-    const result = await getCustomRouterStatus(customRouterStatusContext(router, clientEvalKeys));
+    const result = await getCustomRouterStatus(customRouterStatusContext(router));
     if (result.status !== 200 || !('entries' in result.body)) {
       throw new Error(`Custom router status request failed: ${result.status}`);
     }
@@ -569,15 +554,11 @@ async function fetchVariantStatuses(
 async function fetchVariantStatusesBatch(
   routers: readonly CustomRouterDefinition[]
 ): Promise<(CustomRouterStatusSnapshot | null)[]> {
-  const entries = routers.map((router, index) => {
-    const clientEvalKeys = router.entries.filter(requiresClientEval).map(customRouterEntryKey);
-    return {
-      index,
-      router,
-      clientEvalKeys,
-      context: customRouterStatusContext(router, clientEvalKeys),
-    };
-  });
+  const entries = routers.map((router, index) => ({
+    index,
+    router,
+    context: customRouterStatusContext(router),
+  }));
   const results: (CustomRouterStatusSnapshot | null)[] = new Array(routers.length).fill(null);
   const chunks: (typeof entries)[] = [];
   for (let offset = 0; offset < entries.length; offset += MAX_CUSTOM_ROUTER_STATUS_BATCH_SIZE) {
@@ -590,7 +571,7 @@ async function fetchVariantStatusesBatch(
         if (result.status === 404) {
           await Promise.all(
             chunk.map(async item => {
-              results[item.index] = await fetchVariantStatuses(item.router, item.clientEvalKeys);
+              results[item.index] = await fetchVariantStatuses(item.router);
             })
           );
           return;
@@ -665,8 +646,7 @@ async function toSummary(
   router: CustomRouterDefinition,
   canEdit: boolean
 ): Promise<CustomRouterSummary> {
-  const clientEvalKeys = router.entries.filter(requiresClientEval).map(customRouterEntryKey);
-  const statuses = await fetchVariantStatuses(router, clientEvalKeys);
+  const statuses = await fetchVariantStatuses(router);
   return toSummaryFromStatuses(router, canEdit, statuses);
 }
 
@@ -945,27 +925,9 @@ export async function lockPoolOwners(
   `);
 }
 
-/**
- * The immutable pool a benchmark request measures. Paid benchmarks derive it from the saved row,
- * so a request can never benchmark a pool an editor has not persisted, and the Worker needs no
- * PostgreSQL access of its own.
- *
- * It is the full saved pool, including a gateway entry's `servingPin`: the routing table and the
- * per-entry status must keep serving the pinned target. Pin publication therefore changes this
- * context, so a paid start must compare the pool *identity* (`customRouterPoolVersion`), never this
- * object's text.
- */
-export function customRouterBenchmarkContext(
-  router: CustomRouterDefinition
-): CustomRouterBenchmarkContext {
-  return {
-    ownerType: router.ownerType,
-    ownerId: router.ownerId,
-    baseRouter: router.baseRouter,
-    entries: router.entries,
-    clientEvalEntryKeys: router.entries.filter(requiresClientEval).map(customRouterEntryKey),
-  };
-}
+// `customRouterBenchmarkContext` is re-exported from `@kilocode/auto-routing-contracts` to keep
+// the web app and the auto-routing Worker on one validated context builder.
+export { customRouterBenchmarkContext };
 
 /**
  * The measurement identity of a saved pool: which cases run, never how they are served. A

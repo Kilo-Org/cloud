@@ -21,6 +21,14 @@ import {
 } from '@kilocode/session-ingest-contracts';
 import { DependabotAlertState, SecuritySeverity } from '@kilocode/app-shared/security-agent';
 import {
+  BYOK_PRIVATE_PROVIDER_ID_PREFIX,
+  BYOK_PRIVATE_PROVIDER_ID_SUFFIX_CHARACTER_CLASS,
+  BYOK_PRIVATE_PROVIDER_ID_SUFFIX_LENGTH,
+  BYOK_PRIVATE_PROVIDER_ID_SUFFIX_SOURCE,
+  isByokPrivateProviderId,
+  type ByokPrivateProviderId,
+} from '@kilocode/app-shared/organizations/model-access-providers';
+import {
   AUDIT_REGION_TAGS,
   ENKRYPT_DETECTOR_LIMITS,
   ENKRYPT_PII_GROUPS,
@@ -4069,10 +4077,18 @@ export type CustomLlmCredentials = z.infer<typeof CustomLlmCredentialsSchema>;
  * An organization's own upstream private provider, stored as a BYOK key whose provider id is
  * `private-` plus a random suffix. Its models are listed as `<provider id>/<model id>`, or, in
  * catalog mode, serve the Kilo catalog ids they are named after.
+ *
+ * The canonical id helpers live in `@kilocode/app-shared/organizations/model-access-providers`;
+ * they are re-exported here for existing database consumers.
  */
-export const BYOK_PRIVATE_PROVIDER_ID_PREFIX = 'private-';
-
-export type ByokPrivateProviderId = `${typeof BYOK_PRIVATE_PROVIDER_ID_PREFIX}${string}`;
+export {
+  BYOK_PRIVATE_PROVIDER_ID_PREFIX,
+  BYOK_PRIVATE_PROVIDER_ID_SUFFIX_CHARACTER_CLASS,
+  BYOK_PRIVATE_PROVIDER_ID_SUFFIX_LENGTH,
+  BYOK_PRIVATE_PROVIDER_ID_SUFFIX_SOURCE,
+  isByokPrivateProviderId,
+};
+export type { ByokPrivateProviderId };
 
 function expandCharacterClass(characterClass: string): string {
   return characterClass.replace(/(.)-(.)/g, (_match, start: string, end: string) => {
@@ -4084,22 +4100,12 @@ function expandCharacterClass(characterClass: string): string {
   });
 }
 
-export const BYOK_PRIVATE_PROVIDER_ID_SUFFIX_CHARACTER_CLASS = 'a-z0-9';
-export const BYOK_PRIVATE_PROVIDER_ID_SUFFIX_LENGTH = 10;
 export const BYOK_PRIVATE_PROVIDER_ID_SUFFIX_ALPHABET = expandCharacterClass(
   BYOK_PRIVATE_PROVIDER_ID_SUFFIX_CHARACTER_CLASS
 );
-export const BYOK_PRIVATE_PROVIDER_ID_SUFFIX_SOURCE = `[${BYOK_PRIVATE_PROVIDER_ID_SUFFIX_CHARACTER_CLASS}]{${BYOK_PRIVATE_PROVIDER_ID_SUFFIX_LENGTH}}`;
 const BYOK_PRIVATE_PROVIDER_ID_SUFFIX_PATTERN = new RegExp(
   `^${BYOK_PRIVATE_PROVIDER_ID_SUFFIX_SOURCE}$`
 );
-const BYOK_PRIVATE_PROVIDER_ID_PATTERN = new RegExp(
-  `^${BYOK_PRIVATE_PROVIDER_ID_PREFIX}${BYOK_PRIVATE_PROVIDER_ID_SUFFIX_SOURCE}$`
-);
-
-export function isByokPrivateProviderId(value: unknown): value is ByokPrivateProviderId {
-  return typeof value === 'string' && BYOK_PRIVATE_PROVIDER_ID_PATTERN.test(value);
-}
 
 export const ByokPrivateProviderIdSchema = z.templateLiteral(
   [BYOK_PRIVATE_PROVIDER_ID_PREFIX, z.string().regex(BYOK_PRIVATE_PROVIDER_ID_SUFFIX_PATTERN)],

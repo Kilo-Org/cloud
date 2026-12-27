@@ -2,6 +2,7 @@ import { isBlockedAccount } from '@kilocode/app-shared/auth';
 import type { WorkerDb } from '@kilocode/db/client';
 import { kilocode_users, organization_memberships, type User } from '@kilocode/db/schema';
 import { and, eq, isNull, or, sql } from 'drizzle-orm';
+import { normalizeEmail } from '../../uts-contracts/src/email-address';
 
 /**
  * Runtime-neutral bot user provisioning shared by the Next.js app and Cloudflare
@@ -67,31 +68,7 @@ export type ProvisionedBotUser = {
   membershipAdded: boolean;
 };
 
-/**
- * Canonical email normalization for bot identities. Mirrors the rule in
- * `@kilocode/uts-contracts` without introducing a dependency on it, because
- * this module is consumed by both Node and Workers runtimes.
- */
-export function normalizeEmail(email: string): string {
-  const trimmed = email.trim().toLowerCase();
-  const at = trimmed.lastIndexOf('@');
-  if (at === -1) return trimmed;
-
-  let local = trimmed.slice(0, at);
-  const domain = trimmed.slice(at + 1);
-
-  const plusIndex = local.indexOf('+');
-  if (plusIndex > 0) {
-    local = local.slice(0, plusIndex);
-  }
-
-  if (domain !== 'gmail.com' && domain !== 'googlemail.com') {
-    return `${local}@${domain}`;
-  }
-
-  const mailbox = local.replaceAll('.', '');
-  return `${mailbox === '' ? local : mailbox}@gmail.com`;
-}
+export { normalizeEmail };
 
 function isMissingPepper(pepper: string | null | undefined): boolean {
   return pepper == null || pepper.trim().length === 0;

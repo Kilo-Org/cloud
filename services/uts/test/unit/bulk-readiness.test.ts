@@ -1,6 +1,14 @@
-import { UTS_ADDITIONAL_IMPORT_PROVIDERS, UTS_ENDPOINTS } from '@kilocode/uts-contracts';
+import {
+  UTS_ADDITIONAL_IMPORT_PROVIDERS,
+  UTS_ENDPOINTS,
+  UTS_WEB_HEARTBEAT_ACCEPTANCE_CEILING_MS,
+} from '@kilocode/uts-contracts';
+import type * as UtsContractsModule from '@kilocode/uts-contracts';
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
 import pg from 'pg';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { DRIZZLE_DIR } from '../../scripts/migrator';
 import type * as ClientModule from '../../src/db/client';
 import { IdentityStore, type WaitUntil } from '../../src/db/client';
 import type { Env, UtsConfig } from '../../src/env';
@@ -78,7 +86,32 @@ describe('renewReadiness', () => {
     expect(queries[0]?.text).toMatch(/^update "uts"."web_authority_readiness"/i);
     expect(queries[0]?.text).toMatch(/"generation" < \$\d+/);
     expect(queries[0]?.text).toContain('clock_timestamp()');
+    expect(queries[0]?.text).toContain(
+      `interval '${UTS_WEB_HEARTBEAT_ACCEPTANCE_CEILING_MS} milliseconds'`
+    );
     expect(queries[0]?.text).toMatch(/returning "generation"/i);
+  });
+
+  it('derives the acceptance interval from the shared contract ceiling at runtime', async () => {
+    vi.resetModules();
+    vi.doMock('@kilocode/uts-contracts', async importOriginal => {
+      const actual = (await importOriginal()) as typeof UtsContractsModule;
+      return { ...actual, UTS_WEB_HEARTBEAT_ACCEPTANCE_CEILING_MS: 27_500 };
+    });
+    try {
+      const { renewReadiness: renewWithMockedCeiling } =
+        await import('../../src/subjects/readiness-store');
+      const { client, queries } = fakeClient(query =>
+        isUpdate(query.text) ? [{ generation: '7' }] : undefined
+      );
+      const store = new IdentityStore(client as unknown as pg.Client);
+
+      expect(await renewWithMockedCeiling(store, 'production', heartbeat)).toBe(true);
+      expect(queries[0]?.text).toContain("interval '27500 milliseconds'");
+    } finally {
+      vi.doUnmock('@kilocode/uts-contracts');
+      vi.resetModules();
+    }
   });
 
   it.each([
@@ -227,6 +260,24 @@ describe('bulkReadinessDeps additional providers', () => {
     expect(bulkReadinessDeps(envWith('not-a-provider'), config, context)).toBeNull();
     const overCap = [...UTS_ADDITIONAL_IMPORT_PROVIDERS, UTS_ADDITIONAL_IMPORT_PROVIDERS[0]];
     expect(bulkReadinessDeps(envWith(overCap.join(',')), config, context)).toBeNull();
+  });
+});
+
+describe('web authority readiness progress trigger', () => {
+  it('matches the shared heartbeat acceptance ceiling from the latest migration definition', async () => {
+    const journal = JSON.parse(
+      await readFile(path.join(DRIZZLE_DIR, 'meta', '_journal.json'), 'utf8')
+    ) as { entries: { tag: string }[] };
+    let latestDefinition: string | undefined;
+    for (const { tag } of journal.entries) {
+      const sqlText = await readFile(path.join(DRIZZLE_DIR, `${tag}.sql`), 'utf8');
+      if (sqlText.includes('FUNCTION uts.guard_web_authority_readiness_progress()')) {
+        latestDefinition = sqlText;
+      }
+    }
+    expect(latestDefinition).toContain(
+      `interval '${UTS_WEB_HEARTBEAT_ACCEPTANCE_CEILING_MS} milliseconds'`
+    );
   });
 });
 

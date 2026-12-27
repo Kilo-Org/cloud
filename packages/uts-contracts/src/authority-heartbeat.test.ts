@@ -2,6 +2,9 @@ import { describe, expect, it } from 'vitest';
 import {
   UTS_AUTHORITY_READINESS_CHECK_PATH,
   UTS_AUTHORITY_READINESS_HEARTBEAT_PATH,
+  UTS_WEB_HEARTBEAT_ACCEPTANCE_CEILING_MS,
+  UTS_WEB_HEARTBEAT_CLOCK_SKEW_MS,
+  UTS_WEB_HEARTBEAT_MAX_WINDOW_MS,
   WebAuthorityReadinessCheckAnswerSchema,
   WebAuthorityReadinessCheckRequestSchema,
 } from './authority-heartbeat';
@@ -16,6 +19,13 @@ describe('authority readiness contracts', () => {
   it('names the readiness routes once', () => {
     expect(UTS_AUTHORITY_READINESS_HEARTBEAT_PATH).toBe('/internal/authority/readiness/heartbeat');
     expect(UTS_AUTHORITY_READINESS_CHECK_PATH).toBe('/internal/authority/readiness/check');
+  });
+
+  it('derives the heartbeat acceptance ceiling from the window and clock skew', () => {
+    expect(UTS_WEB_HEARTBEAT_ACCEPTANCE_CEILING_MS).toBe(
+      UTS_WEB_HEARTBEAT_MAX_WINDOW_MS + UTS_WEB_HEARTBEAT_CLOCK_SKEW_MS
+    );
+    expect(UTS_WEB_HEARTBEAT_ACCEPTANCE_CEILING_MS).toBe(15_250);
   });
 
   it('accepts only the strict empty check request', () => {

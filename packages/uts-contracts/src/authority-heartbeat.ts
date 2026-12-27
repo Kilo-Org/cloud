@@ -4,6 +4,8 @@ export const UTS_AUTHORITY_READINESS_HEARTBEAT_PATH = '/internal/authority/readi
 export const UTS_AUTHORITY_READINESS_CHECK_PATH = '/internal/authority/readiness/check';
 export const UTS_WEB_HEARTBEAT_MAX_WINDOW_MS = 15_000;
 export const UTS_WEB_HEARTBEAT_CLOCK_SKEW_MS = 250;
+export const UTS_WEB_HEARTBEAT_ACCEPTANCE_CEILING_MS =
+  UTS_WEB_HEARTBEAT_MAX_WINDOW_MS + UTS_WEB_HEARTBEAT_CLOCK_SKEW_MS;
 export const WebAuthorityHeartbeatRequestSchema = z.strictObject({
   accept_by: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
   generation: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),

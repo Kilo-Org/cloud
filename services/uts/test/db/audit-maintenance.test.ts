@@ -30,7 +30,10 @@ const LOCK_TIMEOUT_MS = 200;
 /**
  * Runs `insert` over `total` generated rows in bounded statements. A single bulk statement holds
  * its transaction id in the cluster-wide visibility horizon until it commits, stalling other test
- * files' relay reads, so each batch commits on its own.
+ * files' relay reads, so each batch commits on its own. The new-row seeding is the exception: its
+ * batches share one transaction so `created_at` (the `now()` column default, transaction time) is
+ * identical for all rows and a midnight crossing cannot split them; measured seeding was 2.6 s
+ * idle and at most 5.3 s with 10 busy loops on 8 cores.
  */
 async function inBatches(total: number, insert: (from: number, to: number) => Promise<unknown>) {
   for (let from = 1; from <= total; from += SEED_BATCH_ROWS) {
@@ -50,6 +53,7 @@ const QUEUED_INSERT_SLACK_MS = 250;
 let now: Date;
 let OLD_PARTITION: string;
 let TODAY_PARTITION: string;
+let newRowTimestamps: number;
 
 function partitionFor(daysFromToday: number): string {
   const day = new Date(now.getTime() + daysFromToday * DAY_MS);
@@ -163,6 +167,11 @@ beforeAll(async () => {
   // one day even when 00:00 UTC passes during the inserts. Relay and watermark tests only need
   // `(txid, id)` order, not several transaction ids.
   await app.query('BEGIN');
+  // The role defaults are 5 s statement, 10 s idle-in-transaction and 10 s transaction; a slow
+  // runner can reach any of these while seeding, so disarm all three for this transaction.
+  await app.query('SET LOCAL transaction_timeout = 0');
+  await app.query('SET LOCAL statement_timeout = 0');
+  await app.query('SET LOCAL idle_in_transaction_session_timeout = 0');
   let committed = false;
   try {
     await inBatches(NEW_ROWS, (from, to) =>
@@ -178,8 +187,13 @@ beforeAll(async () => {
   } finally {
     if (!committed) await app.query('ROLLBACK').catch(() => undefined);
   }
-  const seeded = await owner.query<{ partition: string; rows: number }>(
-    `SELECT partition.relname AS partition, count(*)::int AS rows
+  const seeded = await owner.query<{
+    partition: string;
+    rows: number;
+    timestamps: number;
+  }>(
+    `SELECT partition.relname AS partition, count(*)::int AS rows,
+            count(DISTINCT event.created_at)::int AS timestamps
      FROM uts.audit_events AS event
      JOIN pg_class AS partition ON partition.oid = event.tableoid
      WHERE event.created_at >= $1::timestamptz
@@ -193,12 +207,20 @@ beforeAll(async () => {
       `the ${NEW_ROWS} new audit rows must fall in one partition, got ${JSON.stringify(seeded.rows)}`
     );
   }
+  newRowTimestamps = only.timestamps;
   TODAY_PARTITION = only.partition;
   await owner.query(`ANALYZE uts.${TODAY_PARTITION}`);
 }, 180_000);
 afterAll(() => db.drop());
 
 describe('audit reads at volume', () => {
+  it('seeds the new audit rows with one transaction timestamp', () => {
+    if (newRowTimestamps !== 1) {
+      throw new Error(
+        `the ${NEW_ROWS} new audit rows must share one transaction timestamp, got ${newRowTimestamps}`
+      );
+    }
+  });
   it('read past the watermark with the row comparison as the index condition of every partition', async () => {
     await owner.query('SET plan_cache_mode = force_generic_plan');
     await owner.query(`PREPARE relay_read(smallint, integer) AS ${RELAY_READ}`);

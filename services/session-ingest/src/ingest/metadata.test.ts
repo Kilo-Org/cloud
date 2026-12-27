@@ -41,6 +41,8 @@ vi.mock('../session-events', () => ({
     updatedAt: '2026-07-25T00:00:00.000Z',
   })),
   notifyUserSessionEvent: vi.fn(),
+  toNullableIsoString: (value: string | Date | null) =>
+    value === null ? null : (value instanceof Date ? value : new Date(value)).toISOString(),
 }));
 
 vi.mock('../services/workspace-checkout', () => ({
@@ -248,6 +250,9 @@ function createApplyMetadataDb(options: ApplyMetadataDbOptions = {}) {
 
   function currentSessionState() {
     return {
+      sessionId: 'ses_1',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:01.000Z',
       title: options.initialTitle ?? null,
       createdOnPlatform: options.initialCreatedOnPlatform ?? null,
       status: options.initialStatus ?? 'idle',
@@ -2403,7 +2408,7 @@ describe('applyMetadataChanges', () => {
     });
   });
 
-  it('treats an identical full metadata delivery as a no-op', async () => {
+  it('does not rewrite an identical full metadata delivery while notifying its branch', async () => {
     const occurredAt = '2026-07-24T07:59:00.000Z';
     const transitionId = '01ARZ3NDEKTSV4RRFFQ69G5FAW';
     const db = createApplyMetadataDb({
@@ -2454,7 +2459,12 @@ describe('applyMetadataChanges', () => {
     expect(db.updateSets).toEqual([]);
     expect(getSessionAccessCacheDO).not.toHaveBeenCalled();
     expect(recordWorkspaceCheckout).not.toHaveBeenCalled();
-    expect(notifyUserSessionEvent).not.toHaveBeenCalled();
+    expect(notifyUserSessionEvent).toHaveBeenCalledWith(
+      env,
+      'usr_1',
+      expect.objectContaining({ type: 'session.updated' }),
+      undefined
+    );
   });
 
   it('updates newer status ordering metadata without emitting a status event when status is unchanged', async () => {
@@ -2500,6 +2510,28 @@ describe('applyMetadataChanges', () => {
     expect(notifyUserSessionEvent).not.toHaveBeenCalled();
   });
 
+  it('treats a repeated cursorless status snapshot with a PostgreSQL timestamp as a no-op', async () => {
+    const db = createApplyMetadataDb({
+      initialStatus: 'busy',
+      initialStatusUpdatedAt: '2026-07-24 08:00:00+00',
+    });
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+
+    await applyMetadataChanges(
+      env,
+      'usr_1',
+      'ses_1',
+      new Map([
+        ['status', 'busy'],
+        ['statusOccurredAt', '2026-07-24T08:00:00.000Z'],
+      ])
+    );
+
+    expect(db.applyUpdate).not.toHaveBeenCalled();
+    expect(db.updateSets).toEqual([]);
+    expect(notifyUserSessionEvent).not.toHaveBeenCalled();
+  });
+
   it('does not reset PR verification on a duplicate PR-link delivery', async () => {
     const db = createApplyMetadataDb({
       initialGitUrl: 'https://github.com/acme/widgets',
@@ -2530,7 +2562,7 @@ describe('applyMetadataChanges', () => {
     expect(notifyUserSessionEvent).not.toHaveBeenCalled();
   });
 
-  it('records a workspace checkout on a duplicate branch report without rewriting metadata', async () => {
+  it('records a workspace checkout and notifies on a duplicate branch report without rewriting metadata', async () => {
     const db = createApplyMetadataDb({
       cloudAgentWorktreeId: 'worktree_1',
       cloudAgentSessionId: 'workspace_1',
@@ -2548,7 +2580,12 @@ describe('applyMetadataChanges', () => {
       gitUrl: 'https://github.com/acme/widgets',
       gitBranch: 'kilo/feature',
     });
-    expect(notifyUserSessionEvent).not.toHaveBeenCalled();
+    expect(notifyUserSessionEvent).toHaveBeenCalledWith(
+      env,
+      'usr_1',
+      expect.objectContaining({ type: 'session.updated' }),
+      undefined
+    );
   });
 });
 

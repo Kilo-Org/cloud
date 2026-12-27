@@ -18,6 +18,7 @@ import { isNeedsInputStatus } from '../dos/session-ingest-attention';
 import {
   mapSessionEventRow,
   notifyUserSessionEvent,
+  toNullableIsoString,
   type SessionEventDbRow,
 } from '../session-events';
 import { refreshGlanceableSessions } from '../remote-session-notifications';
@@ -232,6 +233,7 @@ export async function applyMetadataChanges(
       ? new Date(rawStatusOccurredAt).toISOString()
       : null;
   const statusTransitionId = updates.status_transition_id ?? null;
+  const branchReported = mergedChanges.has('gitBranch');
   const parentSessionId = mergedChanges.has('parentId')
     ? (mergedChanges.get('parentId') ?? null)
     : undefined;
@@ -283,6 +285,9 @@ export async function applyMetadataChanges(
     const selectCurrentRow = () =>
       tx
         .select({
+          sessionId: cli_sessions_v2.session_id,
+          createdAt: cli_sessions_v2.created_at,
+          updatedAt: cli_sessions_v2.updated_at,
           title: cli_sessions_v2.title,
           createdOnPlatform: cli_sessions_v2.created_on_platform,
           status: cli_sessions_v2.status,
@@ -351,6 +356,20 @@ export async function applyMetadataChanges(
       hasCloudAgentSessionScope || currentRow.cloudAgentSessionId != null;
     const normalizedCurrentGitUrl =
       currentRow.gitUrl == null ? null : normalizeGitUrl(currentRow.gitUrl);
+    const currentSessionRow: SessionEventDbRow = {
+      session_id: currentRow.sessionId,
+      created_at: currentRow.createdAt,
+      updated_at: currentRow.updatedAt,
+      title: currentRow.title,
+      created_on_platform: currentRow.createdOnPlatform,
+      organization_id: currentRow.organizationId,
+      git_url: currentRow.gitUrl,
+      git_branch: currentRow.gitBranch,
+      parent_session_id: currentRow.parentSessionId,
+      cloud_agent_worktree_id: currentRow.worktreeId,
+      status: currentRow.status,
+      status_updated_at: currentRow.statusUpdatedAt,
+    };
     const currentMetadata = {
       title: currentRow.title ?? null,
       created_on_platform: currentRow.createdOnPlatform ?? null,
@@ -358,7 +377,7 @@ export async function applyMetadataChanges(
       git_url: normalizedCurrentGitUrl,
       git_branch: currentRow.gitBranch ?? null,
       status: currentRow.status ?? null,
-      status_updated_at: currentRow.statusUpdatedAt ?? null,
+      status_updated_at: toNullableIsoString(currentRow.statusUpdatedAt),
       status_transition_id: currentRow.statusTransitionId ?? null,
       platform: currentRow.platform ?? null,
       pr_url: currentRow.prUrl ?? null,
@@ -612,9 +631,7 @@ export async function applyMetadataChanges(
 
     // Use the reported branch even when the session row already matches it: a failed
     // workspace-checkout write is retried by the next duplicate branch report.
-    const incomingGitBranch = mergedChanges.has('gitBranch')
-      ? (mergedChanges.get('gitBranch') ?? null)
-      : undefined;
+    const incomingGitBranch = branchReported ? (mergedChanges.get('gitBranch') ?? null) : undefined;
     const effectiveGitUrl =
       updates.git_url !== undefined ? updates.git_url : currentMetadata.git_url;
     if (
@@ -751,19 +768,23 @@ export async function applyMetadataChanges(
     }
 
     // Refused org/parent/title claims must not emit phantom session.updated events.
+    // A reported branch always notifies, even when Postgres already stores the same
+    // branch: Cloud Agent writes the branch directly and relies on ingest's
+    // session.updated to refresh the open browser chat.
     const changedNonStatus =
       titleWriteApplied ||
       updates.created_on_platform !== undefined ||
       organizationIdWriteApplied ||
       gitUrlWriteApplied ||
-      updates.git_branch !== undefined ||
+      branchReported ||
       prLinkWriteApplied ||
       parentSessionIdWriteApplied;
 
-    if (!persistedRow) return null;
+    if (!persistedRow && !branchReported) return null;
+    const notificationRow = persistedRow ?? currentSessionRow;
     if (!changedNonStatus && !statusChange.changed && !liveSummaryWriteApplied) return null;
 
-    const organizationId = persistedRow.organization_id;
+    const organizationId = notificationRow.organization_id;
     if (
       organizationId !== null &&
       organizationId !== verifiedOrganizationId &&
@@ -779,7 +800,7 @@ export async function applyMetadataChanges(
       changedNonStatus,
       changedStatus: statusChange.changed,
       previousStatus: statusChange.previousStatus,
-      session: mapSessionEventRow(persistedRow),
+      session: mapSessionEventRow(notificationRow),
     };
   });
 

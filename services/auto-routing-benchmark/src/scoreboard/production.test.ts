@@ -3,7 +3,7 @@ import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   AUTO_MODEL_ALLOWLIST,
   estimateShadowMetrics,
@@ -164,6 +164,30 @@ describe('productionAggregateQuery', () => {
     });
     expect(quoted).toContain("meta.created_at >= '2026-01-01T00:00:00.000''Z'::timestamptz");
     expect(quoted).toContain("meta.created_at < '2026-01-02T00:00:00.000''Z'::timestamptz");
+  });
+
+  it('derives the auto-model allowlist and SQL predicates from the shared tier table', async () => {
+    vi.resetModules();
+    vi.doMock('@kilocode/app-shared/organizations/model-access', () => ({
+      KILO_AUTO_MODEL_TIERS: {
+        efficient: { id: 'kilo-auto/test-efficient' },
+        balanced: { id: 'kilo-auto/test-balanced' },
+      },
+    }));
+    try {
+      const production = await import('./production');
+      expect(production.AUTO_MODEL_ALLOWLIST).toEqual([
+        'kilo-auto/test-efficient',
+        'kilo-auto/test-balanced',
+      ]);
+      const predicate = "am.auto_model IN ('kilo-auto/test-efficient', 'kilo-auto/test-balanced')";
+      expect(production.autoModelAllowlistPredicateSql()).toBe(predicate);
+      expect(production.productionAggregateQuery(window)).toContain(predicate);
+      expect(production.shadowOutcomesQuery(window, [group])).toContain(predicate);
+    } finally {
+      vi.doUnmock('@kilocode/app-shared/organizations/model-access');
+      vi.resetModules();
+    }
   });
 });
 

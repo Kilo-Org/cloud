@@ -973,6 +973,52 @@ it('keeps a queued command unrecorded when the runner hand-off send fails, then 
   });
 });
 
+it('reports expired status when a live-only command hand-off fails and closes the runner', async () => {
+  const fixture = await setup();
+  const controller = await fixture.connect('controller');
+  const runner = await fixture.connect('runner');
+  const token = await fixture.ticket('controller');
+  const closed = whenClosed(runner.ws);
+  const originalSend = WebSocket.prototype.send;
+  const failing = vi.spyOn(WebSocket.prototype, 'send').mockImplementation(function (
+    this: WebSocket,
+    raw
+  ) {
+    if (
+      typeof raw === 'string' &&
+      raw.includes('"channel":"commands"') &&
+      raw.includes('live-only-fail')
+    )
+      throw new Error('Synthetic live-only command transport failure');
+    originalSend.call(this, raw);
+  });
+  try {
+    const response = await rpcResponse(
+      fixture.stub.command({
+        ticket: token,
+        command: fixture.command('live-only-fail', { prompt: 'live' }, { liveOnly: true }),
+      })
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ commandID: 'live-only-fail', status: 'expired' });
+    expect((await controller.next('command_status')).body).toEqual({
+      commandID: 'live-only-fail',
+      status: 'expired',
+    });
+  } finally {
+    failing.mockRestore();
+  }
+  expect((await closed).code).toBe(1011);
+  await runInDurableObject(fixture.stub, (_instance, state) => {
+    const row = drizzle(state.storage)
+      .select()
+      .from(relayCommands)
+      .where(eq(relayCommands.command_id, 'live-only-fail'))
+      .get();
+    expect(row).toMatchObject({ status: 'expired', payload: null, bytes: 0 });
+  });
+});
+
 it('sends no frame and changes no row when a runner connects to an empty mailbox', async () => {
   const fixture = await setup();
   const statements = await recordStatements(fixture.stub);

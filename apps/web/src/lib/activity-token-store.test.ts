@@ -1,5 +1,9 @@
+import { PgDialect } from 'drizzle-orm/pg-core';
+import type { SQL } from 'drizzle-orm';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { canonicalizeStoredActivityTokens, widgetRetirementSession } from './activity-token-store';
+
+const dialect = new PgDialect();
 
 type StoredRow = {
   id: string;
@@ -28,6 +32,7 @@ function fakeTx(rows: StoredRow[], options: { scanLimit?: number } = {}) {
   const stored = rows.map(row => ({ ...row }));
   const deleted: StoredRow[] = [];
   const updates: Array<{ id: string; token: string; operationSequence: number }> = [];
+  const updateSql: string[] = [];
   const events: string[] = [];
   let selects = 0;
   const tx = {
@@ -60,6 +65,7 @@ function fakeTx(rows: StoredRow[], options: { scanLimit?: number } = {}) {
     }),
     execute: async (query: unknown) => {
       events.push('update');
+      updateSql.push(dialect.sqlToQuery(query as SQL).sql);
       const values = sqlValues(query);
       if (values.length === 0 || values.length % 4 !== 0) {
         throw new Error('unexpected update parameter shape');
@@ -79,7 +85,14 @@ function fakeTx(rows: StoredRow[], options: { scanLimit?: number } = {}) {
       }
     },
   };
-  return { tx: tx as unknown as DrizzleTransaction, rows: stored, deleted, updates, events };
+  return {
+    tx: tx as unknown as DrizzleTransaction,
+    rows: stored,
+    deleted,
+    updates,
+    updateSql,
+    events,
+  };
 }
 
 const TOKEN = 'ab'.repeat(32);
@@ -728,6 +741,28 @@ describe('canonicalizeStoredActivityTokens', () => {
         operationSequence: 2,
       }),
     ]);
+  });
+
+  it('casts batched operation sequences to bigint for values above the int4 range', async () => {
+    const sequence = 3_000_000_000;
+    const rows = [
+      storedRow({
+        id: 'large-sequence-row',
+        token: TOKEN.toUpperCase(),
+        operationSequence: sequence,
+      }),
+    ];
+    const { tx, rows: remaining, updates, updateSql } = fakeTx(rows);
+
+    await canonicalizeStoredActivityTokens(tx, TOKEN);
+
+    expect(updates).toEqual([
+      { id: 'large-sequence-row', token: TOKEN, operationSequence: sequence },
+    ]);
+    expect(remaining[0]?.operationSequence).toBe(sequence);
+    expect(updateSql).toHaveLength(1);
+    expect(updateSql[0]).toContain('::bigint');
+    expect(updateSql[0]).not.toContain('::integer');
   });
 
   it('removes the spelling that lost before renaming the survivor to its canonical token', async () => {

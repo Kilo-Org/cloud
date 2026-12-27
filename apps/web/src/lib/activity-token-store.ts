@@ -241,7 +241,7 @@ export async function canonicalizeStoredActivityTokens(
     const values = sql.join(
       updates.map(
         update =>
-          sql`(${update.id}::uuid, ${update.targetToken}::text, ${update.maxSequence}::integer, ${update.clearSession}::boolean)`
+          sql`(${update.id}::uuid, ${update.targetToken}::text, ${update.maxSequence}::bigint, ${update.clearSession}::boolean)`
       ),
       sql`, `
     );

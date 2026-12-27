@@ -65,8 +65,8 @@ describe('fetchExpiringTransactionsForOrganization', () => {
   it.each([
     { category: 'credits_expired', matchesOrganization: true, closed: true },
     { category: 'accounting_adjustment', matchesOrganization: true, closed: false },
-    { category: 'orb_credit_expired', matchesOrganization: true, closed: false },
-    { category: 'orb_credit_voided', matchesOrganization: true, closed: false },
+    { category: 'orb_credit_expired', matchesOrganization: true, closed: true },
+    { category: 'orb_credit_voided', matchesOrganization: true, closed: true },
     { category: null, matchesOrganization: true, closed: false },
     { category: 'credits_expired', matchesOrganization: false, closed: false },
   ])(

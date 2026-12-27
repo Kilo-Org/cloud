@@ -314,14 +314,14 @@ describe('device_session_realtime_closes partial indexes', () => {
     const reclaimUpdateSql = normalize(dialect.sqlToQuery(reclaimFake.whereClauses[0]!.where).sql);
     expect(reclaimUpdateSql).toContain(`"device_session_realtime_closes"."status" = 'sending'`);
     expect(reclaimUpdateSql).toContain(
-      `"device_session_realtime_closes"."claimed_at" <= $1::timestamptz`
+      `"device_session_realtime_closes"."claimed_at" <= now() - ($1 * interval '1 millisecond')`
     );
     expect(reclaimUpdateSql).toContain(
       `order by "device_session_realtime_closes"."created_at" desc, "device_session_realtime_closes"."id" desc`
     );
     const reclaimDeleteSql = normalize(dialect.sqlToQuery(reclaimFake.whereClauses[1]!.where).sql);
     expect(reclaimDeleteSql).toContain(
-      `"device_session_realtime_closes"."claimed_at" <= $1::timestamptz`
+      `"device_session_realtime_closes"."claimed_at" <= now() - ($1 * interval '1 millisecond')`
     );
 
     const purgeFake = createFakeDatabase();

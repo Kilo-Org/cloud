@@ -5245,7 +5245,6 @@
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "Bedriftsfunksjon",
-    "enterpriseOnly": "Leverandører og modeller er tilgjengelige på Enterprise-planen.",
     "readOnly": "Bare organisasjonseiere og administratorer kan endre disse innstillingene.",
     "loadError": "Leverandører og modeller kunne ikke lastes inn",
     "tabModels": "Modeller",
@@ -5279,7 +5278,15 @@
       "eu": "Den europeiske union",
       "au": "Australia",
       "jp": "Japan"
-    }
+    },
+    "autoRouting": "Automatisk ruting",
+    "autoRoutingDescription": "Velg hvordan Kilo velger modeller for Effektiv og Frontier, og administrer egendefinerte rutere for denne organisasjonen.",
+    "autoRoutingReadOnly": "Bare organisasjonseiere, administratorer og faktureringsansvarlige kan endre innstillingene for automatisk ruting. Du kan se dem her.",
+    "autoRoutingModeTitle": "Plattformens rutingsmodus",
+    "autoRoutingModeDescription": "Velg Beste nøyaktighet per dollar, Beste nøyaktighet eller Billigst, eller arv hvert medlems modus.",
+    "customRoutersTitle": "Egendefinerte rutere",
+    "customRoutersDescription": "Rut forespørsler på tvers av en pool med modeller du velger, med status for oppføringer og fremdrift for benchmark.",
+    "openAutoRouting": "Åpne Automatisk ruting"
   },
   "settingsSearch": {
     "placeholder": "Søk etter innstillinger…",

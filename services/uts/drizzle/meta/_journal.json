@@ -1240,6 +1240,27 @@
       "when": 1800008400000,
       "tag": "0176_guard_web_mirror_version_imported",
       "breakpoints": true
+    },
+    {
+      "idx": 177,
+      "version": "7",
+      "when": 1800008800000,
+      "tag": "0177_guard_uts_import_bot_key_keep",
+      "breakpoints": true
+    },
+    {
+      "idx": 178,
+      "version": "7",
+      "when": 1800009200000,
+      "tag": "0178_restrict_uts_import_account_rls",
+      "breakpoints": true
+    },
+    {
+      "idx": 179,
+      "version": "7",
+      "when": 1800009600000,
+      "tag": "0179_drop_bind_org_bot_keys_service_account",
+      "breakpoints": true
     }
   ]
 }

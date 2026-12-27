@@ -1,4 +1,4 @@
-import { Hono, type Context, type MiddlewareHandler } from 'hono';
+import { Hono, type Context } from 'hono';
 import { useWorkersLogger } from 'workers-tagged-logger';
 import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
 import {
@@ -66,11 +66,7 @@ export type HonoContext = {
 
 const app = new Hono<HonoContext>();
 
-// TODO: remove cast once workers-tagged-logger publishes a version compiled against hono >=4.12.7
-// workers-tagged-logger@1.0.0 was compiled against an older hono whose Handler
-// type is structurally incompatible with hono >=4.12.7 (missing [GET_MATCH_RESULT]).
-// The runtime middleware is fully compatible; only the .d.ts is stale.
-app.use('*', useWorkersLogger('ai-attribution') as unknown as MiddlewareHandler);
+app.use('*', useWorkersLogger('ai-attribution'));
 
 app.get('/health', c => {
   return c.json({

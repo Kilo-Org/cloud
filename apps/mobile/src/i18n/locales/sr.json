@@ -5339,7 +5339,6 @@
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "Funkcija za preduzeća",
-    "enterpriseOnly": "Pružaoci i modeli su dostupni na planu Enterprise.",
     "readOnly": "Samo vlasnici i administratori organizacije mogu da menjaju ova podešavanja.",
     "loadError": "Pružaoci i modeli nisu mogli da se učitaju",
     "tabModels": "Modeli",
@@ -5373,7 +5372,15 @@
       "eu": "Evropska unija",
       "au": "Australija",
       "jp": "Japan"
-    }
+    },
+    "autoRouting": "Automatsko usmeravanje",
+    "autoRoutingDescription": "Izaberite kako Kilo bira modele za Efficient i Frontier i upravljajte prilagođenim ruterima za ovu organizaciju.",
+    "autoRoutingReadOnly": "Samo vlasnici, administratori i menadžeri za naplatu organizacije mogu da menjaju podešavanja automatskog usmeravanja. Ovde možete da ih vidite.",
+    "autoRoutingModeTitle": "Način usmeravanja platforme",
+    "autoRoutingModeDescription": "Izaberite Najbolja tačnost po ceni, Najbolja tačnost ili Najjeftinije, ili nasledite način svakog člana.",
+    "customRoutersTitle": "Prilagođeni ruteri",
+    "customRoutersDescription": "Usmeravajte zahteve kroz grupu modela koju izaberete, uz status ulaza i napredak benčmarka.",
+    "openAutoRouting": "Otvori automatsko usmeravanje"
   },
   "settingsSearch": {
     "placeholder": "Pretraga podešavanja",

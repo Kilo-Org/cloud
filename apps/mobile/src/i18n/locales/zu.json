@@ -5245,7 +5245,6 @@
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "Isici sebhizinisi elikhulu",
-    "enterpriseOnly": "Abahlinzeki namamodeli bayatholakala kuhlelo lwe-Enterprise.",
     "readOnly": "Abanikazi benhlangano nabalawuli kuphela abangashintsha lezi zilungiselelo.",
     "loadError": "Abahlinzeki namamodeli abakwazanga ukulayisha",
     "tabModels": "Amamodeli",
@@ -5279,7 +5278,15 @@
       "eu": "Inyunyana YaseYurophu",
       "au": "I-Australia",
       "jp": "I-Japani"
-    }
+    },
+    "autoRouting": "Ukuhlela okuzenzakalelayo",
+    "autoRoutingDescription": "Khetha indlela i-Kilo ekhetha ngayo amamodeli e-Efficient ne-Frontier, futhi uphathe amaroutha angokwezifiso kule nhlangano.",
+    "autoRoutingReadOnly": "Abanikazi benhlangano, abalawuli, nabaphathi bezinkokhelo kuphela abangashintsha izilungiselelo zokuhlela okuzenzakalelayo. Ungazibuka lapha.",
+    "autoRoutingModeTitle": "Imodi yokuhlela yepulatifomu",
+    "autoRoutingModeDescription": "Khetha Ukunemba okuhle kakhulu ngokwedola, Ukunemba okuhle kakhulu, noma Okushibhile kakhulu, noma uthole imodi yelungu ngalinye njengefa.",
+    "customRoutersTitle": "Amaroutha angokwezifiso",
+    "customRoutersDescription": "Dlulisa izicelo kuqoqo lamamodeli owakhethayo, nesimo sokungena nenqubekela phambili ye-benchmark.",
+    "openAutoRouting": "Vula ukuhlela okuzenzakalelayo"
   },
   "settingsSearch": {
     "placeholder": "Sesha okuncamelayo",

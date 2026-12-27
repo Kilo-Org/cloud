@@ -386,7 +386,7 @@ write is performed by the implementation PR itself.
    FROM pg_constraint
    WHERE conrelid = 'factory.idempotency_records'::regclass AND contype = 'p';
    ```
-2. **Deploy the shared Cloud migration** (generated tag `0593_drop_kfactory_admin_check`) through
+2. **Deploy the shared Cloud migration** (generated tag `0594_drop_kfactory_admin_check`) through
    **Deploy to Production** and wait for the database gate. Verify the constraint is gone and
    existing grants were preserved:
    ```sql

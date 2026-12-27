@@ -6347,6 +6347,10 @@ export const user_github_forge_grants = pgTable(
       table.next_retire_attempt_at,
       table.grant_id
     ),
+    index('idx_user_github_forge_grants_retirement_queued')
+      .on(table.environment, table.next_retire_attempt_at, table.grant_id)
+      .where(sql`${table.next_retire_attempt_at} < 'infinity'::timestamptz`)
+      .concurrently(),
     index('idx_user_github_forge_grants_authorization').on(table.authorization_id),
   ]
 );

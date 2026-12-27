@@ -303,6 +303,16 @@ export async function reconcileWebAccount(
       BigInt(account.credentialImportVersion ?? 0) > BigInt(version))
   )
     return stale;
+  if (!account) {
+    // The import update policy hides native, bot and unmanaged rows from FOR UPDATE. A plain
+    // read still sees them, so distinguish an absent subject from an existing unmanaged one.
+    const [existing] = await tx.select({ id: a.id }).from(a).where(eq(a.id, subject));
+    if (existing) {
+      if (request.status === 'deleted' && (subject.startsWith('uts_') || /^bot-/.test(subject)))
+        rejectAuthorityEffect('22023');
+      return conflict;
+    }
+  }
 
   const operation = {
     environment,

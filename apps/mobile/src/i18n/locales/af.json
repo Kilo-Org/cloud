@@ -5245,7 +5245,6 @@
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "Ondernemingsfunksie",
-    "enterpriseOnly": "Verskaffers en modelle is op die Enterprise-plan beskikbaar.",
     "readOnly": "Slegs organisasie-eienaars en -administrateurs kan hierdie instellings verander.",
     "loadError": "Verskaffers en modelle kon nie laai nie",
     "tabModels": "Modelle",
@@ -5279,7 +5278,15 @@
       "eu": "Europese Unie",
       "au": "Australië",
       "jp": "Japan"
-    }
+    },
+    "autoRouting": "Outomatiese roetering",
+    "autoRoutingDescription": "Kies hoe Kilo modelle vir Efficient en Frontier kies, en bestuur pasgemaakte roeters vir hierdie organisasie.",
+    "autoRoutingReadOnly": "Slegs organisasie-eienaars, -administrateurs en faktureringsbestuurders kan outomatiese roeteringsinstellings verander. Jy kan dit hier sien.",
+    "autoRoutingModeTitle": "Platform-roeteringsmodus",
+    "autoRoutingModeDescription": "Kies Beste akkuraatheid per dollar, Beste akkuraatheid of Goedkoopste, of erf elke lid se modus.",
+    "customRoutersTitle": "Pasgemaakte roeters",
+    "customRoutersDescription": "Roeteer versoeke oor 'n poel modelle wat jy kies, met inskrywingsstatus en maatstafvordering.",
+    "openAutoRouting": "Maak Outomatiese roetering oop"
   },
   "settingsSearch": {
     "placeholder": "Soek voorkeure",

@@ -5339,7 +5339,6 @@
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "Funzionalità aziendale",
-    "enterpriseOnly": "Fornitori e modelli sono disponibili con il piano Enterprise.",
     "readOnly": "Solo i proprietari e gli amministratori dell'organizzazione possono modificare queste impostazioni.",
     "loadError": "Impossibile caricare fornitori e modelli",
     "tabModels": "Modelli",
@@ -5373,7 +5372,15 @@
       "eu": "Unione europea",
       "au": "Australia",
       "jp": "Giappone"
-    }
+    },
+    "autoRouting": "Instradamento automatico",
+    "autoRoutingDescription": "Scegli come Kilo seleziona i modelli per Efficient e Frontier e gestisci i router personalizzati per questa organizzazione.",
+    "autoRoutingReadOnly": "Solo i proprietari, gli amministratori e i gestori della fatturazione dell'organizzazione possono modificare le impostazioni di instradamento automatico. Qui puoi visualizzarle.",
+    "autoRoutingModeTitle": "Modalità di instradamento della piattaforma",
+    "autoRoutingModeDescription": "Scegli Precisione migliore per costo, Precisione migliore o Più economico, oppure eredita la modalità di ogni membro.",
+    "customRoutersTitle": "Router personalizzati",
+    "customRoutersDescription": "Instrada le richieste tra un pool di modelli che scegli tu, con lo stato di ogni voce e l'avanzamento del benchmark.",
+    "openAutoRouting": "Apri Instradamento automatico"
   },
   "settingsSearch": {
     "placeholder": "Cerca nelle preferenze",

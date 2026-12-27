@@ -333,6 +333,50 @@ describe('ConnectionTicketDO', () => {
     });
   });
 
+  it('returns UTS grant SSO proof only when it was authenticated', async () => {
+    const authenticated = makeDO();
+    const now = Math.floor(Date.now() / 1000);
+    const session = {
+      sub: 'usr_1',
+      sid: crypto.randomUUID(),
+      issuedAt: now,
+      expiresAt: now + 60,
+    };
+    await authenticated.instance.mint({
+      tenant: 'account',
+      userId: 'usr_1',
+      expiresAt: Date.now() + 60_000,
+      secret: SECRET,
+      session,
+      grantSsoAuthenticated: true,
+      grantSsoOrganizationId: 'org_workos_match',
+    });
+    await expect(authenticated.instance.consume(SECRET)).resolves.toEqual({
+      userId: 'usr_1',
+      tenant: 'account',
+      session,
+      grantSsoAuthenticated: true,
+      grantSsoOrganizationId: 'org_workos_match',
+    });
+
+    const unauthenticated = makeDO();
+    await unauthenticated.instance.mint({
+      tenant: 'account',
+      userId: 'usr_1',
+      expiresAt: Date.now() + 60_000,
+      secret: SECRET,
+      session,
+      grantSsoOrganizationId: 'org_workos_match',
+    });
+    const stored = [...unauthenticated.store.values()][0] as Record<string, unknown>;
+    expect(stored).not.toHaveProperty('grantSsoOrganizationId');
+    await expect(unauthenticated.instance.consume(SECRET)).resolves.toEqual({
+      userId: 'usr_1',
+      tenant: 'account',
+      session,
+    });
+  });
+
   it.each<[string, (base: TicketSessionFixture) => TicketSessionFixture]>([
     ['non-uuid sid', base => ({ ...base, sid: 'sid-1' })],
     ['empty sub', base => ({ ...base, sub: '' })],

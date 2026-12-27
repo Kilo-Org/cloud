@@ -33,6 +33,19 @@ import type { ExtractTablesWithRelations } from 'drizzle-orm';
 import type { NodePgDatabase, NodePgQueryResultHKT } from 'drizzle-orm/node-postgres';
 import type { PgTransaction } from 'drizzle-orm/pg-core';
 
+import {
+  DEFAULT_OUTBOX_INITIAL_RETRY_BACKOFF_MS,
+  DEFAULT_OUTBOX_MAX_ATTEMPTS,
+  DEFAULT_OUTBOX_MAX_RETRY_BACKOFF_MS,
+  DEFAULT_OUTBOX_STALE_SENDING_WINDOW_MS,
+  outboxClaimFence,
+  outboxDeliveredSet,
+  outboxFailedSet,
+  outboxRetryOutcome,
+  outboxRetrySet,
+  staleSendingClaimSql,
+  type OutboxRetryOutcome,
+} from './outbox-retention';
 import type * as schema from './schema';
 import {
   external_side_effect_outbox,
@@ -47,14 +60,14 @@ import {
 // ----- constants -----------------------------------------------------------
 
 /** A row fails terminally after this many send attempts. */
-export const INVITE_EMAIL_OUTBOX_MAX_ATTEMPTS = 8;
+export const INVITE_EMAIL_OUTBOX_MAX_ATTEMPTS = DEFAULT_OUTBOX_MAX_ATTEMPTS;
 
 /** A `sending` claim older than this is stale and gets reclaimed. */
-export const INVITE_EMAIL_OUTBOX_STALE_SENDING_WINDOW_MS = 5 * 60 * 1000;
+export const INVITE_EMAIL_OUTBOX_STALE_SENDING_WINDOW_MS = DEFAULT_OUTBOX_STALE_SENDING_WINDOW_MS;
 
 /** Retry backoff constants (same shape as the analytics outbox drainer). */
-export const INVITE_EMAIL_OUTBOX_INITIAL_RETRY_BACKOFF_MS = 60 * 1000;
-export const INVITE_EMAIL_OUTBOX_MAX_RETRY_BACKOFF_MS = 60 * 60 * 1000;
+export const INVITE_EMAIL_OUTBOX_INITIAL_RETRY_BACKOFF_MS = DEFAULT_OUTBOX_INITIAL_RETRY_BACKOFF_MS;
+export const INVITE_EMAIL_OUTBOX_MAX_RETRY_BACKOFF_MS = DEFAULT_OUTBOX_MAX_RETRY_BACKOFF_MS;
 
 // ----- connection types ------------------------------------------------------
 
@@ -69,9 +82,7 @@ export type SideEffectOutboxDatabase = NodePgDatabase<typeof schema> | SideEffec
 
 // ----- result types -----------------------------------------------------------
 
-export type InviteEmailOutboxRetryResult =
-  | { outcome: 'retried'; row: ExternalSideEffectOutboxRow }
-  | { outcome: 'failed'; row: ExternalSideEffectOutboxRow };
+export type InviteEmailOutboxRetryResult = OutboxRetryOutcome<ExternalSideEffectOutboxRow>;
 
 // ----- enqueue ------------------------------------------------------------------
 
@@ -167,10 +178,7 @@ export async function markInviteEmailDelivered(
   const [updated] = await database
     .update(external_side_effect_outbox)
     .set({
-      status: 'delivered',
-      delivered_at: sql`now()`,
-      next_attempt_at: null,
-      claimed_at: null,
+      ...outboxDeliveredSet(),
       last_error: null,
       payload: sql`case
         when ${external_side_effect_outbox.operation} = 'send_org_invite_email'
@@ -178,13 +186,7 @@ export async function markInviteEmailDelivered(
         else ${external_side_effect_outbox.payload}
       end`,
     })
-    .where(
-      and(
-        eq(external_side_effect_outbox.id, input.id),
-        eq(external_side_effect_outbox.status, 'sending'),
-        eq(external_side_effect_outbox.claimed_at, input.claimedAt)
-      )
-    )
+    .where(outboxClaimFence(external_side_effect_outbox, input))
     .returning();
   return updated ?? null;
 }
@@ -205,14 +207,15 @@ export async function markInviteEmailRetry(
   const [row] = await database
     .update(external_side_effect_outbox)
     .set({
-      attempts: sql`${external_side_effect_outbox.attempts} + 1`,
-      status: sql`case when ${external_side_effect_outbox.attempts} + 1 >= ${INVITE_EMAIL_OUTBOX_MAX_ATTEMPTS} then 'failed' else 'pending' end`,
-      next_attempt_at: sql`case
-        when ${external_side_effect_outbox.attempts} + 1 >= ${INVITE_EMAIL_OUTBOX_MAX_ATTEMPTS} then null
-        else now() + (least(${INVITE_EMAIL_OUTBOX_INITIAL_RETRY_BACKOFF_MS} * pow(2.0, ${external_side_effect_outbox.attempts}::float8), ${INVITE_EMAIL_OUTBOX_MAX_RETRY_BACKOFF_MS}) * interval '1 millisecond')
-      end`,
-      claimed_at: null,
-      last_error: input.error ?? null,
+      ...outboxRetrySet(
+        external_side_effect_outbox,
+        {
+          maxAttempts: INVITE_EMAIL_OUTBOX_MAX_ATTEMPTS,
+          initialBackoffMs: INVITE_EMAIL_OUTBOX_INITIAL_RETRY_BACKOFF_MS,
+          maxBackoffMs: INVITE_EMAIL_OUTBOX_MAX_RETRY_BACKOFF_MS,
+        },
+        input.error ?? null
+      ),
       payload: sql`case
         when ${external_side_effect_outbox.operation} = 'send_org_invite_email'
           and ${external_side_effect_outbox.attempts} + 1 >= ${INVITE_EMAIL_OUTBOX_MAX_ATTEMPTS}
@@ -220,13 +223,7 @@ export async function markInviteEmailRetry(
         else ${external_side_effect_outbox.payload}
       end`,
     })
-    .where(
-      and(
-        eq(external_side_effect_outbox.id, input.id),
-        eq(external_side_effect_outbox.status, 'sending'),
-        eq(external_side_effect_outbox.claimed_at, input.claimedAt)
-      )
-    )
+    .where(outboxClaimFence(external_side_effect_outbox, input))
     .returning();
 
   if (!row) {
@@ -234,9 +231,7 @@ export async function markInviteEmailRetry(
     return null;
   }
 
-  return row.attempts >= INVITE_EMAIL_OUTBOX_MAX_ATTEMPTS
-    ? { outcome: 'failed', row }
-    : { outcome: 'retried', row };
+  return outboxRetryOutcome(row);
 }
 
 /**
@@ -252,24 +247,14 @@ export async function markInviteEmailFailed(
   const [updated] = await database
     .update(external_side_effect_outbox)
     .set({
-      status: 'failed',
-      attempts: sql`${external_side_effect_outbox.attempts} + 1`,
-      next_attempt_at: null,
-      claimed_at: null,
-      last_error: input.error ?? null,
+      ...outboxFailedSet(external_side_effect_outbox, input.error ?? null),
       payload: sql`case
         when ${external_side_effect_outbox.operation} = 'send_org_invite_email'
           then ${redactedInvitePayloadSql()}
         else ${external_side_effect_outbox.payload}
       end`,
     })
-    .where(
-      and(
-        eq(external_side_effect_outbox.id, input.id),
-        eq(external_side_effect_outbox.status, 'sending'),
-        eq(external_side_effect_outbox.claimed_at, input.claimedAt)
-      )
-    )
+    .where(outboxClaimFence(external_side_effect_outbox, input))
     .returning();
   return updated ?? null;
 }
@@ -284,9 +269,6 @@ export async function markInviteEmailFailed(
 export async function reclaimStaleInviteEmails(
   database: SideEffectOutboxDatabase
 ): Promise<ExternalSideEffectOutboxRow[]> {
-  const staleBefore = new Date(
-    Date.now() - INVITE_EMAIL_OUTBOX_STALE_SENDING_WINDOW_MS
-  ).toISOString();
   return database
     .update(external_side_effect_outbox)
     .set({ status: 'pending', claimed_at: null })
@@ -294,7 +276,10 @@ export async function reclaimStaleInviteEmails(
       and(
         eq(external_side_effect_outbox.status, 'sending'),
         eq(external_side_effect_outbox.operation, 'send_org_invite_email'),
-        sql`${external_side_effect_outbox.claimed_at} <= ${staleBefore}::timestamptz`
+        staleSendingClaimSql(
+          external_side_effect_outbox.claimed_at,
+          INVITE_EMAIL_OUTBOX_STALE_SENDING_WINDOW_MS
+        )
       )
     )
     .returning();
@@ -571,9 +556,6 @@ export async function claimDueBotIdentityLinkPurges(
 export async function reclaimStaleBotIdentityLinkPurges(
   database: SideEffectOutboxDatabase
 ): Promise<ExternalSideEffectOutboxRow[]> {
-  const staleBefore = new Date(
-    Date.now() - INVITE_EMAIL_OUTBOX_STALE_SENDING_WINDOW_MS
-  ).toISOString();
   return database
     .update(external_side_effect_outbox)
     .set({ status: 'pending', claimed_at: null })
@@ -581,7 +563,10 @@ export async function reclaimStaleBotIdentityLinkPurges(
       and(
         eq(external_side_effect_outbox.status, 'sending'),
         eq(external_side_effect_outbox.operation, BOT_IDENTITY_PURGE_OPERATION),
-        sql`${external_side_effect_outbox.claimed_at} <= ${staleBefore}::timestamptz`
+        staleSendingClaimSql(
+          external_side_effect_outbox.claimed_at,
+          INVITE_EMAIL_OUTBOX_STALE_SENDING_WINDOW_MS
+        )
       )
     )
     .returning();
@@ -605,10 +590,8 @@ export async function releaseBotIdentityLinkPurgeClaim(
     })
     .where(
       and(
-        eq(external_side_effect_outbox.id, input.id),
         eq(external_side_effect_outbox.operation, BOT_IDENTITY_PURGE_OPERATION),
-        eq(external_side_effect_outbox.status, 'sending'),
-        eq(external_side_effect_outbox.claimed_at, input.claimedAt)
+        outboxClaimFence(external_side_effect_outbox, input)
       )
     )
     .returning();
@@ -730,9 +713,6 @@ export async function claimDueWebhookTriggerErasures(
 export async function reclaimStaleWebhookTriggerErasures(
   database: SideEffectOutboxDatabase
 ): Promise<ExternalSideEffectOutboxRow[]> {
-  const staleBefore = new Date(
-    Date.now() - INVITE_EMAIL_OUTBOX_STALE_SENDING_WINDOW_MS
-  ).toISOString();
   return database
     .update(external_side_effect_outbox)
     .set({ status: 'pending', claimed_at: null })
@@ -740,7 +720,10 @@ export async function reclaimStaleWebhookTriggerErasures(
       and(
         eq(external_side_effect_outbox.status, 'sending'),
         eq(external_side_effect_outbox.operation, WEBHOOK_TRIGGER_ERASURE_OPERATION),
-        sql`${external_side_effect_outbox.claimed_at} <= ${staleBefore}::timestamptz`
+        staleSendingClaimSql(
+          external_side_effect_outbox.claimed_at,
+          INVITE_EMAIL_OUTBOX_STALE_SENDING_WINDOW_MS
+        )
       )
     )
     .returning();
@@ -760,10 +743,8 @@ export async function releaseWebhookTriggerErasureClaim(
     })
     .where(
       and(
-        eq(external_side_effect_outbox.id, input.id),
         eq(external_side_effect_outbox.operation, WEBHOOK_TRIGGER_ERASURE_OPERATION),
-        eq(external_side_effect_outbox.status, 'sending'),
-        eq(external_side_effect_outbox.claimed_at, input.claimedAt)
+        outboxClaimFence(external_side_effect_outbox, input)
       )
     )
     .returning();
@@ -879,9 +860,6 @@ export async function claimDueKFactoryOrganizationErasures(
 export async function reclaimStaleKFactoryOrganizationErasures(
   database: SideEffectOutboxDatabase
 ): Promise<ExternalSideEffectOutboxRow[]> {
-  const staleBefore = new Date(
-    Date.now() - INVITE_EMAIL_OUTBOX_STALE_SENDING_WINDOW_MS
-  ).toISOString();
   return database
     .update(external_side_effect_outbox)
     .set({ status: 'pending', claimed_at: null })
@@ -889,7 +867,10 @@ export async function reclaimStaleKFactoryOrganizationErasures(
       and(
         eq(external_side_effect_outbox.status, 'sending'),
         eq(external_side_effect_outbox.operation, KFACTORY_ORGANIZATION_ERASURE_OPERATION),
-        sql`${external_side_effect_outbox.claimed_at} <= ${staleBefore}::timestamptz`
+        staleSendingClaimSql(
+          external_side_effect_outbox.claimed_at,
+          INVITE_EMAIL_OUTBOX_STALE_SENDING_WINDOW_MS
+        )
       )
     )
     .returning();
@@ -904,10 +885,8 @@ export async function releaseKFactoryOrganizationErasureClaim(
     .set({ status: 'pending', next_attempt_at: sql`now()`, claimed_at: null })
     .where(
       and(
-        eq(external_side_effect_outbox.id, input.id),
         eq(external_side_effect_outbox.operation, KFACTORY_ORGANIZATION_ERASURE_OPERATION),
-        eq(external_side_effect_outbox.status, 'sending'),
-        eq(external_side_effect_outbox.claimed_at, input.claimedAt)
+        outboxClaimFence(external_side_effect_outbox, input)
       )
     )
     .returning();

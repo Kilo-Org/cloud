@@ -1,5 +1,5 @@
 import { jsonResponse } from '../responses';
-import { type Window, windowRetryAfter } from '../windows';
+import { releaseWindow, type Window, windowRetryAfter } from '../windows';
 import { anonymousWriter } from './network';
 
 /**
@@ -223,10 +223,12 @@ export function reserveRefusal(
 export function releaseRefusal(reservation: RefusalReservation): void {
   if (reservation.released) return;
   reservation.released = true;
-  const bucketWindows = windows[reservation.bucket];
-  if (bucketWindows.get(reservation.key) !== reservation.window) return;
-  if (reservation.window.count > 0) reservation.window.count -= 1;
-  if (reservation.window.count === 0) bucketWindows.delete(reservation.key);
+  releaseWindow(
+    windows[reservation.bucket],
+    ALLOWANCES[reservation.bucket],
+    reservation.key,
+    reservation.window
+  );
 }
 
 /**

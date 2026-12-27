@@ -8,7 +8,7 @@ import { migrate } from 'drizzle-orm/node-postgres/migrator';
 const migrationTags = [
   '0187_modern_colonel_america',
   '0547_admin_factory_access',
-  '0593_drop_kfactory_admin_check',
+  '0594_drop_kfactory_admin_check',
 ];
 
 describe('admin permissions migration', () => {

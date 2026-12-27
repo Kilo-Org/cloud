@@ -2,12 +2,22 @@ import { describe, expect, it } from '@jest/globals';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import type { SQL } from 'drizzle-orm';
 
-import { OUTBOX_PURGE_LIMIT, purgeExpired } from './analytics-outbox';
+import {
+  OUTBOX_INITIAL_RETRY_BACKOFF_MS,
+  OUTBOX_MAX_ATTEMPTS,
+  OUTBOX_MAX_RETRY_BACKOFF_MS,
+  OUTBOX_PURGE_LIMIT,
+  OUTBOX_STALE_SENDING_WINDOW_MS,
+  markOutboxRetry,
+  purgeExpired,
+  reclaimStaleSendingEvents,
+} from './analytics-outbox';
 import {
   MANAGED_PERSONAL_SESSION_DELETE_INTENT,
   WORKSPACE_SESSION_DELETE_INTENT,
   type LedgerDatabase,
 } from './operation-ledger';
+import type { AnalyticsEventOutboxRow } from './schema';
 
 type RecordedQuery = {
   kind: 'delete' | 'update';
@@ -148,5 +158,69 @@ describe('purgeExpired', () => {
     await purgeExpired(low.db, 0);
     expect(low.queries[0]?.params).toContain(1);
     expect(low.queries[1]?.params).toContain(1);
+  });
+});
+
+describe('outbox shared retry policy and stale reclaim', () => {
+  it('reclaims stale sending rows on the database clock window', async () => {
+    const recorder = recordingPurgeDb([0]);
+
+    await reclaimStaleSendingEvents(recorder.db);
+
+    const query = recorder.queries[0];
+    if (!query) throw new Error('expected reclaim update query');
+    expect(query.sql).toMatch(
+      /"analytics_event_outbox"\."claimed_at" <= now\(\) - \(\$\d+ \* interval '1 millisecond'\)/
+    );
+    expect(query.params).toContain(OUTBOX_STALE_SENDING_WINDOW_MS);
+    expect(query.params).not.toEqual(
+      expect.arrayContaining([expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/)])
+    );
+  });
+
+  it('derives the retry outcome from the persisted status and shared backoff policy', async () => {
+    const dialect = new PgDialect();
+    const claimedAt = '2026-01-01T00:00:00.000Z';
+    const row: AnalyticsEventOutboxRow = {
+      id: '00000000-0000-4000-8000-000000000001',
+      event_uuid: '00000000-0000-4000-8000-000000000002',
+      event_name: 'test_event',
+      distinct_id: 'test-user',
+      properties: {},
+      status: 'failed',
+      attempts: 1,
+      next_attempt_at: null,
+      claimed_at: claimedAt,
+      created_at: claimedAt,
+      delivered_at: null,
+      last_error: null,
+    };
+    const recorded: { setValues?: Record<string, unknown>; fenceSql: string } = { fenceSql: '' };
+    const db = {
+      update: () => ({
+        set: (values: Record<string, unknown>) => {
+          recorded.setValues = values;
+          return {
+            where: (condition: SQL) => {
+              recorded.fenceSql = dialect.sqlToQuery(condition).sql;
+              return { returning: () => Promise.resolve([row]) };
+            },
+          };
+        },
+      }),
+    } as unknown as LedgerDatabase;
+
+    const result = await markOutboxRetry(db, { eventId: row.id, claimedAt });
+
+    expect(result).toEqual({ outcome: 'failed', row });
+    expect(recorded.fenceSql).toMatch(/"analytics_event_outbox"\."status" = \$\d+/);
+    const setValues = recorded.setValues;
+    if (!setValues) throw new Error('expected retry update values');
+    expect(dialect.sqlToQuery(setValues.status as SQL).params).toContain(OUTBOX_MAX_ATTEMPTS);
+    expect(dialect.sqlToQuery(setValues.next_attempt_at as SQL).params).toEqual([
+      OUTBOX_MAX_ATTEMPTS,
+      OUTBOX_INITIAL_RETRY_BACKOFF_MS,
+      OUTBOX_MAX_RETRY_BACKOFF_MS,
+    ]);
   });
 });

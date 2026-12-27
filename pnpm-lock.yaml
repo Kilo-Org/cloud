@@ -112,8 +112,8 @@ catalogs:
       specifier: 4.1.12
       version: 4.1.12
     workers-tagged-logger:
-      specifier: 1.0.0
-      version: 1.0.0
+      specifier: 2.0.0
+      version: 2.0.0
     wrangler:
       specifier: 4.173.1
       version: 4.173.1
@@ -2666,7 +2666,7 @@ importers:
         version: 4.13.16
       workers-tagged-logger:
         specifier: 'catalog:'
-        version: 1.0.0
+        version: 2.0.0
       zod:
         specifier: 'catalog:'
         version: 4.6.7
@@ -2958,7 +2958,7 @@ importers:
         version: 3.0.2
       workers-tagged-logger:
         specifier: 'catalog:'
-        version: 1.0.0
+        version: 2.0.0
       zod:
         specifier: 'catalog:'
         version: 4.6.7
@@ -3172,7 +3172,7 @@ importers:
         version: 4.13.16
       workers-tagged-logger:
         specifier: 'catalog:'
-        version: 1.0.0
+        version: 2.0.0
       zod:
         specifier: 'catalog:'
         version: 4.6.7
@@ -3475,7 +3475,7 @@ importers:
         version: 3.0.2
       workers-tagged-logger:
         specifier: 'catalog:'
-        version: 1.0.0
+        version: 2.0.0
       zod:
         specifier: 'catalog:'
         version: 4.6.7
@@ -3661,7 +3661,7 @@ importers:
         version: 0.45.4(@cloudflare/workers-types@5.20261210.1(patch_hash=44174c56682c4da22e92726ad75b09993d6429a956a6b188545c12c5413ffdef))(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.3.0)(bufferutil@4.2.0)(react@19.2.6)(utf-8-validate@6.0.6))(react@19.2.6))(kysely@0.29.2)(pg@8.23.1)
       workers-tagged-logger:
         specifier: 'catalog:'
-        version: 1.0.0
+        version: 2.0.0
       zod:
         specifier: 'catalog:'
         version: 4.6.7
@@ -3932,7 +3932,7 @@ importers:
         version: 4.13.16
       workers-tagged-logger:
         specifier: 'catalog:'
-        version: 1.0.0
+        version: 2.0.0
       zod:
         specifier: 'catalog:'
         version: 4.6.7
@@ -4079,7 +4079,7 @@ importers:
         version: 0.45.4(@cloudflare/workers-types@5.20261210.1(patch_hash=44174c56682c4da22e92726ad75b09993d6429a956a6b188545c12c5413ffdef))(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.3.0)(bufferutil@4.2.0)(react@19.2.6)(utf-8-validate@6.0.6))(react@19.2.6))(kysely@0.29.2)(pg@8.23.1)
       workers-tagged-logger:
         specifier: 'catalog:'
-        version: 1.0.0
+        version: 2.0.0
       zod:
         specifier: 'catalog:'
         version: 4.6.7
@@ -4149,7 +4149,7 @@ importers:
         version: 0.45.4(@cloudflare/workers-types@5.20261210.1(patch_hash=44174c56682c4da22e92726ad75b09993d6429a956a6b188545c12c5413ffdef))(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.3.0)(bufferutil@4.2.0)(react@19.2.6)(utf-8-validate@6.0.6))(react@19.2.6))(kysely@0.29.2)(pg@8.23.1)
       workers-tagged-logger:
         specifier: 'catalog:'
-        version: 1.0.0
+        version: 2.0.0
       zod:
         specifier: 'catalog:'
         version: 4.6.7
@@ -4723,7 +4723,7 @@ importers:
         version: 4.13.16
       workers-tagged-logger:
         specifier: 'catalog:'
-        version: 1.0.0
+        version: 2.0.0
       zod:
         specifier: 'catalog:'
         version: 4.6.7
@@ -21911,8 +21911,8 @@ packages:
     engines: {node: '>=16'}
     hasBin: true
 
-  workers-tagged-logger@1.0.0:
-    resolution: {integrity: sha512-tp5PAs48hSpF2GIbH0S186MBXuMe8u9uuHZR0Jmw/I8+NIiQblor5EpYJ5lOaE8u9s84mVme6Iv+ueC1C/beog==}
+  workers-tagged-logger@2.0.0:
+    resolution: {integrity: sha512-i3ONYMc//EHBGK1urIY4KX+c8FhI6l1PLMOa26aKT3P7+CK2ClDjw+UPSc3Ug3E8O9iDXuCDyWvbRgDaTrwL4A==}
 
   wrangler@4.173.1:
     resolution: {integrity: sha512-WwpS4hocm3HRYjjDPGlJ7ZXy5yot+jbcZ+9KFMpCORPEdWo/0ptqdcDaHffHn3kxewMA80NAq1tqCBbhN2w1/A==}
@@ -43178,9 +43178,7 @@ snapshots:
       '@cloudflare/workerd-linux-arm64': 1.20261208.1
       '@cloudflare/workerd-windows-64': 1.20261208.1
 
-  workers-tagged-logger@1.0.0:
-    dependencies:
-      zod: 4.6.7
+  workers-tagged-logger@2.0.0:
     optionalDependencies:
       hono: 4.13.16
 

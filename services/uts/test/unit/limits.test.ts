@@ -420,7 +420,7 @@ describe('ticket issue limit', () => {
     expect(ticketIssueRetryAfter(request('198.51.13.13'), start + 60_000)).toBeNull();
   });
 
-  it('keeps live windows at the 10,000 cap instead of evicting the oldest', () => {
+  it('admits unseen writers at the 10,000 cap without displacing spent windows', () => {
     const start = Date.now() + 10 * 60_000;
     for (let write = 0; write < 10; write++) {
       expect(anonymousWriteRefusal('198.51.6.1', 'device_authorization', start + write)).toBeNull();
@@ -430,8 +430,8 @@ describe('ticket issue limit', () => {
       const address = `10.${index >> 8}.${index & 255}.1`;
       if (anonymousWriteRefusal(address, 'device_authorization', start + 1) !== null) refused += 1;
     }
-    // Once the cap fills, new networks wait rather than displacing a live window.
-    expect(refused).toBeGreaterThan(0);
+    // At capacity, unseen networks are admitted by evicting unspent windows instead of waiting.
+    expect(refused).toBe(0);
     // The first network's spent window survived the churn: it is still rate limited.
     expect(anonymousWriteRefusal('198.51.6.1', 'device_authorization', start + 2)?.status).toBe(
       429

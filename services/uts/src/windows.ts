@@ -4,15 +4,158 @@ const MAX_WINDOWS = 10_000;
 export type Window = { startedAt: number; count: number };
 
 /**
- * Tracks the last `startedAt` inserted at the tail of each map, or NaN once entries are not known
- * to be in non-decreasing `startedAt` order. Missing state means the map was not populated by us.
+ * Per-map tracking: `lastStartedAt` is the `startedAt` at the tail of insertion order, or NaN once
+ * entries are not known to be in non-decreasing `startedAt` order. `unspent` holds the keys whose
+ * window is below that key's own maximum in insertion order. `unspentComplete` is false only while
+ * the map contains entries this module did not populate, whose own maxima are unknown.
  */
-const orderState = new WeakMap<Map<string, Window>, number>();
+type MapState = {
+  lastStartedAt: number;
+  unspent: Set<string>;
+  unspentComplete: boolean;
+};
 
-function readOrderState(open: Map<string, Window>): number {
-  if (open.size === 0) return Number.NEGATIVE_INFINITY;
-  const state = orderState.get(open);
-  return state === undefined ? Number.NaN : state;
+const mapStates = new WeakMap<Map<string, Window>, MapState>();
+const windowMaximum = new WeakMap<Window, number>();
+
+function resetState(state: MapState): void {
+  state.lastStartedAt = Number.NEGATIVE_INFINITY;
+  state.unspent.clear();
+  state.unspentComplete = true;
+}
+
+function readState(open: Map<string, Window>): MapState {
+  let state = mapStates.get(open);
+  if (state === undefined) {
+    state = {
+      lastStartedAt: open.size === 0 ? Number.NEGATIVE_INFINITY : Number.NaN,
+      unspent: new Set(),
+      unspentComplete: open.size === 0,
+    };
+    mapStates.set(open, state);
+  } else if (open.size === 0) {
+    resetState(state);
+  }
+  return state;
+}
+
+function pruneDeadUnspent(open: Map<string, Window>, state: MapState): void {
+  if (!state.unspentComplete) return;
+  for (const candidate of state.unspent) {
+    if (!open.has(candidate)) state.unspent.delete(candidate);
+  }
+}
+
+/**
+ * Evicts the oldest live unspent window, pruning dead or spent keys from the tracking set along
+ * the way. Returns whether a map entry was removed. Dead entries alone do not free a slot.
+ */
+function evictUnspent(open: Map<string, Window>, state: MapState, now: number): boolean {
+  if (!state.unspentComplete) return false;
+  for (const candidate of state.unspent) {
+    const window = open.get(candidate);
+    if (window === undefined) {
+      state.unspent.delete(candidate);
+      continue;
+    }
+    if (now - window.startedAt >= WINDOW_MS) {
+      open.delete(candidate);
+      state.unspent.delete(candidate);
+      return true;
+    }
+    const maximum = windowMaximum.get(window);
+    if (maximum !== undefined && window.count < maximum) {
+      open.delete(candidate);
+      state.unspent.delete(candidate);
+      return true;
+    }
+    state.unspent.delete(candidate);
+  }
+  return false;
+}
+
+/**
+ * Scans every entry of a map whose order is unknown: deletes expired windows, re-establishes
+ * whether the remaining entries are ordered, and returns the lowest-count live key (earliest
+ * `startedAt` on ties) as the fallback eviction candidate.
+ */
+function scanUnordered(
+  open: Map<string, Window>,
+  state: MapState,
+  now: number
+): string | undefined {
+  let lastStartedAt: number | undefined;
+  let ordered = true;
+  let victimKey: string | undefined;
+  let victimWindow: Window | undefined;
+  for (const [otherKey, other] of open) {
+    if (now - other.startedAt >= WINDOW_MS) {
+      open.delete(otherKey);
+      state.unspent.delete(otherKey);
+      continue;
+    }
+    if (lastStartedAt !== undefined && other.startedAt < lastStartedAt) ordered = false;
+    lastStartedAt = other.startedAt;
+    if (
+      victimWindow === undefined ||
+      other.count < victimWindow.count ||
+      (other.count === victimWindow.count && other.startedAt < victimWindow.startedAt)
+    ) {
+      victimKey = otherKey;
+      victimWindow = other;
+    }
+  }
+  state.lastStartedAt = ordered ? (lastStartedAt ?? Number.NEGATIVE_INFINITY) : Number.NaN;
+  return victimKey;
+}
+
+/**
+ * Makes room at `MAX_WINDOWS` after the incoming key could not be found in `open`: expired windows
+ * are pruned first, then the oldest unspent window is evicted. Only when no unspent window remains
+ * (or the map was pre-populated externally) does it fall back to the oldest live window on an
+ * ordered map, or the lowest-count/earliest-startedAt live window on a full scan.
+ */
+function pruneAndEvict(open: Map<string, Window>, state: MapState, now: number): void {
+  if (open.size < MAX_WINDOWS) return;
+  let scannedVictim: string | undefined;
+  if (Number.isNaN(state.lastStartedAt)) {
+    scannedVictim = scanUnordered(open, state, now);
+  } else {
+    // Monotonic insertion keeps the map ordered by startedAt: expired entries are a prefix and
+    // pruning stops at the first live entry.
+    for (const [otherKey, other] of open) {
+      if (now - other.startedAt >= WINDOW_MS) {
+        open.delete(otherKey);
+        state.unspent.delete(otherKey);
+        continue;
+      }
+      break;
+    }
+  }
+  while (open.size >= MAX_WINDOWS) {
+    if (evictUnspent(open, state, now)) continue;
+    if (!Number.isNaN(state.lastStartedAt)) {
+      const first = open.entries().next();
+      if (first.done) break;
+      open.delete(first.value[0]);
+      state.unspent.delete(first.value[0]);
+      continue;
+    }
+    if (scannedVictim !== undefined) {
+      const victimKey = scannedVictim;
+      scannedVictim = undefined;
+      if (open.delete(victimKey)) {
+        state.unspent.delete(victimKey);
+        continue;
+      }
+    }
+    const victim = scanUnordered(open, state, now);
+    if (open.size < MAX_WINDOWS) break;
+    if (victim === undefined) break;
+    open.delete(victim);
+    state.unspent.delete(victim);
+  }
+  if (open.size === 0) resetState(state);
 }
 
 /**
@@ -31,6 +174,14 @@ export function peekWindowRetryAfter(
   return Math.min(60, Math.max(1, Math.ceil((current.startedAt + WINDOW_MS - now) / 1000)));
 }
 
+export function deleteWindow(open: Map<string, Window>, key: string): void {
+  open.delete(key);
+  const state = mapStates.get(open);
+  if (state === undefined) return;
+  state.unspent.delete(key);
+  if (open.size === 0) resetState(state);
+}
+
 export function windowRetryAfter(
   open: Map<string, Window>,
   maximum: number,
@@ -39,50 +190,32 @@ export function windowRetryAfter(
 ): number | null {
   const current = open.get(key);
   if (current === undefined || now - current.startedAt >= WINDOW_MS) {
-    open.delete(key);
+    if (current !== undefined) open.delete(key);
+    const state = readState(open);
+    state.unspent.delete(key);
     if (open.size >= MAX_WINDOWS) {
-      // Prune only expired windows. Evicting a live window would reset its owner's limit, so a
-      // new key waits for the earliest live window to end instead of displacing one.
-      let earliestEnd = Number.POSITIVE_INFINITY;
-      const state = readOrderState(open);
-      if (Number.isNaN(state)) {
-        // Order is unknown, so scan every entry to find expired windows and the earliest live end.
-        let lastStartedAt: number | undefined;
-        let ordered = true;
-        for (const [otherKey, other] of open) {
-          if (now - other.startedAt >= WINDOW_MS) {
-            open.delete(otherKey);
-            continue;
-          }
-          if (lastStartedAt !== undefined && other.startedAt < lastStartedAt) ordered = false;
-          lastStartedAt = other.startedAt;
-          earliestEnd = Math.min(earliestEnd, other.startedAt + WINDOW_MS);
-        }
-        orderState.set(open, ordered ? (lastStartedAt ?? Number.NEGATIVE_INFINITY) : Number.NaN);
-      } else {
-        // Monotonic insertion keeps the map ordered by startedAt: expired entries are a prefix
-        // and the first live entry has the earliest end, so pruning stops there.
-        for (const [otherKey, other] of open) {
-          if (now - other.startedAt >= WINDOW_MS) {
-            open.delete(otherKey);
-            continue;
-          }
-          earliestEnd = other.startedAt + WINDOW_MS;
-          break;
-        }
-      }
-      if (open.size >= MAX_WINDOWS) {
-        return Math.min(60, Math.max(1, Math.ceil((earliestEnd - now) / 1000)));
-      }
+      pruneAndEvict(open, state, now);
     }
-    const previous = readOrderState(open);
-    orderState.set(open, Number.isNaN(previous) || now < previous ? Number.NaN : now);
-    open.set(key, { startedAt: now, count: 1 });
+    if (open.size === 0) resetState(state);
+    state.lastStartedAt =
+      Number.isNaN(state.lastStartedAt) || now < state.lastStartedAt ? Number.NaN : now;
+    const next: Window = { startedAt: now, count: 1 };
+    open.set(key, next);
+    windowMaximum.set(next, maximum);
+    if (state.unspentComplete && maximum > 1) state.unspent.add(key);
+    if (state.unspent.size > open.size) pruneDeadUnspent(open, state);
     return null;
   }
+  const state = readState(open);
+  windowMaximum.set(current, maximum);
   if (current.count < maximum) {
     current.count += 1;
+    if (state.unspentComplete) {
+      if (current.count < maximum) state.unspent.add(key);
+      else state.unspent.delete(key);
+    }
     return null;
   }
+  if (state.unspentComplete) state.unspent.delete(key);
   return Math.min(60, Math.max(1, Math.ceil((current.startedAt + WINDOW_MS - now) / 1000)));
 }

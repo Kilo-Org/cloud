@@ -914,6 +914,176 @@ describe('OSS sponsorship router', () => {
     }
   });
 
+  it('prefetches existing users once across a CSV batch and preserves input order', async () => {
+    const caller = await createStaffCaller(true);
+    const existingOwner = await insertTestUser();
+    const rows = [
+      ossOrgRow(),
+      ossOrgRow({ email: existingOwner.google_user_email }),
+      ossOrgRow(),
+      ossOrgRow(),
+      ossOrgRow(),
+    ];
+    const orgIds: string[] = [];
+    const selectSpy = jest.spyOn(db, 'select');
+    try {
+      const results = await caller.processOssCsv(rows);
+
+      expect(selectSpy.mock.calls.length).toBeLessThanOrEqual(2);
+      expect(results.map(result => result.email)).toEqual(rows.map(row => row.email));
+      expect(results.every(result => result.success && result.orgId)).toBe(true);
+      orgIds.push(...results.flatMap(result => (result.orgId ? [result.orgId] : [])));
+      expect(existingUserMock).toHaveBeenCalledTimes(1);
+      expect(newUserMock).toHaveBeenCalledTimes(rows.length - 1);
+    } finally {
+      selectSpy.mockRestore();
+      await cleanupOrganizations(orgIds);
+    }
+  });
+
+  it('processes same-repository case variants sequentially so the first CSV row wins', async () => {
+    const caller = await createStaffCaller(true);
+    const firstRow = ossOrgRow();
+    const repo = extractRepoNameFromUrl(firstRow.githubUrl)!;
+    const secondRow = {
+      ...firstRow,
+      githubUrl: `https://github.com/example/${repo.toUpperCase()}`,
+      email: `second-${firstRow.email}`,
+    };
+    const orgIds: string[] = [];
+    try {
+      const results = await caller.processOssCsv([firstRow, secondRow]);
+
+      expect(results[0]).toMatchObject({
+        email: firstRow.email,
+        success: true,
+        orgId: expect.any(String),
+      });
+      expect(results[1]).toMatchObject({
+        email: secondRow.email,
+        success: false,
+        orgId: null,
+        error: expect.stringContaining('already exists'),
+      });
+      if (!results[0].orgId) throw new Error(results[0].error);
+      orgIds.push(results[0].orgId);
+      const created = await db
+        .select({ id: organizations.id })
+        .from(organizations)
+        .where(eq(organizations.id, results[0].orgId));
+      expect(created).toHaveLength(1);
+      const grants = await db
+        .select({ id: credit_transactions.id })
+        .from(credit_transactions)
+        .where(eq(credit_transactions.organization_id, results[0].orgId));
+      expect(grants).toHaveLength(1);
+    } finally {
+      await cleanupOrganizations(orgIds);
+    }
+  });
+
+  it('finishes all CSV enrollment transactions before dispatching invite emails', async () => {
+    const caller = await createStaffCaller(true);
+    const rows = [ossOrgRow(), ossOrgRow(), ossOrgRow()];
+    const repoNames = rows.map(row => extractRepoNameFromUrl(row.githubUrl)!);
+    const committedOrgCounts: number[] = [];
+    newUserMock.mockImplementation(async () => {
+      const committed = await db
+        .select({ id: organizations.id })
+        .from(organizations)
+        .where(inArray(organizations.name, repoNames));
+      committedOrgCounts.push(committed.length);
+      return { sent: true as const };
+    });
+    const orgIds: string[] = [];
+    try {
+      const results = await caller.processOssCsv(rows);
+
+      expect(results.every(result => result.success && result.orgId)).toBe(true);
+      orgIds.push(...results.flatMap(result => (result.orgId ? [result.orgId] : [])));
+      expect(newUserMock).toHaveBeenCalledTimes(rows.length);
+      expect(committedOrgCounts).toEqual(rows.map(() => rows.length));
+    } finally {
+      await cleanupOrganizations(orgIds);
+    }
+  });
+
+  it('isolates a failed CSV invite email so other rows still enroll and dispatch', async () => {
+    const caller = await createStaffCaller(true);
+    const rows = [ossOrgRow(), ossOrgRow()];
+    newUserMock
+      .mockRejectedValueOnce(new Error('smtp unavailable'))
+      .mockResolvedValue({ sent: true as const });
+    const orgIds: string[] = [];
+    try {
+      const results = await caller.processOssCsv(rows);
+
+      expect(results.every(result => result.success && result.orgId)).toBe(true);
+      orgIds.push(...results.flatMap(result => (result.orgId ? [result.orgId] : [])));
+      expect(newUserMock).toHaveBeenCalledTimes(rows.length);
+      const stored = await db
+        .select({ id: organizations.id })
+        .from(organizations)
+        .where(inArray(organizations.id, orgIds));
+      expect(stored).toHaveLength(rows.length);
+    } finally {
+      await cleanupOrganizations(orgIds);
+    }
+  });
+
+  it('searches organizations with whitespace, exact UUID, and substring queries safely', async () => {
+    const caller = await createStaffCaller(true);
+    const prefix = uniq('oss-org-search');
+    const [candidate] = await db
+      .insert(organizations)
+      .values({ name: `${prefix}-candidate`, plan: 'enterprise', settings: {} })
+      .returning({ id: organizations.id, name: organizations.name });
+    const [deleted] = await db
+      .insert(organizations)
+      .values({
+        name: `${prefix}-deleted`,
+        plan: 'enterprise',
+        settings: {},
+        deleted_at: new Date().toISOString(),
+      })
+      .returning({ id: organizations.id });
+    const [sponsored] = await db
+      .insert(organizations)
+      .values({
+        name: `${prefix}-sponsored`,
+        plan: 'enterprise',
+        settings: { oss_sponsorship_tier: 2 },
+      })
+      .returning({ id: organizations.id });
+    const orgIds = [candidate.id, deleted.id, sponsored.id];
+    try {
+      const selectSpy = jest.spyOn(db, 'select');
+      let whitespaceResults: Awaited<ReturnType<typeof caller.searchOrganizations>>;
+      try {
+        whitespaceResults = await caller.searchOrganizations({ query: '   ' });
+      } finally {
+        selectSpy.mockRestore();
+      }
+      expect(whitespaceResults).toEqual([]);
+      expect(selectSpy).not.toHaveBeenCalled();
+
+      const byId = await caller.searchOrganizations({ query: candidate.id });
+      expect(byId).toContainEqual(expect.objectContaining({ id: candidate.id }));
+
+      const deletedById = await caller.searchOrganizations({ query: deleted.id });
+      expect(deletedById).toEqual([]);
+
+      const sponsoredById = await caller.searchOrganizations({ query: sponsored.id });
+      expect(sponsoredById).toEqual([]);
+
+      const byName = await caller.searchOrganizations({ query: `${prefix}-candidate` });
+      expect(byName).toContainEqual(expect.objectContaining({ id: candidate.id }));
+      expect(byName.some(org => org.id === deleted.id || org.id === sponsored.id)).toBe(false);
+    } finally {
+      await cleanupOrganizations(orgIds);
+    }
+  });
+
   it.each([
     'javascript:alert(1)',
     'ftp://github.com/example/repo',

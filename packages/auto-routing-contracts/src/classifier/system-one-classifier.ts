@@ -279,12 +279,16 @@ const VercelBillingSchema = z
     return { cost, inferenceProvider: gateway.routing?.finalProvider };
   });
 
+const ROUTE_KEYS = new Set(Object.keys(CLASSIFIER_QUESTIONS.routeKey.criteria));
+
 // Pick the task type by its summed route-key probability, then the most likely
 // subtype under it. On close calls this keeps the task type, which drives most
-// of the routing, from following a single stray subtype.
+// of the routing, from following a single stray subtype. Only exact keys from
+// the route-key taxonomy participate; unknown keys are ignored in both passes.
 function decodeRouteKey(probabilities: Record<string, number>): [string, string] {
   const massByTaskType = new Map<string, number>();
   for (const [routeKey, p] of Object.entries(probabilities)) {
+    if (!ROUTE_KEYS.has(routeKey)) continue;
     const [taskType] = routeKey.split('/');
     massByTaskType.set(taskType, (massByTaskType.get(taskType) ?? 0) + p);
   }
@@ -296,6 +300,7 @@ function decodeRouteKey(probabilities: Record<string, number>): [string, string]
   let subtaskType = '';
   let bestP = -1;
   for (const [routeKey, p] of Object.entries(probabilities)) {
+    if (!ROUTE_KEYS.has(routeKey)) continue;
     const [candidateType, candidateSubtype] = routeKey.split('/');
     if (candidateType === taskType && p > bestP) [subtaskType, bestP] = [candidateSubtype, p];
   }

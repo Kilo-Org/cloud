@@ -45,6 +45,8 @@ import {
   smallint,
   text,
   timestamp,
+  type PgColumn,
+  type PgTable,
   unique,
   uniqueIndex,
   uuid,
@@ -2227,6 +2229,9 @@ export const signInPendingSignups = uts.table(
   ]
 );
 
+/** The canonical browser-session retention clock shared by the cleanup index and maintenance query. */
+export const BROWSER_SESSION_RETENTION_CLOCK = sql`GREATEST(LEAST(idle_expires_at, expires_at, COALESCE(revoked_at, 'infinity'::timestamp with time zone)), COALESCE(cleanup_kept_at, '-infinity'::timestamp with time zone))`;
+
 export const browserSessions = uts.table(
   'browser_sessions',
   {
@@ -2287,10 +2292,7 @@ export const browserSessions = uts.table(
     index('browser_sessions_provider_sid_idx')
       .using('btree', table.providerIssuer, table.providerClientId, table.providerSid)
       .where(sql`((status = 'active'::uts.session_status) AND (provider_sid IS NOT NULL))`),
-    index('browser_sessions_cleanup_idx').using(
-      'btree',
-      sql`GREATEST(LEAST(idle_expires_at, expires_at, COALESCE(revoked_at, 'infinity'::timestamp with time zone)), COALESCE(cleanup_kept_at, '-infinity'::timestamp with time zone))`
-    ),
+    index('browser_sessions_cleanup_idx').using('btree', BROWSER_SESSION_RETENTION_CLOCK),
     foreignKey({
       columns: [table.accountId],
       foreignColumns: [accounts.id],
@@ -3724,3 +3726,16 @@ export const oidcTrustPolicies = uts.table(
     ),
   ]
 );
+
+/** Every table holding a `gate_pass_id` foreign key to `uts.gate_passes` for retention provenance. */
+export const GATE_PASS_PROVENANCE_TABLES: readonly (readonly [PgTable, PgColumn])[] = [
+  [passkeyCredentials, passkeyCredentials.gatePassId],
+  [personalAccessTokens, personalAccessTokens.gatePassId],
+  [orgBotKeys, orgBotKeys.gatePassId],
+  [oidcTrustPolicies, oidcTrustPolicies.gatePassId],
+  [ciTrustPolicies, ciTrustPolicies.gatePassId],
+  [thirdPartyConsents, thirdPartyConsents.gatePassId],
+  [deviceCodes, deviceCodes.gatePassId],
+  [signInMethods, signInMethods.gatePassId],
+  [signInFlows, signInFlows.gatePassId],
+];

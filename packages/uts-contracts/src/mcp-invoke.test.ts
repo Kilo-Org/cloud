@@ -4,6 +4,7 @@ import {
   isMcpDelegatedReadPath,
   isGuardedMcpTarget,
   mcpInvokeRequiredOrganizationMatches,
+  mcpInvokeTenantForCatalogTarget,
   mcpInvokeTenantForTarget,
   mcpInvokeTenantMatches,
   MCP_DELEGATED_READ_PATHS,
@@ -83,6 +84,20 @@ describe('MCP invoke tenant binding', () => {
     expect(ORG_PENDING_INTERACTIONS_PROCEDURE).toBe(
       'organizations.cloudAgentNext.getPendingInteractions'
     );
+  });
+
+  it.each(['models.list', 'models.preferred', 'models.providerNames'])(
+    'classifies inputless model read %s with an empty schema as resource-scoped',
+    path => {
+      const tenant = mcpInvokeTenantForCatalogTarget(path, {});
+      expect(tenant).toEqual({ kind: 'resource' });
+      expect(mcpInvokeTenantMatches(org, undefined, tenant)).toBe(true);
+      expect(mcpInvokeTenantMatches(null, undefined, tenant)).toBe(true);
+    }
+  );
+
+  it('keeps non-model targets with an empty schema personal', () => {
+    expect(mcpInvokeTenantForCatalogTarget('user.getMe', {})).toEqual({ kind: 'personal' });
   });
 
   it.each([

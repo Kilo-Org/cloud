@@ -25,18 +25,22 @@ import {
   verifyTicket,
   type LiveTicket,
 } from '../live/ticket';
-import { isBoundedJson, tenantSchema, type Tenant } from '../protocol';
+import {
+  liveCommandIDSchema,
+  liveCommandBodySchema,
+  liveCommandSchema,
+  liveCommandTypeSchema,
+  tenantSchema,
+  type Tenant,
+} from '../protocol';
 import { getPresenceStub } from './SessionPresenceDO';
 import { migrationsCurrent } from './migrations';
 import { diagnostic, metricsEnabled, phase, syncPhase } from '../metrics';
 
 const LATEST_MIGRATION_MILLIS = migrations.journal.entries.at(-1)?.when ?? 0;
 
-const commandSchema = z.strictObject({
+const commandSchema = liveCommandSchema.extend({
   channel: z.literal('commands'),
-  type: z.string().min(1).max(256),
-  body: z.unknown().default(null).refine(isBoundedJson),
-  commandID: z.string().min(1).max(256),
   liveOnly: z.boolean().optional(),
   ttlMs: z.number().int().min(1).max(LIVE_LIMITS.mailboxMaxMs).optional(),
 });
@@ -45,13 +49,13 @@ const frameSchema = z.discriminatedUnion('type', [
     type: z.literal('subscribe'),
     afterSeq: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
   }),
-  z.strictObject({ type: z.literal('ack'), commandID: z.string().min(1).max(256) }),
+  z.strictObject({ type: z.literal('ack'), commandID: liveCommandIDSchema }),
   z.strictObject({ type: z.literal('reauth'), ticket: z.string().min(1).max(8192) }),
 ]);
 const eventSchema = z.strictObject({
   channel: z.literal('events'),
-  type: z.string().min(1).max(256),
-  body: z.unknown().default(null).refine(isBoundedJson),
+  type: liveCommandTypeSchema,
+  body: liveCommandBodySchema,
 });
 const relayTicketSchema = ticketSchema.refine(ticket => ticket.aud === 'session-relay');
 const attachmentSchema = z.strictObject({
@@ -301,7 +305,7 @@ export class SessionRelayDO extends DurableObject<Env> {
     if (!this.takeRate(ticket, 'status'))
       return error(429, 'rate_limit_exceeded', 'Relay rate limit exceeded');
     await this.schedule();
-    if (!z.string().min(1).max(256).safeParse(input.commandID).success)
+    if (!liveCommandIDSchema.safeParse(input.commandID).success)
       return error(400, 'invalid_request', 'Invalid command ID');
     const row = this.db
       .select()

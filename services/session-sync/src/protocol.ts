@@ -168,6 +168,17 @@ export const jsonSchema = z.custom<Json>(value => isBoundedJson(value), {
   message: `Expected JSON with at most ${LIMITS.jsonDepth} levels and ${LIMITS.jsonValueNodes} nodes`,
 });
 
+/** Command field bounds shared by live HTTP routes and relay/presence Durable Objects. */
+export const liveCommandIDSchema = z.string().min(1).max(256);
+export const liveCommandTypeSchema = z.string().min(1).max(256);
+export const liveInstanceIDSchema = z.string().min(1).max(128);
+export const liveCommandBodySchema = z.unknown().default(null).refine(isBoundedJson);
+export const liveCommandSchema = z.strictObject({
+  type: liveCommandTypeSchema,
+  commandID: liveCommandIDSchema,
+  body: liveCommandBodySchema,
+});
+
 function hasControlCharacter(value: string): boolean {
   for (let index = 0; index < value.length; index++) {
     const code = value.charCodeAt(index);

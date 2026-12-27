@@ -186,6 +186,28 @@ export async function lockSubjectMailbox(tx: UtsDb, subject: string, email: stri
   return account;
 }
 
+/** Whether an address is subject to a pending mailbox move by `subject` or for `email`. */
+export function pendingMailboxMovePredicate(subject: string, email: string) {
+  const p = pendingMailboxMoves;
+  return sql`${p.subject} = ${subject} OR ${p.primaryEmail} = ${email}`;
+}
+
+/** Whether an account other than `excludeSubject` holds `email` as its primary address. */
+export function mailboxHolderPredicate(email: string, excludeSubject?: string) {
+  const a = accounts;
+  return excludeSubject === undefined
+    ? sql`${a.primaryEmail} = ${email}`
+    : sql`${a.primaryEmail} = ${email} AND ${a.id} <> ${excludeSubject}`;
+}
+
+/** Whether an account other than `excludeSubject` has an `email` sign-in method for `email`. */
+export function mailboxEmailMethodPredicate(email: string, excludeSubject?: string) {
+  const m = signInMethods;
+  return excludeSubject === undefined
+    ? sql`${m.provider} = 'email' AND ${m.providerSubject} = ${email}`
+    : sql`${m.provider} = 'email' AND ${m.providerSubject} = ${email} AND ${m.accountId} <> ${excludeSubject}`;
+}
+
 const MailboxConflictsRow = z.object({
   otherPending: z.boolean(),
   anyPending: z.boolean(),
@@ -207,19 +229,19 @@ export async function mailboxConflicts(tx: UtsDb, subject: string, email: string
     SELECT
       EXISTS (
         SELECT 1 FROM ${p}
-        WHERE (subject = ${subject} OR primary_email = ${email}) AND subject <> ${subject}
+        WHERE (${pendingMailboxMovePredicate(subject, email)}) AND ${p.subject} <> ${subject}
       ) AS "otherPending",
       EXISTS (
         SELECT 1 FROM ${p}
-        WHERE subject = ${subject} OR primary_email = ${email}
+        WHERE ${pendingMailboxMovePredicate(subject, email)}
       ) AS "anyPending",
       EXISTS (
         SELECT 1 FROM ${accounts}
-        WHERE primary_email = ${email} AND id <> ${subject}
+        WHERE ${mailboxHolderPredicate(email, subject)}
       ) AS holder,
       EXISTS (
         SELECT 1 FROM ${m}
-        WHERE provider = 'email' AND provider_subject = ${email} AND account_id <> ${subject}
+        WHERE ${mailboxEmailMethodPredicate(email, subject)}
       ) AS "otherMethod"
   `);
   return MailboxConflictsRow.parse(row);

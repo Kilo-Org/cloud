@@ -572,6 +572,46 @@ describe('environment setup user procedures', () => {
       status: 'published',
     });
   });
+  test.each(['running', 'verifying'] as const)(
+    'owner can publish a %s run after the agent reported verification results',
+    async status => {
+      const user = await insertTestUser();
+      const run = await runFor(user);
+      const draft = await getEnvironment(db, run.draftEnvironmentId, run.owner);
+      await db
+        .update(runs)
+        .set({
+          status,
+          data: sql`${runs.data} || ${JSON.stringify({
+            last_verification: {
+              childSessionId,
+              childKiloSessionId: kiloSessionId,
+              configurationRevision: draft.configurationRevision,
+              preparation: 'completed',
+              preparationError: null,
+              setupDurationMs: 12,
+              egressMode: draft.egressMode,
+              egressAllowlist: draft.egressAllowlist,
+              checks,
+              results: [{ name: 'smoke', passed: true, evidence: 'reported' }],
+              resultsAttested: false,
+              recordedAt: new Date().toISOString(),
+            },
+          })}::jsonb`,
+        })
+        .where(eq(runs.id, run.runId));
+
+      await expect(caller(user).publish({ runId: run.runId })).resolves.toMatchObject({
+        status: 'published',
+      });
+      expect(await getEnvironment(db, run.draftEnvironmentId, run.owner)).toMatchObject({
+        isDraft: false,
+      });
+      expect(await getSetupRun(db, run.runId, run.owner)).toMatchObject({
+        status: 'published',
+      });
+    }
+  );
 });
 
 describe('environment setup agent procedures', () => {

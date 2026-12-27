@@ -1508,7 +1508,7 @@ export async function getAgentWritableSetupRun(
   return run;
 }
 
-export type PublishSetupRunMode = 'gate' | 'force';
+export type PublishSetupRunMode = 'gate' | 'owner' | 'force';
 
 export type PublishSetupRunInput = {
   runId: string;
@@ -1523,7 +1523,8 @@ export type PublishSetupRunResult =
 
 const PUBLISH_STATUSES: Record<PublishSetupRunMode, readonly EnvironmentSetupRunStatus[]> = {
   gate: ['running', 'verifying'],
-  force: ['publish_conflict', 'failed'],
+  owner: ['running', 'verifying'],
+  force: ['running', 'verifying', 'publish_conflict', 'failed'],
 };
 
 /**
@@ -1563,6 +1564,7 @@ async function publishAsNewEnvironment(
       completed_at: new Date().toISOString(),
       data: patchRunData({
         ...(summary === undefined ? {} : { summary }),
+        pending_verification: null,
         published_revision: draft.configuration_revision,
         previous_configuration: null,
         published_settings: settingsOf(draft),
@@ -1627,17 +1629,18 @@ export async function completeSetupRun(
  * after thrown errors.
  *
  * An already `cancelled` run with `data.status_reason = 'draft_deleted'` returns
- * `{ status: 'draft_missing' }` without writing. Otherwise, `gate` mode accepts
- * only `running` and `verifying` runs, while `force` mode accepts only
- * `publish_conflict` and `failed` runs; any other status throws `CONFLICT`
- * before mutation. In `gate` mode, a completion-gate failure throws
- * `PRECONDITION_FAILED`.
+ * `{ status: 'draft_missing' }` without writing. Otherwise, `gate` and `owner`
+ * modes accept only `running` and `verifying` runs, and `force` mode accepts
+ * `running`, `verifying`, `publish_conflict`, and `failed` runs; any other
+ * status throws `CONFLICT` before mutation. In `gate` mode, a completion-gate
+ * failure throws `PRECONDITION_FAILED`; `owner` and `force` modes skip the
+ * gate because the owner is publishing explicitly.
  *
  * A missing draft (deleted, no longer `is_draft`, or no longer owned) persists
  * the run as `cancelled` with `completed_at` and
  * `data.status_reason = 'draft_deleted'` and returns `{ status: 'draft_missing' }`.
- * In `gate` mode, target settings or revision drift from the values captured at
- * fork persists `status: 'publish_conflict'` and returns
+ * In `gate` and `owner` modes, target settings or revision drift from the
+ * values captured at fork persists `status: 'publish_conflict'` and returns
  * `{ status: 'publish_conflict' }`; `force` mode proceeds despite drift and
  * preserves a user's policy edit when the target policy changed. When
  * `target_environment_id` is null, or the locked target is absent, no longer
@@ -1674,6 +1677,7 @@ async function publishLockedSetupRun(
         completed_at: new Date().toISOString(),
         data: patchRunData({
           ...(summary === undefined ? {} : { summary }),
+          pending_verification: null,
           status_reason: 'draft_deleted',
         }),
       })
@@ -1681,7 +1685,7 @@ async function publishLockedSetupRun(
     return { status: 'draft_missing' };
   }
 
-  if (input.mode !== 'force') {
+  if (input.mode === 'gate') {
     const gate = evaluateCompletionGate({
       draftRevision: draft.configuration_revision,
       draftSandboxAllocation: draft.sandbox_allocation,
@@ -1724,7 +1728,10 @@ async function publishLockedSetupRun(
       .update(runs)
       .set({
         status: 'publish_conflict',
-        ...(summary === undefined ? {} : { data: patchRunData({ summary }) }),
+        data: patchRunData({
+          ...(summary === undefined ? {} : { summary }),
+          pending_verification: null,
+        }),
       })
       .where(eq(runs.id, run.id));
     return { status: 'publish_conflict' };
@@ -1768,6 +1775,7 @@ async function publishLockedSetupRun(
       completed_at: completedAt,
       data: patchRunData({
         ...(summary === undefined ? {} : { summary }),
+        pending_verification: null,
         published_revision: configurationRevision,
         previous_configuration: previousConfiguration,
         published_settings: {

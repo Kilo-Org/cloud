@@ -322,7 +322,8 @@ export const cloudEnvironmentSetupRouter = createTRPCRouter({
     .mutation(async ({ ctx, input }) => {
       const owner = await requireManageOwner(ctx, input.organizationId);
       const run = await getSetupRun(db, input.runId, owner);
-      if ((run.status === 'publish_conflict' || run.status === 'failed') && !input.force)
+      const needsConfirmation = run.status === 'publish_conflict' || run.status === 'failed';
+      if (needsConfirmation && !input.force)
         throw new TRPCError({
           code: 'BAD_REQUEST',
           message: 'Confirm to overwrite the changed environment.',
@@ -330,7 +331,8 @@ export const cloudEnvironmentSetupRouter = createTRPCRouter({
       if (!run.draft_environment_id)
         throw new TRPCError({ code: 'NOT_FOUND', message: 'Draft environment not found' });
       assertDraftPublishable(await getEnvironment(db, run.draft_environment_id, owner));
-      return db.transaction(tx => publishSetupRun(tx, { runId: run.id, owner, mode: 'force' }));
+      const mode = input.force || needsConfirmation ? 'force' : 'owner';
+      return db.transaction(tx => publishSetupRun(tx, { runId: run.id, owner, mode }));
     }),
   revert: baseProcedure
     .input(runInput.extend({ force: z.boolean().default(false) }))

@@ -406,11 +406,13 @@ repository.
 6. A run MUST publish only after the completion gate passes: the latest
    verification ran the draft's current revision, preparation succeeded,
    every planned check passed, no request is pending, and the verification
-   ran under the network mode sessions will get. Publication MUST be
-   automatic after the gate passes, MUST NOT overwrite a target changed
-   after the draft was forked, and MUST keep the previous configuration so
-   an owner or admin MAY revert it. Reverting an environment changed after
-   publication MUST require explicit confirmation.
+   ran under the network mode sessions will get. The platform MUST only
+   accept server-confirmed verification results for automatic publication;
+   an owner or admin MAY instead review the draft and publish it explicitly.
+   Publication MUST be automatic after the gate passes, MUST NOT overwrite a
+   target changed after the draft was forked, and MUST keep the previous
+   configuration so an owner or admin MAY revert it. Reverting an environment
+   changed after publication MUST require explicit confirmation.
 7. The platform MUST NOT track pull requests for a run. When setup needs a
    repository change, the agent MAY open a pull request and ask the user in
    chat to merge it. Verification sessions MUST use the default branch, so

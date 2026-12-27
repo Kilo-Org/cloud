@@ -51,10 +51,13 @@ const state = {
   executes: 0,
   executed: [] as { sql: string; params: unknown[] }[],
   selected: [] as Record<string, unknown>[],
+  primaryFields: undefined as Record<string, unknown> | undefined,
   unions: [] as Record<string, unknown>[],
+  orderBy: [] as unknown[],
 };
 
 function selectBuilder(fields: Record<string, unknown> | undefined) {
+  state.primaryFields ??= fields;
   const builder = {
     _fields: fields,
     from() {
@@ -70,6 +73,10 @@ function selectBuilder(fields: Record<string, unknown> | undefined) {
       return builder;
     },
     limit() {
+      return builder;
+    },
+    orderBy(...args: unknown[]) {
+      state.orderBy.push(...args);
       return builder;
     },
     unionAll(other?: { _fields?: Record<string, unknown> }) {
@@ -125,19 +132,26 @@ beforeEach(() => {
   state.executes = 0;
   state.executed = [];
   state.selected = [];
+  state.primaryFields = undefined;
   state.unions = [];
+  state.orderBy = [];
 });
 
 describe('accountSession', () => {
-  it('projects the canonical web client id for browser sessions', () => {
+  it('prefers browser_sessions as the first branch and orders by priority ascending', () => {
     accountSession(db, INPUT);
 
-    const browserFields = state.unions[0];
+    const browserFields = state.primaryFields;
+    const refreshFields = state.unions[0];
     expect(browserFields).toBeDefined();
+    expect(refreshFields).toBeDefined();
     const clientId = browserFields?.clientId as { fieldAlias?: string };
     expect(clientId.fieldAlias).toBe('client_id');
-    const { params } = compiled(clientId);
-    expect(params).toEqual([KILO_WEB_CLIENT_ID]);
+    expect(compiled(clientId).params).toEqual([KILO_WEB_CLIENT_ID]);
+    expect(compiled(browserFields?.priority).sql).toBe('0');
+    expect(compiled(refreshFields?.priority).sql).toBe('1');
+    expect(state.orderBy).toHaveLength(1);
+    expect(compiled(state.orderBy[0]).sql).toMatch(/priority asc/i);
   });
 });
 
@@ -476,6 +490,9 @@ describe('OIDC policy session validation', () => {
           return builder;
         },
         where() {
+          return builder;
+        },
+        orderBy() {
           return builder;
         },
         limit() {
@@ -1010,6 +1027,9 @@ describe('PAT account store preflight and listing', () => {
         return builder;
       },
       where() {
+        return builder;
+      },
+      orderBy() {
         return builder;
       },
       limit() {

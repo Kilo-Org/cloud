@@ -2,7 +2,17 @@ import { describe, expect, it } from 'vitest';
 import {
   MANUAL_ANALYSIS_ROUTING_DISABLED_ERROR,
   MANUAL_ANALYSIS_START_ROUTE_PATH,
+  MANUAL_DISMISS_FINDING_ROUTING_DISABLED_ERROR,
+  MANUAL_DISMISS_FINDING_ROUTE_PATH,
+  MANUAL_DISMISS_FINDING_SCHEMA_VERSION,
+  MANUAL_SYNC_ROUTING_DISABLED_ERROR,
+  MANUAL_SYNC_ROUTE_PATH,
+  MANUAL_SYNC_SCHEMA_VERSION,
+  ManualFindingDismissalCommandSchema,
+  ManualSecuritySyncCommandSchema,
+  SECURITY_SYNC_OPERATION_KEY_MAX_LENGTH,
   SecurityReviewOwnerSchema,
+  SecuritySyncCommandAcceptedResponseSchema,
   decideAutoAnalysisEligibility,
   isOrgSecurityOwner,
   isUserSecurityOwner,
@@ -15,6 +25,84 @@ describe('manual analysis start wire contract', () => {
     expect(MANUAL_ANALYSIS_ROUTING_DISABLED_ERROR).toBe(
       'Manual analysis Worker routing is disabled'
     );
+  });
+});
+
+describe('manual security sync and dismissal wire contracts', () => {
+  const owner = { organizationId: '00000000-0000-4000-8000-000000000001' };
+  const actor = { id: 'user-1' };
+
+  it('publishes canonical route paths, schema versions, and disabled-routing messages', () => {
+    expect(MANUAL_SYNC_ROUTE_PATH).toBe('/internal/manual-sync');
+    expect(MANUAL_SYNC_SCHEMA_VERSION).toBe(1);
+    expect(MANUAL_SYNC_ROUTING_DISABLED_ERROR).toBe('Manual sync Worker routing is disabled');
+    expect(MANUAL_DISMISS_FINDING_ROUTE_PATH).toBe('/internal/dismiss-finding');
+    expect(MANUAL_DISMISS_FINDING_SCHEMA_VERSION).toBe(1);
+    expect(MANUAL_DISMISS_FINDING_ROUTING_DISABLED_ERROR).toBe(
+      'Finding dismissal Worker routing is disabled'
+    );
+    expect(SECURITY_SYNC_OPERATION_KEY_MAX_LENGTH).toBe(128);
+  });
+
+  it('defaults manual sync origin to manual and bounds the operation key', () => {
+    expect(ManualSecuritySyncCommandSchema.parse({ schemaVersion: 1, owner, actor })).toMatchObject(
+      { origin: 'manual' }
+    );
+    expect(
+      ManualSecuritySyncCommandSchema.safeParse({
+        schemaVersion: 1,
+        owner,
+        actor,
+        origin: 'dashboard_refresh',
+        operationKey: 'a'.repeat(SECURITY_SYNC_OPERATION_KEY_MAX_LENGTH),
+      }).success
+    ).toBe(true);
+    expect(
+      ManualSecuritySyncCommandSchema.safeParse({
+        schemaVersion: 1,
+        owner,
+        actor,
+        operationKey: 'a'.repeat(SECURITY_SYNC_OPERATION_KEY_MAX_LENGTH + 1),
+      }).success
+    ).toBe(false);
+    expect(
+      ManualSecuritySyncCommandSchema.safeParse({ schemaVersion: 2, owner, actor }).success
+    ).toBe(false);
+  });
+
+  it('validates dismissal commands and bounds the operation key', () => {
+    const base = {
+      schemaVersion: 1,
+      owner,
+      actor,
+      findingId: '00000000-0000-4000-8000-000000000002',
+      installationId: 'installation-1',
+      reason: 'not_used',
+    };
+    expect(ManualFindingDismissalCommandSchema.safeParse(base).success).toBe(true);
+    expect(
+      ManualFindingDismissalCommandSchema.safeParse({
+        ...base,
+        operationKey: 'a'.repeat(SECURITY_SYNC_OPERATION_KEY_MAX_LENGTH + 1),
+      }).success
+    ).toBe(false);
+    expect(
+      ManualFindingDismissalCommandSchema.safeParse({ ...base, reason: 'unknown_reason' }).success
+    ).toBe(false);
+  });
+
+  it('validates the accepted response with string correlation ids', () => {
+    const accepted = {
+      success: true,
+      accepted: true,
+      commandId: 'command-1',
+      runId: 'run-1',
+      messageId: 'message-1',
+    };
+    expect(SecuritySyncCommandAcceptedResponseSchema.safeParse(accepted).success).toBe(true);
+    expect(
+      SecuritySyncCommandAcceptedResponseSchema.safeParse({ success: true, accepted: true }).success
+    ).toBe(false);
   });
 });
 

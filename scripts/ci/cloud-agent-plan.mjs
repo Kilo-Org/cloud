@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { readFileSync } from 'node:fs';
+import { isMainModule } from '../validate.mjs';
 
 export const CLOUD_AGENT_OWN_PREFIX = 'services/cloud-agent-next/';
 
@@ -171,7 +172,7 @@ function requireLiteralBoolean(name, value) {
   return value === 'true';
 }
 
-if (import.meta.main) {
+if (isMainModule(import.meta.url, process.argv[1])) {
   try {
     const own = requireLiteralBoolean('CLOUD_AGENT_OWN', process.env.CLOUD_AGENT_OWN);
     const changed = requireLiteralBoolean(

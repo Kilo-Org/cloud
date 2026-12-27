@@ -1,13 +1,27 @@
+import groovy.json.JsonSlurper
+
 apply plugin: 'com.android.library'
 group = 'com.kilocode.homewidgetrefresh'
 version = '1.0.0'
+
+def widgetConfig = new JsonSlurper().parse(new File(projectDir, '../../../src/glanceable-android/widget-config.json'))
+def androidWidgetName = widgetConfig?.widgets?.getAt(0)?.name
+if (!(androidWidgetName instanceof String) || androidWidgetName.isEmpty()) {
+  throw new GradleException('widget-config.json must define widgets[0].name')
+}
 def expoModulesCorePlugin = new File(project(":expo-modules-core").projectDir.absolutePath, "ExpoModulesCorePlugin.gradle")
 apply from: expoModulesCorePlugin
 applyKotlinExpoModulesCorePlugin()
 useCoreDependencies()
 useExpoPublishing()
 useDefaultAndroidSdkVersions()
-android { namespace 'com.kilocode.homewidgetrefresh' }
+android {
+  namespace 'com.kilocode.homewidgetrefresh'
+  buildFeatures { buildConfig true }
+  defaultConfig {
+    buildConfigField 'String', 'ANDROID_WIDGET_NAME', "\"${androidWidgetName}\""
+  }
+}
 dependencies {
   implementation 'androidx.work:work-runtime:2.8.1'
   implementation 'com.facebook.react:react-android'

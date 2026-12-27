@@ -83,6 +83,36 @@ function bffOrgAuthority(holder: Holder): boolean {
   return holder.clientId === KILO_WEB_CLIENT_ID;
 }
 
+type OrgAdminLock =
+  | { locked: true; held: Holder }
+  | { locked: false; outcome: 'invalid_session' | 'not_org_admin' };
+
+/**
+ * Locks the organization authority, the account, and the authorizing session, then verifies the
+ * held session is a live BFF organization admin. Every organization credential write shares this
+ * order, so a concurrent revocation, demotion, or connection change cannot slip past the check.
+ */
+async function lockOrgAdminSession(
+  tx: UtsDb,
+  input: AccountSession & { orgId: string },
+  sessionSso: OrgAuthority | null | undefined
+): Promise<OrgAdminLock> {
+  await lockOrganizationAuthorityShared(tx, input.orgId);
+  await lockAccount(tx, input.accountId, 'key share');
+  await lockAccountSession(tx, input);
+  const [held] = await accountSession(tx, input).limit(1);
+  if (!held) return { locked: false, outcome: 'invalid_session' };
+  if (!bffOrgAuthority(held)) return { locked: false, outcome: 'not_org_admin' };
+  if (
+    !originalConnectionLive(sessionSso, {
+      connection: held.selectedSsoConnection,
+      organization: held.selectedSsoOrganization,
+    })
+  )
+    return { locked: false, outcome: 'invalid_session' };
+  return { locked: true, held };
+}
+
 async function auditGateRefusal(
   tx: UtsDb,
   input: Pick<CreatePatInput, 'environment' | keyof AccountSession>,
@@ -269,9 +299,9 @@ export async function createPat(
   if (counts.live >= UTS_CREDENTIAL_LIVE_LIMIT) return { outcome: 'limit_reached' };
   if (counts.recent >= UTS_CREDENTIAL_CREATES_PER_HOUR) return { outcome: 'rate_limited' };
   const patScopes = requestedPatScopes(input);
-  // Stamp WorkOS SSO provenance ONLY when `patAdmission` verified a live SSO authority for `orgId`
-  // via `proofMatches` above, so a session signed into Org A never stamps Org A's WorkOS ID onto
-  // a PAT bound to a non-SSO Org B.
+  // Stamp WorkOS SSO provenance ONLY when the organization admission verified a live SSO
+  // authority for `orgId` via `proofMatches` above, so a session signed into Org A never stamps
+  // Org A's WorkOS ID onto a PAT bound to a non-SSO Org B.
   const ssoOrganizationId =
     authority !== null && orgId !== null ? held.selectedSsoOrganization : null;
   const ssoConnectionId = authority !== null && orgId !== null ? held.selectedSsoConnection : null;
@@ -308,19 +338,9 @@ export async function createBotKey(
 ): Promise<CreateBotKeyResult> {
   validateLifetime(input.lifetimeDays);
   const { accountId, orgId, name, tokenHash, lastFour, scope, lifetimeDays } = input;
-  await lockOrganizationAuthorityShared(tx, orgId);
-  await lockAccount(tx, accountId, 'key share');
-  await lockAccountSession(tx, input);
-  const [held] = await accountSession(tx, input).limit(1);
-  if (!held) return { outcome: 'invalid_session' };
-  if (!bffOrgAuthority(held)) return { outcome: 'not_org_admin' };
-  if (
-    !originalConnectionLive(sessionSso, {
-      connection: held.selectedSsoConnection,
-      organization: held.selectedSsoOrganization,
-    })
-  )
-    return { outcome: 'invalid_session' };
+  const lock = await lockOrgAdminSession(tx, input, sessionSso);
+  if (!lock.locked) return { outcome: lock.outcome };
+  const { held } = lock;
   // See `createPat`: fence the prefetched admin admission after the blocking locks.
   await assertMembershipAuthorityFence(tx, accountId, authorityVersion);
   // See `createPat`: the Tier B gate is read after the blocking locks, on the held session.
@@ -460,19 +480,9 @@ export async function revokeBotKey(
   sessionSso?: OrgAuthority | null,
   authorityVersion?: number
 ): Promise<RevokeBotKeyResult> {
-  await lockOrganizationAuthorityShared(tx, input.orgId);
-  await lockAccount(tx, input.accountId, 'key share');
-  await lockAccountSession(tx, input);
-  const [held] = await accountSession(tx, input).limit(1);
-  if (!held) return { outcome: 'invalid_session', feedEntries: [] };
-  if (!bffOrgAuthority(held)) return { outcome: 'not_org_admin', feedEntries: [] };
-  if (
-    !originalConnectionLive(sessionSso, {
-      connection: held.selectedSsoConnection,
-      organization: held.selectedSsoOrganization,
-    })
-  )
-    return { outcome: 'invalid_session', feedEntries: [] };
+  const lock = await lockOrgAdminSession(tx, input, sessionSso);
+  if (!lock.locked) return { outcome: lock.outcome, feedEntries: [] };
+  const { held } = lock;
   if (
     authority !== null &&
     !proofMatches(authority, {
@@ -621,19 +631,9 @@ export async function createOidcPolicy(
   botAuthorityVersion?: number
 ): Promise<CreateOidcPolicyResult> {
   const { accountId, orgId } = input;
-  await lockOrganizationAuthorityShared(tx, orgId);
-  await lockAccount(tx, accountId, 'key share');
-  await lockAccountSession(tx, input);
-  const [held] = await accountSession(tx, input).limit(1);
-  if (!held) return { outcome: 'invalid_session' };
-  if (!bffOrgAuthority(held)) return { outcome: 'not_org_admin' };
-  if (
-    !originalConnectionLive(sessionSso, {
-      connection: held.selectedSsoConnection,
-      organization: held.selectedSsoOrganization,
-    })
-  )
-    return { outcome: 'invalid_session' };
+  const lock = await lockOrgAdminSession(tx, input, sessionSso);
+  if (!lock.locked) return { outcome: lock.outcome };
+  const { held } = lock;
   await assertMembershipAuthorityFence(tx, accountId, authorityVersion);
   // The Tier B gate is read after the blocking locks, on the held session and the wall clock
   // now, matching the other credential creates.
@@ -716,19 +716,9 @@ export async function revokeOidcPolicy(
   authorityVersion?: number
 ): Promise<RevokeOidcPolicyResult> {
   const { accountId, orgId, policyId } = input;
-  await lockOrganizationAuthorityShared(tx, orgId);
-  await lockAccount(tx, accountId, 'key share');
-  await lockAccountSession(tx, input);
-  const [held] = await accountSession(tx, input).limit(1);
-  if (!held) return { outcome: 'invalid_session', feedEntries: [] };
-  if (!bffOrgAuthority(held)) return { outcome: 'not_org_admin', feedEntries: [] };
-  if (
-    !originalConnectionLive(sessionSso, {
-      connection: held.selectedSsoConnection,
-      organization: held.selectedSsoOrganization,
-    })
-  )
-    return { outcome: 'invalid_session', feedEntries: [] };
+  const lock = await lockOrgAdminSession(tx, input, sessionSso);
+  if (!lock.locked) return { outcome: lock.outcome, feedEntries: [] };
+  const { held } = lock;
   if (
     authority !== null &&
     !proofMatches(authority, {

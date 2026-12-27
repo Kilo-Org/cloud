@@ -247,7 +247,12 @@ describe('evaluateAlerts dead-letter queue', () => {
     );
     expect(deadLetter.map(message => message.webhook)).toEqual(['https://hooks.slack.com/ticket']);
     expect(JSON.stringify(slackMessages)).toContain('Queue Backlog Alert');
-    expect(kv.store.get(`o11y:dead_letter_queue:${DEAD_LETTER_QUEUE_NAME}`)).toBe('4');
+    const mainState = JSON.parse(
+      kv.store.get(`o11y:dead_letter_queue:state:${DEAD_LETTER_QUEUE_NAME}`) ?? 'null'
+    ) as { baseline?: number; cooldownUntil?: number | null } | null;
+    expect(mainState?.baseline).toBe(4);
+    expect(typeof mainState?.cooldownUntil).toBe('number');
+    expect(kv.store.has(`o11y:dead_letter_queue:${DEAD_LETTER_QUEUE_NAME}`)).toBe(false);
   });
 
   it('reports a DLQ lookup failure without blocking the queue backlog alert', async () => {
@@ -280,7 +285,12 @@ describe('evaluateAlerts dead-letter queue', () => {
     );
     expect(deadLetter.map(message => message.webhook)).toEqual(['https://hooks.slack.com/ticket']);
     expect(JSON.stringify(deadLetter)).toContain(ENKRYPT_DEAD_LETTER_QUEUE_NAME);
-    expect(kv.store.get(`o11y:dead_letter_queue:${ENKRYPT_DEAD_LETTER_QUEUE_NAME}`)).toBe('2');
+    const enkryptState = JSON.parse(
+      kv.store.get(`o11y:dead_letter_queue:state:${ENKRYPT_DEAD_LETTER_QUEUE_NAME}`) ?? 'null'
+    ) as { baseline?: number; cooldownUntil?: number | null } | null;
+    expect(enkryptState?.baseline).toBe(2);
+    expect(typeof enkryptState?.cooldownUntil).toBe('number');
+    expect(kv.store.has(`o11y:dead_letter_queue:${ENKRYPT_DEAD_LETTER_QUEUE_NAME}`)).toBe(false);
     expect(kv.store.has(`o11y:dead_letter_queue:${DEAD_LETTER_QUEUE_NAME}`)).toBe(false);
   });
 });

@@ -64,7 +64,77 @@ import { computeBillingRouter } from '@/routers/compute-billing-router';
 import { customLlmDataConsentRouter } from '@/routers/custom-llm-data-consent-router';
 import { publicReportsRouter } from '@/routers/public-reports-router';
 import { marketplaceRouter } from '@/routers/marketplace-router';
-export const rootRouter = createTRPCRouter({
+// Explicitly name the router record so declaration emit (used by @kilocode/trpc's
+// `RootRouter` re-export) references each subrouter type instead of inlining the
+// combined type, which exceeds TypeScript's serialization limit.
+type RootRouterRecord = {
+  awsCompute: typeof personalAwsComputeRouter;
+  test: typeof testRouter;
+  organizations: typeof organizationsRouter;
+  debug: typeof debugRouter;
+  user: typeof userRouter;
+  admin: typeof adminRouter;
+  stepUp: typeof stepUpRouter;
+  codeIndexing: typeof codeIndexingRouter;
+  cliSessions: typeof cliSessionsRouter;
+  cliSessionsV2: typeof cliSessionsV2Router;
+  workspaceFolders: typeof workspaceFoldersRouter;
+  todos: typeof todosRouter;
+  githubApps: typeof githubAppsRouter;
+  gitlab: typeof gitlabRouter;
+  platformIntegrations: typeof platformIntegrationsRouter;
+  slack: typeof slackRouter;
+  linear: typeof linearRouter;
+  dolthub: typeof dolthubRouter;
+  discord: typeof discordRouter;
+  cloudAgentNext: typeof cloudAgentNextRouter;
+  cloudAgentNextFailures: typeof cloudAgentNextFailuresRouter;
+  codeReviews: typeof codeReviewRouter;
+  reviewMemory: typeof reviewMemoryRouter;
+  personalReviewAgent: typeof personalReviewAgentRouter;
+  byok: typeof byokRouter;
+  openAiChatGpt: typeof openAiChatGptRouter;
+  claudeBilling: typeof claudeBillingRouter;
+  securityAgent: typeof securityAgentRouter;
+  securityAuditLog: typeof securityAuditLogRouter;
+  appReportedMessages: typeof appReportedMessagesRouter;
+  kiloPass: typeof kiloPassRouter;
+  credits: typeof creditsRouter;
+  agentProfiles: typeof agentProfilesRouter;
+  cloudAgentSettings: typeof cloudAgentSettingsRouter;
+  cloudEnvironments: typeof cloudEnvironmentsRouter;
+  webhookTriggers: typeof webhookTriggersRouter;
+  userFeedback: typeof userFeedbackRouter;
+  feedback: typeof feedbackRouter;
+  cloudAgentNextFeedback: typeof cloudAgentNextFeedbackRouter;
+  kiloChat: typeof kiloChatRouter;
+  appShell: typeof appShellRouter;
+  maintenance: typeof maintenanceRouter;
+  kiloclaw: typeof kiloclawRouter;
+  models: typeof modelsRouter;
+  codingPlans: typeof codingPlansRouter;
+  unifiedSessions: typeof unifiedSessionsRouter;
+  activeSessions: typeof activeSessionsRouter;
+  usageAnalytics: typeof usageAnalyticsRouter;
+  autoRoutingAnalytics: typeof autoRoutingAnalyticsRouter;
+  autoRouting: typeof autoRoutingRouter;
+  requestLogs: typeof requestLogsRouter;
+  modelPreferences: typeof modelPreferencesRouter;
+  githubPrReview: typeof githubPrReviewRouter;
+  providerReview: typeof providerReviewRouter;
+  moderation: typeof moderationRouter;
+  userExports: typeof userExportsRouter;
+  kfactory: typeof kfactoryRouter;
+  spendAlerts: typeof spendAlertRouter;
+  customRouterBenchmarks: typeof customRouterBenchmarksRouter;
+  agentBriefing: typeof agentBriefingRouter;
+  computeBilling: typeof computeBillingRouter;
+  customLlmDataConsent: typeof customLlmDataConsentRouter;
+  publicReports: typeof publicReportsRouter;
+  marketplace: typeof marketplaceRouter;
+};
+
+export const rootRouter: ReturnType<typeof createTRPCRouter<RootRouterRecord>> = createTRPCRouter({
   awsCompute: personalAwsComputeRouter,
   test: testRouter,
   organizations: organizationsRouter,

@@ -6,6 +6,7 @@ import {
   getRemediationStatusPresentation,
   remediationNeedsAnalysisRefresh,
   type RemediationStatusKind,
+  SecurityAuditLogAction,
   type SecurityRemediationOrigin,
 } from '@kilocode/app-shared/security-agent';
 import { Wrench } from '@/components/ui/icons';
@@ -63,12 +64,13 @@ type FindingRemediationPanelProps = {
 // Local label map for the remediation timeline events, keyed on the audit
 // action values (same labels as the web audit report ACTION_LABELS).
 const REMEDIATION_TIMELINE_LABELS = {
-  'security.remediation.queued': 'securityAgent.remediation.timeline.queued',
-  'security.remediation.pr_opened': 'securityAgent.remediationStatus.prOpened',
-  'security.remediation.failed': 'securityAgent.remediation.timeline.failed',
-  'security.remediation.blocked': 'securityAgent.remediation.timeline.blocked',
-  'security.remediation.no_changes_needed': 'securityAgent.remediationStatus.noChangesNeeded',
-  'security.remediation.cancelled': 'common.cancelled',
+  [SecurityAuditLogAction.RemediationQueued]: 'securityAgent.remediation.timeline.queued',
+  [SecurityAuditLogAction.RemediationPrOpened]: 'securityAgent.remediationStatus.prOpened',
+  [SecurityAuditLogAction.RemediationFailed]: 'securityAgent.remediation.timeline.failed',
+  [SecurityAuditLogAction.RemediationBlocked]: 'securityAgent.remediation.timeline.blocked',
+  [SecurityAuditLogAction.RemediationNoChangesNeeded]:
+    'securityAgent.remediationStatus.noChangesNeeded',
+  [SecurityAuditLogAction.RemediationCancelled]: 'common.cancelled',
 } as const satisfies Record<string, string>;
 
 // Catalog keys for every remediation status kind, mapped exhaustively from

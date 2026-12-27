@@ -427,7 +427,7 @@ export const GITHUB_APP_TOKEN_ROW_RETENTION_MS = 60 * 60 * 1000;
 export type CloudflareDeployGroupPin = {
   id: string;
   name: string;
-  scope: 'account' | 'zone';
+  scope: 'account' | 'zone' | 'worker';
 };
 
 /**
@@ -479,7 +479,7 @@ export const CLOUDFLARE_PRODUCTION_ZONES = cloudflareCatalog.productionZones as 
  *   this group and uses `perWorkerScriptsGroup` on the selected script tags instead.
  * - `perWorkerScriptsGroup`: Cloudflare's `Individual Workers Editor` group, whose resource is
  *   `{"com.cloudflare.api.account.<account>": {"com.cloudflare.edge.worker.script.<tag>": "*"}}`.
- *   A policy declares tags, not this group, so only the mint adds it.
+ *   The mint adds it only for writable tags. A read-only grant declares its own Worker group.
  * - `reservedScriptTags`: immutable script tags owned by one dedicated `ci-deploy-*` workload
  *   each, keyed by tag. The loader refuses a grant that maps a reserved tag under any other
  *   workload or script name, and the deploy-token object refuses (and the reaper withdraws)

@@ -1,18 +1,26 @@
-import { describe, expect, it } from 'vitest';
+import { createExecutionContext, waitOnExecutionContext } from 'cloudflare:test';
+import { STS_CLOUDFLARE_DEPLOY_TOKEN_HTTP_PATH } from '@kilocode/sts-contracts';
+import { describe, expect, it, vi } from 'vitest';
+import { resolveWorkloadSecrets, type FolderCopy } from '../../src/bundle/resolve';
 import {
   CLOUDFLARE_DEPLOY_PINS,
   CLOUDFLARE_WORKERS_ROUTES_WRITE_GROUP_ID,
 } from '../../src/constants';
+import { selectDeployTokenScriptTags } from '../../src/deploy-tokens/script-selection';
 import { deployTokenPolicies } from '../../src/dos/DeployTokenDO';
+import { handleRequest } from '../../src/http';
 import { IdentityVerifier } from '../../src/identity/verify';
 import { policyIndex } from '../../src/policy';
-import { loadPolicies } from '../../src/policy/load';
+import compiled from '../../src/policy/compiled.generated.json';
+import { loadPolicies, loadPolicyDocuments } from '../../src/policy/load';
 import {
+  bundleFolder,
   policyFileProblems,
   Q71_CLOUDFLARE_DEPLOY_CARVE_OUT,
   type GithubIdentity,
 } from '../../src/policy/schema';
 import { createProvider, providerFetch, signToken } from './support';
+import { env } from './test-env';
 
 const DEPLOY_WORKERS = 'Kilo-Org/cloud/.github/workflows/deploy-workers.yml@refs/heads/main';
 const RUNTIME_PUBLISH =
@@ -754,6 +762,9 @@ dynamic:
       },
       zones: [KILOAPPS_ZONE],
       intendedRoutes: [],
+      ttlSeconds: 900,
+      maxActive: 2,
+      maxPerHour: 12,
       maxPerRun: 2,
     });
   });
@@ -782,7 +793,11 @@ dynamic:
       { jobWorkflowRefs: ['Kilo-Org/bouncer/.github/workflows/other.yml@refs/heads/main'] },
     ],
     ['caller workflow', { callerWorkflowRefs: [DEPLOY_WORKERS] }],
-    ['event', { events: ['push', 'workflow_dispatch'] }],
+    ['event', { events: ['push', 'schedule', 'workflow_dispatch'] }],
+    ['push only', { events: ['push'] }],
+    ['schedule only', { events: ['schedule'] }],
+    ['direct workflow', { directWorkflow: undefined }],
+    ['protected ref', { requireRefProtected: undefined }],
     [
       'workflow event override',
       {
@@ -887,60 +902,247 @@ dynamic:
     ).toThrow(
       "the production cloudflare-deploy policies may hold 160 tokens at once, above the environment's share of 110"
     );
-    // The shipped set fits: 2 x 40 + bouncer 4 + kilo-bench 2 + runtime 1 + catalog 1 in production.
+    // Loading the shipped set checks the same aggregate cap.
     expect(policyIndex.has('ci-deploy-cloud')).toBe(true);
   });
 });
 
-describe('deploy-workers.yml caller pins', () => {
-  it('requires a protected ref for ci-deploy-bouncer and rejects unprotected tokens', async () => {
+describe('Bouncer deployment policy', () => {
+  it('serves the shared alert webhook but never a shared Bouncer deploy query token', () => {
     const policy = policyIndex.get('production', 'ci-deploy-bouncer');
-    if (policy?.identity.kind !== 'github-oidc') throw new Error('missing Bouncer deploy policy');
-    expect(policy.identity.requireRefProtected).toBe(true);
+    if (!policy) throw new Error('missing Bouncer deploy policy');
+    const token = 'BOUNCER_DEPLOY_AXIOM_QUERY_TOKEN';
+    const webhook = 'KWF_SLACK_ALERT_WEBHOOK_URL';
+    const path = bundleFolder(policy).path;
+    expect(path).toBe('/ci/ci-deploy-bouncer');
+    expect(policy.secrets).toEqual([webhook, token]);
+    expect(policyFileProblems({ ...policy, localOnlySecrets: [] }).join('\n')).toContain(
+      'Workers Routes Write requires zone patterns'
+    );
+    const entry = (path: string, name: string) => ({
+      path,
+      name,
+      value: `${path}:${name}`,
+      id: `${path}/${name}`,
+      version: 1,
+    });
+    const resolve = (entries: FolderCopy['entries']) =>
+      resolveWorkloadSecrets(
+        path,
+        policy.secrets,
+        { entries, refused: [] },
+        { entries: policy.secrets.map(name => entry('/shared', name)), refused: [] },
+        policy.aliases,
+        policy.localOnlySecrets
+      );
+    expect(resolve([]).missing).toEqual([token]);
+    expect(resolve([entry(path, token)]).secrets).toMatchObject({
+      [token]: { source: 'own', value: `${path}:${token}` },
+      [webhook]: { source: 'shared', value: `/shared:${webhook}` },
+    });
+  });
+
+  const STS_ISSUER = 'https://sts.test';
+  const GITHUB_ISSUER = 'https://token.actions.githubusercontent.com';
+  const WORKFLOW = 'Kilo-Org/bouncer/.github/workflows/deploy.yml@refs/heads/main';
+  const PLAN = 'ci-deploy-bouncer-plan';
+  const DEPLOY = 'ci-deploy-bouncer';
+
+  it('mints just the read role on both tags for plan, never the deploy role or an account grant', () => {
+    const policy = policyIndex.get('production', PLAN);
+    const grant = policy?.dynamic[0];
+    const deploy = policyIndex.get('production', DEPLOY)?.dynamic[0];
+    if (!policy || grant?.grant !== 'cloudflare-deploy' || deploy?.grant !== 'cloudflare-deploy') {
+      throw new Error('missing Bouncer grant');
+    }
+    expect(policyIndex.get('development', PLAN)).toBeNull();
+    expect(bundleFolder(policy).path).toBe('/ci/ci-deploy-bouncer-plan');
+    expect(policy.secrets).toEqual(['BOUNCER_DEPLOY_AXIOM_QUERY_TOKEN']);
+    expect(policy.localOnlySecrets).toEqual(policy.secrets);
+    expect(policy.scopes).toEqual([]);
+    expect(policy.dynamic).toHaveLength(1);
+    expect(grant.permissionSet).toBe('bouncer-deploy-plan');
+    const other = { ...policy, workload: 'ci-other', dynamic: [deploy] };
+    expect(policyFileProblems(other).join('\n')).toContain('read-only Bouncer plan');
+    expect(
+      policyFileProblems({ ...policy, dynamic: [{ ...grant, maxPerRun: 2 }] }).join('\n')
+    ).toContain('read-only Bouncer plan');
+    expect(grant.intendedScripts).toEqual([]);
+    expect(grant.scriptTags).toEqual(deploy.scriptTags);
+    const selection = selectDeployTokenScriptTags(grant, undefined);
+    if (!selection.ok) throw new Error('the plan must accept an empty request');
+    const options = { pins: CLOUDFLARE_DEPLOY_PINS, scriptTags: selection.selectedTags };
+    const resources = {
+      [`com.cloudflare.api.account.${ACCOUNT}`]: {
+        'com.cloudflare.edge.worker.script.a542c210332645b7bad8e8424ef5cedb': '*',
+        'com.cloudflare.edge.worker.script.d844de0c3b4b4606bf2bc5ce8f3c381b': '*',
+      },
+    };
+    expect(deployTokenPolicies(ACCOUNT, grant, options)).toEqual([
+      {
+        effect: 'allow',
+        permission_groups: [{ id: '1b68681d11f443a4979c6d08c3211f13' }],
+        resources,
+      },
+    ]);
+    expect(deployTokenPolicies(ACCOUNT, deploy, options)).toContainEqual({
+      effect: 'allow',
+      permission_groups: [{ id: '7e79ec33834341f28dd431ab73884400' }],
+      resources,
+    });
+    expect(policyFileProblems({ ...policy, dynamic: [deploy] }).join('\n')).toContain(
+      'read-only Bouncer plan'
+    );
+    expect(policyFileProblems({ ...policy, workload: 'ci-other' }).join('\n')).toContain(
+      'reserved for'
+    );
     expect(
       policyFileProblems({
         ...policy,
-        identity: { ...policy.identity, requireRefProtected: undefined },
+        secrets: [...policy.secrets, 'KWF_SLACK_ALERT_WEBHOOK_URL'],
       }).join('\n')
-    ).toContain('Workers Routes Write requires zone patterns');
+    ).toContain('read-only Bouncer plan');
+  });
 
-    const STS_ISSUER = 'https://sts.test';
-    const GITHUB_ISSUER = 'https://token.actions.githubusercontent.com';
-    const WORKFLOW = 'Kilo-Org/bouncer/.github/workflows/deploy.yml@refs/heads/main';
-    const github = await createProvider(GITHUB_ISSUER, STS_ISSUER);
-    const verifier = new IdentityVerifier({
-      policies: policyIndex.all(),
-      environment: 'production',
-      audience: STS_ISSUER,
-      fetch: providerFetch([github]).fetch,
-    });
-    const claims = (refProtected: string | null): Record<string, string> => ({
-      sub: 'repo:Kilo-Org@201822503/bouncer@1395255492:environment:production',
+  it.each([true, false])(
+    'rejects tag drift and write permissions even with shared tags (lazy: %s)',
+    lazy => {
+      const file = 'ci-deploy-bouncer-plan.yaml';
+      const plan = compiled[file];
+      const [grant] = plan.dynamic;
+      const owner = compiled['ci-deploy-bouncer.yaml'];
+      const load = (change: object) =>
+        loadPolicyDocuments(
+          {
+            'ci-deploy-bouncer.yaml': owner,
+            [file]: { ...plan, dynamic: [{ ...grant, ...change }] },
+          },
+          { lazy }
+        );
+      expect(() => load({ scriptTags: { ...grant.scriptTags, bouncer: '0'.repeat(32) } })).toThrow(
+        /must read ci-deploy-bouncer/
+      );
+      for (const raised of [{ ttlSeconds: 900 }, { maxActive: 2 }, { maxPerHour: 13 }]) {
+        expect(() => load(raised)).toThrow(/read-only Bouncer plan/);
+      }
+      expect(() => load({ permissionGroups: ['workersContainersWrite'] })).toThrow(
+        /read-only Bouncer plan/
+      );
+      expect(() =>
+        load({ permissionGroups: [...grant.permissionGroups, 'workersScriptsWrite'] })
+      ).toThrow(/read-only Bouncer plan/);
+    }
+  );
+
+  function bouncerClaims(environment: string) {
+    return {
+      sub: `repo:Kilo-Org@201822503/bouncer@1395255492:environment:${environment}`,
       repository: 'Kilo-Org/bouncer',
       repository_id: '1395255492',
       repository_owner_id: '201822503',
-      environment: 'production',
+      environment,
       ref: 'refs/heads/main',
-      ...(refProtected === null ? {} : { ref_protected: refProtected }),
-      event_name: 'push',
+      ref_protected: 'true',
+      event_name: 'schedule',
       job_workflow_ref: WORKFLOW,
       workflow_ref: WORKFLOW,
       run_id: '4242',
-    });
+    };
+  }
 
-    expect(await verifier.verify(await signToken(github, claims('true')))).toMatchObject({
-      status: 'verified',
-      workload: 'ci-deploy-bouncer',
-    });
-    for (const refProtected of ['false', null]) {
-      expect(await verifier.verify(await signToken(github, claims(refProtected)))).toMatchObject({
-        status: 'denied',
-        reason: 'identity_rejected',
-        subject: { actor: 'ci-deploy-bouncer' },
-      });
+  it('refuses plan requests that select the deploy grant or name a Worker', async () => {
+    const github = await createProvider(GITHUB_ISSUER, STS_ISSUER);
+    const token = await signToken(github, bouncerClaims('bouncer-plan'));
+    const ctx = createExecutionContext();
+    vi.stubGlobal('fetch', providerFetch([github]).fetch);
+    try {
+      for (const [body, status] of [
+        [{ permissionSet: 'bouncer-deploy' }, 400],
+        [{ workload: DEPLOY }, 400],
+        [{ script: 'bouncer' }, 403],
+        [{ script: 'bouncer-watch' }, 403],
+        [{ script: 'sts' }, 403],
+      ] as const) {
+        const response = await handleRequest(
+          new Request(`${STS_ISSUER}${STS_CLOUDFLARE_DEPLOY_TOKEN_HTTP_PATH}`, {
+            method: 'POST',
+            headers: { authorization: `Bearer ${token}` },
+            body: JSON.stringify(body),
+          }),
+          {
+            ...env,
+            STS_ENVIRONMENT: 'production',
+            STS_ISSUER,
+            STS_DO_CAPABILITY_KEY: 'test-bouncer-plan-capability-key-0123456789',
+          },
+          ctx
+        );
+        expect(response.status).toBe(status);
+        expect(await response.json()).toEqual(
+          status === 400
+            ? { status: 'invalid_request' }
+            : { status: 'denied', reason: 'script_not_allowed' }
+        );
+      }
+      await waitOnExecutionContext(ctx);
+    } finally {
+      vi.unstubAllGlobals();
     }
   });
 
+  it.each([
+    ['production', DEPLOY, ['push', 'schedule']],
+    ['bouncer-plan', PLAN, ['schedule']],
+  ] as const)(
+    'admits only the direct protected-main events for %s',
+    async (environment, workload, events) => {
+      const github = await createProvider(GITHUB_ISSUER, STS_ISSUER);
+      const verifier = new IdentityVerifier({
+        policies: policyIndex.all(),
+        environment: 'production',
+        audience: STS_ISSUER,
+        fetch: providerFetch([github]).fetch,
+      });
+      const claims = bouncerClaims(environment);
+      const verify = async (overrides: Partial<typeof claims>) =>
+        verifier.verify(await signToken(github, { ...claims, ...overrides }));
+
+      for (const event_name of events) {
+        expect(await verify({ event_name })).toMatchObject({
+          status: 'verified',
+          workload,
+        });
+      }
+      if (workload === PLAN) {
+        expect(await verify({ event_name: 'push' })).toMatchObject({ status: 'denied' });
+        expect(await verify({ environment: 'production' })).toMatchObject({ status: 'denied' });
+      }
+      for (const ref_protected of ['false', undefined]) {
+        expect(await verify({ ref_protected })).toMatchObject({
+          status: 'denied',
+          reason: 'identity_rejected',
+          subject: { actor: workload },
+        });
+      }
+      const other = WORKFLOW.replace('deploy.yml', 'other.yml');
+      for (const override of [
+        { event_name: 'workflow_dispatch' },
+        { event_name: 'pull_request' },
+        { workflow_ref: other, job_workflow_ref: other },
+        { workflow_ref: other },
+        { repository: 'Kilo-Org/other', sub: claims.sub.replace('/bouncer@', '/other@') },
+        { ref: 'refs/heads/other' },
+        bouncerClaims('preview'),
+      ]) {
+        expect(await verify(override), JSON.stringify(override)).toMatchObject({
+          status: 'denied',
+        });
+      }
+    }
+  );
+});
+
+describe('deploy-workers.yml caller pins', () => {
   const STS_ISSUER = 'https://sts.test';
   const GITHUB_ISSUER = 'https://token.actions.githubusercontent.com';
   const WORKFLOWS = 'Kilo-Org/cloud/.github/workflows';

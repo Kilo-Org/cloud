@@ -1,5 +1,5 @@
 import { UTS_ACCOUNT_AUDIENCE, isOidcScope, oidcClaimsOf } from '@kilocode/uts-contracts';
-import { and, eq, gt, notExists, sql } from 'drizzle-orm';
+import { and, eq, gt, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { type AccessTokenKeys, BEARER, verifyUtsAccessToken } from '../account/bearer';
 import { tokenKidLive } from '../account/credential-reads';
@@ -13,11 +13,12 @@ import {
 } from '../account/responses';
 import { type WaitUntil, withIdentityStore } from '../db/client';
 import { primaryEmailVerified } from '../db/email-verification';
-import { accounts, revocations, thirdPartyClients, thirdPartyGrantFamilies } from '../db/schema';
+import { accounts, thirdPartyClients, thirdPartyGrantFamilies } from '../db/schema';
 import type { UtsConfig } from '../env';
 import { jsonResponse } from '../responses';
 import { releaseRefusal, reserveRefusal } from '../signin/limits';
 import { requestNetwork } from '../signin/network';
+import { subjectRevocationFenceSql } from '../subjects/predicates';
 import { type Window, windowRetryAfter } from '../windows';
 import { identifyClient } from './clients';
 import { RETRY_AFTER_SECONDS, failureResponse } from './errors';
@@ -93,20 +94,7 @@ export function identityStoreUserinfo(connectionString: string, context: WaitUnt
             and(
               eq(accounts.id, query.accountId),
               eq(accounts.status, 'active'),
-              // A token carries whole seconds, as the feed compares a subject cutoff.
-              sql`(date_trunc('second', ${accounts.revokedBefore}) >= ${issuedAt}) IS NOT TRUE`,
-              notExists(
-                db
-                  .select({ id: revocations.id })
-                  .from(revocations)
-                  .where(
-                    and(
-                      eq(revocations.kind, 'subject'),
-                      eq(revocations.subjectId, query.accountId),
-                      sql`date_trunc('second', ${revocations.revokedBefore}) >= ${issuedAt}`
-                    )
-                  )
-              ),
+              subjectRevocationFenceSql(accounts.id, issuedAt),
               eq(family.id, query.familyId),
               eq(family.clientId, query.clientId),
               eq(family.status, 'active'),

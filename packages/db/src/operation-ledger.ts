@@ -155,6 +155,32 @@ export function canonicalResultKeySql(key: string): SQL {
   return sql.raw(`'${key.replaceAll("'", "''")}'`);
 }
 
+/**
+ * SQL predicate for a generation-pinned session teardown row: a `session`
+ * domain ledger row for one of the generation-pinned delete intents, unscoped
+ * to an organization, whose canonical_result contains the `generation` key
+ * (including a null generation). Shared by admission, reads, and retention.
+ */
+export function generationPinnedSessionDeleteSql(): SQL {
+  return sql`${operation_ledgers.domain} = 'session'
+    AND ${inArray(operation_ledgers.intent, [...GENERATION_PINNED_SESSION_DELETE_INTENTS])}
+    AND ${operation_ledgers.organization_id} IS NULL
+    AND coalesce(${operation_ledgers.canonical_result} ? ${canonicalResultKeySql(SESSION_DELETE_CANONICAL_KEYS.generation)}, false)`;
+}
+
+/** JS-row equivalent of {@link generationPinnedSessionDeleteSql}. */
+export function isGenerationPinnedSessionDeleteRow(
+  row: Pick<OperationLedgerRow, 'domain' | 'intent' | 'organization_id' | 'canonical_result'>
+): boolean {
+  return (
+    row.domain === 'session' &&
+    (GENERATION_PINNED_SESSION_DELETE_INTENTS as readonly string[]).includes(row.intent) &&
+    row.organization_id === null &&
+    row.canonical_result !== null &&
+    SESSION_DELETE_CANONICAL_KEYS.generation in row.canonical_result
+  );
+}
+
 /** Exact binding of a verified hosted session deleted from PostgreSQL. */
 export const hostedDeleteBindingSchema = z.object({
   kiloSessionId: z.string(),
@@ -786,10 +812,7 @@ export async function getOperation(
         eq(operation_ledgers.kilo_user_id, input.userId),
         eq(operation_ledgers.domain, input.domain),
         eq(operation_ledgers.operation_key, input.operationKey),
-        sql`(${operation_ledgers.expires_at} >= ${new Date().toISOString()}::timestamptz OR (
-          ${operation_ledgers.domain} = 'session' AND ${operation_ledgers.intent} = ${WORKSPACE_SESSION_DELETE_INTENT}
-          AND ${operation_ledgers.organization_id} IS NULL AND ${operation_ledgers.canonical_result} ? ${canonicalResultKeySql(SESSION_DELETE_CANONICAL_KEYS.generation)}
-        ))`
+        sql`(${operation_ledgers.expires_at} >= ${new Date().toISOString()}::timestamptz OR (${generationPinnedSessionDeleteSql()}))`
       )
     )
     .limit(1);
@@ -873,13 +896,11 @@ async function evaluateExistingRow(
     row.domain === 'sandbox_v1' &&
     OPERATION_NON_TERMINAL_STATUSES.some(status => status === row.status) &&
     leaseExpiresAt >= nowMs;
-  const pinnedHostedTeardown =
-    row.domain === 'session' &&
-    row.intent === WORKSPACE_SESSION_DELETE_INTENT &&
-    row.organization_id === null &&
-    row.canonical_result !== null &&
-    'generation' in row.canonical_result;
-  if (!pinnedHostedTeardown && !hasLiveSandboxClaim && new Date(row.expires_at).getTime() < nowMs) {
+  if (
+    !isGenerationPinnedSessionDeleteRow(row) &&
+    !hasLiveSandboxClaim &&
+    new Date(row.expires_at).getTime() < nowMs
+  ) {
     await tx.delete(operation_ledgers).where(eq(operation_ledgers.id, row.id));
     const [fresh] = await tx
       .insert(operation_ledgers)

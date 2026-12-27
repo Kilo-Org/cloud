@@ -10,7 +10,7 @@ import {
   worktreeChangesRevisionSchema,
   worktreeChangesScopeSchema,
 } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
-import { SANDBOX_V1_SCOPES } from '@kilocode/uts-contracts';
+import { SANDBOX_V1_SCOPE_VALUES } from '@kilocode/uts-contracts';
 import {
   CloudAgentMessageResultStatusSchema,
   MAX_GIT_BRANCH_LENGTH,
@@ -452,7 +452,7 @@ export const meSchema = z
   .strictObject({
     userId: z.string(),
     organizationId: z.string().nullable(),
-    scope: z.enum([SANDBOX_V1_SCOPES.read, SANDBOX_V1_SCOPES.use, SANDBOX_V1_SCOPES.config]),
+    scope: z.enum(SANDBOX_V1_SCOPE_VALUES),
     sandboxApiEnabled: z.boolean(),
   })
   .describe('The authenticated caller');

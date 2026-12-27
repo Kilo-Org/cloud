@@ -7,6 +7,7 @@ import { AlertTriangle, Check, Clock, Copy, KeyRound, Plus, Trash2 } from 'lucid
 import {
   KILO_GATEWAY_INFERENCE_SCOPE,
   SANDBOX_V1_SCOPES,
+  SANDBOX_V1_SCOPE_VALUES,
   UTS_CREDENTIAL_DEFAULT_LIFETIME_DAYS,
   UTS_CREDENTIAL_MAX_LIFETIME_DAYS,
 } from '@kilocode/uts-contracts';
@@ -48,7 +49,7 @@ import {
   type SandboxCredentialAccess,
 } from '@kilocode/web-shared/lib/uts-bff/credential-wire';
 
-const SANDBOX_SCOPE_SET = new Set<string>(Object.values(SANDBOX_V1_SCOPES));
+const SANDBOX_SCOPE_SET = new Set<string>(SANDBOX_V1_SCOPE_VALUES);
 
 /**
  * The user-facing name of a token scope, used for checkboxes and per-row scope badges.

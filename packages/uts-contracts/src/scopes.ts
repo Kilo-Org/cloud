@@ -757,8 +757,14 @@ export const SANDBOX_V1_SCOPES = {
 } as const;
 export type SandboxV1Scope = (typeof SANDBOX_V1_SCOPES)[keyof typeof SANDBOX_V1_SCOPES];
 
+/** Every Sandbox v1 capability in canonical order. */
+export const SANDBOX_V1_SCOPE_VALUES = Object.values(SANDBOX_V1_SCOPES) as unknown as readonly [
+  SandboxV1Scope,
+  ...SandboxV1Scope[],
+];
+
 export function isSandboxV1Scope(scope: string): scope is SandboxV1Scope {
-  return Object.values<string>(SANDBOX_V1_SCOPES).includes(scope);
+  return SANDBOX_V1_SCOPE_VALUES.some(value => value === scope);
 }
 
 /** Audience and staff scope for `services/internal-read-proxy` token management. */

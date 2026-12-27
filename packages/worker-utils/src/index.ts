@@ -286,6 +286,7 @@ export {
 } from './callback-token.js';
 export type { CallbackTokenParams, VerifyCallbackTokenParams } from './callback-token.js';
 
+export { isIpAddress, isPublicIp } from '@kilocode/app-shared/utils';
 export type { SecurityLifecycleEvent } from '@kilocode/app-shared/security-agent';
 
 export {

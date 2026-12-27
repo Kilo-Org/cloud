@@ -147,6 +147,8 @@ export {
   type TriggerNameProblem,
 } from './webhook-trigger-rules';
 
+export { isIpAddress, isPublicIp } from './ip-address';
+
 export {
   TODO_LIST_EMOJI_MAX_LENGTH,
   TODO_LIST_NAME_MAX_LENGTH,

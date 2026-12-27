@@ -16,6 +16,7 @@ import {
   USER_DATA_EXPORT_MAX_PAGE,
   USER_DATA_EXPORT_MAX_SEARCH_LENGTH,
   USER_DATA_EXPORT_STATUSES,
+  userDataExportObjectKey,
 } from '@kilocode/uts-contracts';
 import { dispatchUserDataExport } from '@/lib/user-data-export-worker-client';
 import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
@@ -149,10 +150,6 @@ function number(value: number | string | null): number | null {
   return Number.isSafeInteger(result) ? result : null;
 }
 
-function objectKey(exportId: string): string {
-  return `exports/${exportId}/kilo-data-export.jsonl.gz`;
-}
-
 function conflict(message: string): never {
   throw new TRPCError({ code: 'CONFLICT', message });
 }
@@ -207,7 +204,7 @@ async function lockRecoveryTarget(
   if (row.dispatch_generation !== input.expectedGeneration) {
     conflict('This export changed after the page loaded. Refresh before trying again');
   }
-  if (row.r2_object_key !== null && row.r2_object_key !== objectKey(row.id)) {
+  if (row.r2_object_key !== null && row.r2_object_key !== userDataExportObjectKey(row.id)) {
     throw new TRPCError({
       code: 'PRECONDITION_FAILED',
       message: 'The export has an unexpected artifact key and requires investigation',
@@ -229,7 +226,7 @@ async function scheduleCleanup(
     INSERT INTO user_data_export_object_deletions (
       object_key, multipart_upload_id, reason, available_at
     ) VALUES (
-      ${objectKey(target.id)}, ${target.multipart_upload_id}, ${reason},
+      ${userDataExportObjectKey(target.id)}, ${target.multipart_upload_id}, ${reason},
       GREATEST(now(), COALESCE(${target.lease_expires_at}::timestamptz + interval '5 minutes', now()))
     )
     ON CONFLICT (object_key) DO UPDATE

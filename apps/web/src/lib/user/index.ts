@@ -1,4 +1,8 @@
 import { getTrustedSignupClientIp } from '@/lib/auth/trusted-signup-ip';
+import {
+  USER_DATA_EXPORT_ARCHIVE_FILENAME,
+  USER_DATA_EXPORT_OBJECT_KEY_PREFIX,
+} from '@kilocode/uts-contracts';
 import { safeDbErrorLog } from '@/lib/auth/safe-db-error-log';
 import { deleteStepUpRowsForUser } from '@kilocode/web-shared/lib/admin/step-up-store';
 import {
@@ -2638,7 +2642,7 @@ export async function anonymizeCloudUserData(
   await tx.delete(uts_auth_import_handoffs).where(eq(uts_auth_import_handoffs.user_id, userId));
   await tx.execute(sql`
     INSERT INTO user_data_export_object_deletions (object_key, multipart_upload_id, available_at)
-    SELECT COALESCE(r2_object_key, 'exports/' || id::text || '/kilo-data-export.jsonl.gz'),
+    SELECT COALESCE(r2_object_key, ${USER_DATA_EXPORT_OBJECT_KEY_PREFIX}::text || id::text || '/'::text || ${USER_DATA_EXPORT_ARCHIVE_FILENAME}::text),
       multipart_upload_id,
       CASE
         WHEN lease_expires_at > now() THEN lease_expires_at

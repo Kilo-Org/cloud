@@ -80,3 +80,28 @@ export const USER_DATA_EXPORT_DEFAULT_HEALTH_FILTER: UserDataExportHealthFilter 
 /** Bounds on admin data-export list/search queries. */
 export const USER_DATA_EXPORT_MAX_SEARCH_LENGTH = 320;
 export const USER_DATA_EXPORT_MAX_PAGE = 400;
+
+/** Canonical R2 object-key layout for user-data-export archives. */
+export const USER_DATA_EXPORT_OBJECT_KEY_PREFIX = 'exports/';
+export const USER_DATA_EXPORT_ARCHIVE_FILENAME = 'kilo-data-export.jsonl.gz';
+export const USER_DATA_EXPORT_ARCHIVE_CONTENT_TYPE = 'application/gzip';
+export const USER_DATA_EXPORT_ARCHIVE_CONTENT_DISPOSITION =
+  `attachment; filename="${USER_DATA_EXPORT_ARCHIVE_FILENAME}"` as const;
+
+export function userDataExportObjectKey(exportId: string): string {
+  return `${USER_DATA_EXPORT_OBJECT_KEY_PREFIX}${exportId}/${USER_DATA_EXPORT_ARCHIVE_FILENAME}`;
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+const userDataExportObjectKeyPattern = new RegExp(
+  `^${escapeRegExp(USER_DATA_EXPORT_OBJECT_KEY_PREFIX)}([0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})/${escapeRegExp(USER_DATA_EXPORT_ARCHIVE_FILENAME)}$`,
+  'i'
+);
+
+/** Extracts the export id from a canonical archive key; undefined for any other key shape. */
+export function exportIdFromUserDataExportObjectKey(value: string): string | undefined {
+  return userDataExportObjectKeyPattern.exec(value)?.[1];
+}

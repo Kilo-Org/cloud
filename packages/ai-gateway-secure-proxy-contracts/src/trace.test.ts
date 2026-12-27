@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
+  parseQueueTraceContext,
   parseTraceContext,
   parseTraceparent,
+  toQueueTraceCarrier,
   traceHeaders,
   traceLogFields,
   validateTracestate,
@@ -130,5 +132,59 @@ describe('trace serialization and log fields', () => {
     const context = parseTraceContext(new Headers({ traceparent: VALID_TRACEPARENT }));
     expect(traceLogFields(context)).toEqual({ traceId: TRACE_ID });
     expect(traceLogFields(undefined)).toEqual({});
+  });
+});
+
+describe('queue trace carrier', () => {
+  it('serializes a trace context into queue fields', () => {
+    expect(toQueueTraceCarrier(undefined)).toEqual({});
+    expect(
+      toQueueTraceCarrier({
+        traceparent: VALID_TRACEPARENT,
+        traceId: TRACE_ID,
+      })
+    ).toEqual({ trace_context: { traceparent: VALID_TRACEPARENT } });
+    expect(
+      toQueueTraceCarrier({
+        traceparent: VALID_TRACEPARENT,
+        tracestate: 'congo=t61rcWkgMzE',
+        traceId: TRACE_ID,
+      })
+    ).toEqual({
+      trace_context: {
+        traceparent: VALID_TRACEPARENT,
+        tracestate: 'congo=t61rcWkgMzE',
+      },
+    });
+  });
+
+  it.each([
+    ['absent', undefined],
+    ['null', null],
+    ['an array', [VALID_TRACEPARENT]],
+    ['a string', VALID_TRACEPARENT],
+    ['a malformed traceparent', { traceparent: 'not-a-traceparent' }],
+    ['a non-string traceparent', { traceparent: 123 }],
+  ] as const)('parses %s as undefined', (_description, raw) => {
+    expect(parseQueueTraceContext(raw)).toBeUndefined();
+  });
+
+  it('parses valid queue fields and drops a malformed tracestate', () => {
+    expect(
+      parseQueueTraceContext({
+        traceparent: VALID_TRACEPARENT,
+        tracestate: 'congo=t61rcWkgMzE',
+      })
+    ).toEqual({
+      traceparent: VALID_TRACEPARENT,
+      tracestate: 'congo=t61rcWkgMzE',
+      traceId: TRACE_ID,
+    });
+    expect(
+      parseQueueTraceContext({
+        traceparent: VALID_TRACEPARENT,
+        tracestate: 'evil=1\r\nX-Injected: yes',
+      })
+    ).toEqual({ traceparent: VALID_TRACEPARENT, traceId: TRACE_ID });
   });
 });

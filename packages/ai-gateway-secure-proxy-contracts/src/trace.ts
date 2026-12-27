@@ -20,6 +20,11 @@ export interface TraceContextHeaders {
   get(name: string): string | null;
 }
 
+/** The validated trace carrier attached to a queued message. */
+export type QueueTraceCarrier = {
+  trace_context?: { traceparent: string; tracestate?: string };
+};
+
 const TRACEPARENT_PATTERN = /^([0-9a-f]{2})-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})$/;
 const ZERO_TRACE_ID = '0'.repeat(32);
 const ZERO_PARENT_ID = '0'.repeat(16);
@@ -92,4 +97,33 @@ export function traceHeaders(context: TraceContext | undefined): Record<string, 
 /** Structured log fields correlating an entry with the trace id when one is present. */
 export function traceLogFields(context: TraceContext | undefined): { traceId?: string } {
   return context ? { traceId: context.traceId } : {};
+}
+
+/** Queue fields carrying a validated trace context, or an empty object when untraced. */
+export function toQueueTraceCarrier(context: TraceContext | undefined): QueueTraceCarrier {
+  if (!context) return {};
+  return {
+    trace_context: {
+      traceparent: context.traceparent,
+      ...(context.tracestate === undefined ? {} : { tracestate: context.tracestate }),
+    },
+  };
+}
+
+/** Validate a queued `trace_context` carrier into a trace context, or undefined. */
+export function parseQueueTraceContext(raw: unknown): TraceContext | undefined {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return undefined;
+  const carrier = raw as Record<string, unknown>;
+  const traceparent = parseTraceparent(
+    typeof carrier['traceparent'] === 'string' ? carrier['traceparent'] : null
+  );
+  if (!traceparent) return undefined;
+  const tracestate = validateTracestate(
+    typeof carrier['tracestate'] === 'string' ? carrier['tracestate'] : null
+  );
+  return {
+    traceparent: traceparent.traceparent,
+    ...(tracestate === undefined ? {} : { tracestate }),
+    traceId: traceparent.traceId,
+  };
 }

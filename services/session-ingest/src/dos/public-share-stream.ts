@@ -1,3 +1,9 @@
+import {
+  isWorkspaceRootDirectory,
+  scanRawWorkspaceRootStarts,
+  WORKSPACE_ROOT_SEPARATOR_SOURCE,
+} from '@kilocode/session-ingest-contracts';
+
 const STREAM_STRING_FLUSH_THRESHOLD_CHARS = 65_536;
 const STREAM_RAW_CARRY_CHARS = 2048;
 const MAX_LEFT_CONTEXT_REWIND_CHARS = 256;
@@ -72,7 +78,6 @@ function stepBeforeEscapeAndSurrogate(raw: string, index: number): number {
 }
 
 const SAFE_DELIMITER_CHAR_PATTERN = /[ ,;)\]}<>&?#=:]/;
-const WORKSPACE_ROOT_START_PATTERN = /(?:\\?\/|\\u002f|%2f)workspace(?:\\?\/|\\u002f|%2f)/gi;
 const ROOT_BREAK_PATTERN = /\s|\\[nrt"]|\\u0000/i;
 
 function escapeRegexLiteral(value: string): string {
@@ -88,7 +93,7 @@ function buildCollectedRootGuard(directories: readonly string[]): CollectedRootG
   const nonWorkspaceRoots = new Set<string>();
   let maxEncodedLength = 64;
   for (const dir of directories) {
-    if (/^\/workspace\//i.test(dir)) continue;
+    if (isWorkspaceRootDirectory(dir)) continue;
     // Use regex on the original string (never `.toLowerCase().indexOf`) so
     // Unicode case-folding length changes (e.g. `İ`) never shift slice offsets.
     const sepMatch = /\/worktrees\//i.exec(dir);
@@ -104,7 +109,7 @@ function buildCollectedRootGuard(directories: readonly string[]): CollectedRootG
       if (encodedSegment === segment) return escapeRegexLiteral(segment);
       return `(?:${escapeRegexLiteral(segment)}|${escapeRegexLiteral(encodedSegment)})`;
     });
-    nonWorkspaceRoots.add(segmentPatterns.join(String.raw`(?:\\?\/|\\u002f|%2f)`));
+    nonWorkspaceRoots.add(segmentPatterns.join(WORKSPACE_ROOT_SEPARATOR_SOURCE));
     if (encodedLen > maxEncodedLength) maxEncodedLength = encodedLen;
   }
   if (nonWorkspaceRoots.size === 0) return null;
@@ -163,17 +168,14 @@ function avoidSpanningWorkspaceRoot(
   const scanStart = Math.max(0, safeCut - STREAM_RAW_CARRY_CHARS);
   const scanWindow = raw.slice(scanStart, Math.min(raw.length, safeCut + 64));
   let spanningStart = -1;
-  WORKSPACE_ROOT_START_PATTERN.lastIndex = 0;
-  let match = WORKSPACE_ROOT_START_PATTERN.exec(scanWindow);
-  while (match !== null) {
-    const absStart = scanStart + match.index;
+  scanRawWorkspaceRootStarts(scanWindow, start => {
+    const absStart = scanStart + start;
     if (absStart < safeCut && !ROOT_BREAK_PATTERN.test(raw.slice(absStart, safeCut))) {
       if (absStart > spanningStart) {
         spanningStart = absStart;
       }
     }
-    match = WORKSPACE_ROOT_START_PATTERN.exec(scanWindow);
-  }
+  });
 
   if (spanningStart > 0) {
     // Rewind up to MAX_LEFT_CONTEXT_REWIND_CHARS to the start of the enclosing

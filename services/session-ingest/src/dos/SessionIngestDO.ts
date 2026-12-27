@@ -6,6 +6,7 @@ import {
   createPublicShareTextProjector,
   decodeKiloSdkMessagesCursor,
   getSessionShareExpiresAt,
+  hasPotentialPrivateWorkspaceMarker,
   projectPrivateWorkspaceObject,
   sessionIdSchema,
   sessionShareDurationSchema,
@@ -2593,7 +2594,7 @@ export class SessionIngestDO extends DurableObject<Env> {
             if (replacePublicText === null) return raw;
             // Fast path: skip JSON parse/serialize when no private workspace marker appears
             // and no metadata collection is required.
-            if (!collectMetadata && !/workspace|worktree_|sessions|%/i.test(raw)) return raw;
+            if (!collectMetadata && !hasPotentialPrivateWorkspaceMarker(raw)) return raw;
             let parsed: unknown;
             try {
               parsed = JSON.parse(raw);

@@ -1253,6 +1253,102 @@ describe('reaper', () => {
     expect(await stuckResults()).toEqual(['delete_failed', 'deleted']);
   });
 
+  it('keeps an existing audited sweep retry row when the reaped audit append fails, then audits the gone outcome', async () => {
+    const cloudflare = installFakes(github);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    issued((await mint()).result);
+    const stuck = '1'.repeat(32);
+    cloudflare.tokens.set(stuck, {
+      name: 'sts-development-ci-deploy-bouncer-1-9',
+      expiresOn: cloudflareIso(Date.now() - 60_000),
+    });
+    cloudflare.deleteStatusFor.set(stuck, 503);
+    await sqlInObject('UPDATE deploy_token_sweep SET next_sweep_at = 0');
+    advanceClock(0);
+    await alarmNow();
+    const [failed] = await sweepRetries();
+    expect(failed).toMatchObject({ token_id: stuck, attempts: 1, failure_audited: 1 });
+    expect(cloudflare.tokens.has(stuck)).toBe(true);
+
+    // Cloudflare deletes it on the retry, but the reaped event's audit append fails.
+    cloudflare.deleteStatusFor.delete(stuck);
+    await runInDurableObject(getDeployTokenStub(env, config), (_instance, state) => {
+      state.storage.sql.exec(
+        `CREATE TRIGGER audit_append_fails BEFORE INSERT ON audit_event BEGIN SELECT RAISE(ABORT, 'audit store unavailable'); END`
+      );
+    });
+    try {
+      advanceClock(failed.retry_at - Date.now());
+      await alarmNow();
+      expect(cloudflare.tokens.has(stuck)).toBe(false);
+      const [pending] = await sweepRetries();
+      expect(pending).toMatchObject({ token_id: stuck, attempts: 2, failure_audited: 1 });
+      expect(pending.retry_at - Date.now()).toBe(
+        Math.min(DEPLOY_TOKEN_SWEEP_INTERVAL_MS, DEPLOY_TOKEN_DELETE_RETRY_MS * 2)
+      );
+      const audited = (await deployTokenEvents('reaped'))
+        .filter(event => event.data.attributes.tokenId === stuck)
+        .map(event => event.data.attributes.result);
+      expect(audited).toEqual(['delete_failed']);
+    } finally {
+      await runInDurableObject(getDeployTokenStub(env, config), (_instance, state) => {
+        state.storage.sql.exec('DROP TRIGGER audit_append_fails');
+      });
+    }
+
+    // Once audit writes recover, the retry by id gets a 404 ('gone'), audits it, and clears the row.
+    const [pending] = await sweepRetries();
+    advanceClock(pending.retry_at - Date.now());
+    await alarmNow();
+    expect(await sweepRetries()).toEqual([]);
+    const audited = (await deployTokenEvents('reaped'))
+      .filter(event => event.data.attributes.tokenId === stuck)
+      .map(event => event.data.attributes.result);
+    expect(audited).toEqual(['delete_failed', 'gone']);
+  });
+
+  it('inserts a sweep retry row when a fresh orphan is deleted before its audit append fails', async () => {
+    const cloudflare = installFakes(github);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    issued((await mint()).result);
+    const fresh = '2'.repeat(32);
+    cloudflare.tokens.set(fresh, {
+      name: 'sts-development-ci-deploy-bouncer-2-9',
+      expiresOn: cloudflareIso(Date.now() - 60_000),
+    });
+    await sqlInObject('UPDATE deploy_token_sweep SET next_sweep_at = 0');
+    await runInDurableObject(getDeployTokenStub(env, config), (_instance, state) => {
+      state.storage.sql.exec(
+        `CREATE TRIGGER audit_append_fails BEFORE INSERT ON audit_event BEGIN SELECT RAISE(ABORT, 'audit store unavailable'); END`
+      );
+    });
+    try {
+      advanceClock(0);
+      await alarmNow();
+      expect(cloudflare.tokens.has(fresh)).toBe(false);
+      const [pending] = await sweepRetries();
+      expect(pending).toMatchObject({ token_id: fresh, attempts: 1, failure_audited: 0 });
+      expect(pending.retry_at - Date.now()).toBe(DEPLOY_TOKEN_DELETE_RETRY_MS);
+      expect(
+        (await deployTokenEvents('reaped')).filter(event => event.data.attributes.tokenId === fresh)
+      ).toEqual([]);
+    } finally {
+      await runInDurableObject(getDeployTokenStub(env, config), (_instance, state) => {
+        state.storage.sql.exec('DROP TRIGGER audit_append_fails');
+      });
+    }
+
+    // Once audit writes recover, the retry by id gets a 404 ('gone') and audits it.
+    const [pending] = await sweepRetries();
+    advanceClock(pending.retry_at - Date.now());
+    await alarmNow();
+    expect(await sweepRetries()).toEqual([]);
+    const audited = (await deployTokenEvents('reaped'))
+      .filter(event => event.data.attributes.tokenId === fresh)
+      .map(event => event.data.attributes.result);
+    expect(audited).toEqual(['gone']);
+  });
+
   it('stops the sweep after a 429 or a 401 on an orphan, as before, and adds no wait of the token’s own', async () => {
     const cloudflare = installFakes(github);
     vi.spyOn(console, 'error').mockImplementation(() => {});

@@ -99,17 +99,36 @@ export function productionScoreboardWindowPredicatesSql(window: ProdMetrics['win
   AND usage.created_at < ${end}::timestamptz`;
 }
 
+export const PRODUCTION_AGGREGATE_COLUMNS = [
+  'n',
+  'p50',
+  'p90',
+  'p99',
+  'mean_usd',
+  'p50_usd',
+  'cache_share',
+] as const;
+
+export type ProductionAggregateColumn = (typeof PRODUCTION_AGGREGATE_COLUMNS)[number];
+
+const PRODUCTION_AGGREGATE_EXPRESSIONS: Record<ProductionAggregateColumn, string> = {
+  n: 'count(meta.latency)',
+  p50: 'percentile_cont(0.5) WITHIN GROUP (ORDER BY meta.latency)',
+  p90: 'percentile_cont(0.9) WITHIN GROUP (ORDER BY meta.latency)',
+  p99: 'percentile_cont(0.99) WITHIN GROUP (ORDER BY meta.latency)',
+  mean_usd: 'avg(usage.cost)::double precision / 1000000',
+  p50_usd: 'percentile_cont(0.5) WITHIN GROUP (ORDER BY usage.cost) / 1000000',
+  cache_share: 'sum(usage.cache_hit_tokens)::double precision / nullif(sum(usage.input_tokens), 0)',
+};
+
 export function productionAggregateQuery(window: ProdMetrics['window']): string {
+  const columns = PRODUCTION_AGGREGATE_COLUMNS.map(
+    column => `${PRODUCTION_AGGREGATE_EXPRESSIONS[column]} AS ${column}`
+  ).join(',\n  ');
   return `BEGIN READ ONLY;
 SET LOCAL statement_timeout='55s';
 SELECT
-  count(meta.latency) AS n,
-  percentile_cont(0.5) WITHIN GROUP (ORDER BY meta.latency) AS p50,
-  percentile_cont(0.9) WITHIN GROUP (ORDER BY meta.latency) AS p90,
-  percentile_cont(0.99) WITHIN GROUP (ORDER BY meta.latency) AS p99,
-  avg(usage.cost)::double precision / 1000000 AS mean_usd,
-  percentile_cont(0.5) WITHIN GROUP (ORDER BY usage.cost) / 1000000 AS p50_usd,
-  sum(usage.cache_hit_tokens)::double precision / nullif(sum(usage.input_tokens), 0) AS cache_share
+  ${columns}
 FROM microdollar_usage_metadata meta
 ${AUTO_MODEL_JOIN_SQL}
 ${USAGE_JOIN_SQL}

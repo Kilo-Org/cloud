@@ -13613,6 +13613,12 @@ export const user_activity_tokens = pgTable(
       .on(table.uts_sid)
       .concurrently()
       .where(sql`${table.uts_sid} IS NOT NULL`),
+    // Case-insensitive token lookups used by activity-token registration and
+    // widget push-token updates. Non-partial so `lower(token) = $1` and
+    // `lower(token) IN (...)` predicates can use it directly.
+    index('IDX_user_activity_tokens_lower_token')
+      .on(sql`lower("token")`)
+      .concurrently(),
   ]
 );
 

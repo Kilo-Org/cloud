@@ -214,6 +214,7 @@ export const STS_SCOPE_WORKLOADS = {
   [STS_O11Y_ALERTING_WRITE.scope]: ['web'],
   [STS_AI_ATTRIBUTION_ADMIN_READ.scope]: ['web'],
   [STS_AI_ATTRIBUTION_ADMIN_WRITE.scope]: ['web'],
+  [STS_WEBHOOK_AGENT_INGEST_RUNTIME_ADMISSION.scope]: ['cloud-agent-next', 'uts'],
 } as const satisfies Readonly<Record<string, readonly string[]>>;
 
 /** The web app asks Security Sync to enqueue a manual sync. Only the `web` workload may send it. */

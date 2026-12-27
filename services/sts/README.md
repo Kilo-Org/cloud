@@ -2085,13 +2085,14 @@ require the same direct workflow on protected `main` in `production`. The health
 **Bouncer rollout gate.** Changing `events` changes the identity digest. The new STS version
 withdraws live tokens with the old digest on its next alarm (at most a minute apart while
 active). A deployment interrupted between Workers can leave different releases live. Use this
-gate both when adding `schedule` and when later removing `push`:
+gate when adding `schedule`, removing `push` or rolling STS back across either change:
 
-- [ ] Before merging, hold `production` approvals in Bouncer Actions → `deploy.yml`. Let
+- [ ] Before merging or rolling back, hold `production` approvals in Bouncer Actions → `deploy.yml`. Let
   approved jobs finish. In Cloudflare → Account API Tokens, confirm no unexpired, active
-  `sts-production-ci-deploy-bouncer-<runId>-<slot>` token remains. If unsure, do not merge.
-- [ ] Keep approvals on hold during the merge and rollout. In Cloud Actions → Deploy to
-  Production, verify `Deploy services/sts` succeeded for a revision containing the change.
+  `sts-production-ci-deploy-bouncer-<runId>-<slot>` token remains. If unsure, stop.
+- [ ] Keep approvals on hold through rollout or rollback. In Cloud Actions, verify
+  `Deploy services/sts` succeeded for the target revision. When removing `push`, cancel
+  pending push runs instead of approving them: they can no longer get a token.
 - [ ] In Cloudflare → Workers → `sts` → Deployments, match the version to the deploy job and
   verify it serves all traffic. Only then resume Bouncer approvals.
 
@@ -2424,7 +2425,9 @@ from the token's creation to its deletion or expiry, widened by 2 minutes on eac
   window checked before (that check already compared it), is compared with the `intendedScripts`
   of every writable token live at that moment. A script none of them names gets one
   `deploy_token.unexpected_script` row. Keep every row unless an authorized deploy explains it.
-- **Routes.** A route list carries no modification time, so STS keeps each zone's list from its
+- **Routes.** STS compares a zone's routes only after a writable token naming that zone
+  closes its window. Read-only plans never trigger a comparison. A route list carries no
+  modification time, so STS keeps each zone's list from its
   previous check and compares: a route added or changed since then (its pattern or its Worker)
   gets one `deploy_token.unexpected_route` row (with the previous Worker) unless a token with that
   zone live since the previous list intends both its Worker (`intendedScripts`) and its pattern
@@ -2464,10 +2467,8 @@ from the token's creation to its deletion or expiry, widened by 2 minutes on eac
   script upload from other actions. It is recorded as the stronger option in design Q65.
 
 The minting token's `Workers Scripts Write` covers the script list. Its `Workers Routes` Edit
-must be on the six deploy zones, and `Workers Routes` Read on `pinchbench.com`: the route audit
-calls `GET /zones/{zone_id}/workers/routes` (`DeployTokenDO.#checkWindowsIfDue` and
-`cloudflare/client.ts` `listRoutes`), which accepts `Workers Routes Read`, for every zone a grant
-may name: the seven production zones for production.
+on the deploy zones covers `GET /zones/{zone_id}/workers/routes`. The route audit does not
+query zones named only by read-only plans.
 
 **Minting credential.** Only `DeployTokenDO` reads `/ci/minting`, and that read logs in as its own
 `minting` identity (`MINTING_MANAGER_IDENTITY_ID`; subject `sts:<environment>:minting`, audience

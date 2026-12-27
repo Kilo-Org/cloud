@@ -72,11 +72,15 @@ async function waitForTimeout(
   // fake timers are installed, and the deadline stays well below both the
   // Vitest default and configured test timeouts so a missing timer surfaces its
   // own diagnostic instead of hanging until the test runner kills it.
+  const recorded = () => spy.mock.calls.some(call => call[1] === delayMs);
   const deadline = vi.getRealSystemTime() + timeoutMs;
   while (vi.getRealSystemTime() < deadline) {
-    if (spy.mock.calls.some(call => call[1] === delayMs)) return;
+    if (recorded()) return;
     await yieldEventLoop();
   }
+  // The timer can be recorded during the final yield, after the loop condition
+  // has already been decided by the real clock crossing the deadline.
+  if (recorded()) return;
   throw new Error(`Timed out after ${timeoutMs} ms waiting for a ${delayMs} ms timer`);
 }
 

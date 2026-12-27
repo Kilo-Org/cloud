@@ -17,29 +17,22 @@
 import { z } from 'zod';
 
 import {
-  DetectorIdSchema,
   EpisodeStateSchema,
-  FlowIdSchema,
-  SignalClassSchema,
   SignalEpisodeWebhookPayloadSchema,
-  SignalEvidenceSchema,
-  SignalFingerprintSchema,
-  SignalSeveritySchema,
-  SurfaceSchema,
   type DetectorId,
   type EpisodeState,
   type SignalEpisodeWebhookPayload,
 } from '@kilocode/app-shared/observability';
 import { fetchWithTimeout } from '@kilocode/worker-utils';
 
-import type { SignalFinding } from './detectors';
+import { SignalFindingSchema, type SignalFinding } from './detectors';
 import {
   chronicNotificationOwed,
   createClosedEpisode,
   seedBaselineEpisode,
   transitionSignalEpisode,
 } from './episode-machine';
-import { PRIMARY_REFUSAL_SOURCE_ID, REFUSAL_SOURCE_IDS, type RefusalSourceId } from './state-types';
+import { PRIMARY_REFUSAL_SOURCE_ID, type RefusalSourceId } from './state-types';
 
 export const SIGNALS_ENV = {
   enabled: 'O11Y_SIGNALS_ENABLED',
@@ -88,22 +81,7 @@ export function parseSignalConfig(env: Record<string, string | undefined>): Sign
   });
 }
 
-/** The persisted shape of a finding: what a later close payload is built from. */
-export const SignalFindingSchema = z
-  .object({
-    detectorId: DetectorIdSchema,
-    signalClass: SignalClassSchema,
-    fingerprint: SignalFingerprintSchema,
-    surface: SurfaceSchema,
-    severity: SignalSeveritySchema,
-    mechanism: z.string().min(1).max(200),
-    failure: z.string().min(1).max(200),
-    flowId: FlowIdSchema.optional(),
-    source: z.enum(REFUSAL_SOURCE_IDS).optional(),
-    evidence: SignalEvidenceSchema,
-  })
-  .strict();
-
+export { SignalFindingSchema };
 export const StoredSignalEpisodeSchema = z
   .object({
     episode: EpisodeStateSchema,

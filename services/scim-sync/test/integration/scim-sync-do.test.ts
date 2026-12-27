@@ -754,6 +754,37 @@ describe('response classes', () => {
     expect((await readState(target)).parked).toEqual([]);
   });
 
+  it('holds the cursor without calling the app when the internal secret is missing, and never parks past UNAVAILABLE_MAX_ATTEMPTS', async () => {
+    const target = stub('internal-secret-missing');
+    const configured = env as unknown as Record<string, unknown>;
+    const originalSecret = configured.INTERNAL_API_SECRET;
+    const clock = steppingClock(0);
+    configured.INTERNAL_API_SECRET = undefined;
+    try {
+      for (let attempt = 1; attempt <= UNAVAILABLE_MAX_ATTEMPTS + 1; attempt += 1) {
+        const io = harness({ pages: [[directoryEvent('evt_1')]] });
+        const result = await runInDurableObject(target, instance => instance.poll());
+
+        expect(io.calls).toEqual([]);
+        expect(result.heldFailure).toMatchObject({
+          eventId: 'evt_1',
+          attempts: attempt,
+          lastClass: 'unavailable',
+          lastStatus: null,
+        });
+        expect(result.eventsParked).toBe(0);
+        expect(result.eventsApplied).toBe(0);
+        clock.advanceBy(CONFLICT_RETRY_BUDGET_MS + 1_000);
+      }
+
+      const state = await readState(target);
+      expect(state.parked).toEqual([]);
+      expect(state.rows[CURSOR_KEY]).toBeUndefined();
+    } finally {
+      configured.INTERNAL_API_SECRET = originalSecret;
+    }
+  });
+
   it('never parks a 401, because a wrong secret is not a bad event', async () => {
     const target = stub('unauthorized');
     const routes: AppRoute[] = [

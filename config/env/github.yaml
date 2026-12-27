@@ -145,6 +145,11 @@ vars:
     production: projects/1000529458754/locations/global/workloadIdentityPools/kwf-explorer-ios/providers/github-explorer-ios
     targets:
       - github:repo
+  KWF_PNPM_STORE_ARCHIVE_SKIP:
+    description: Jobs that opt into archive skip install from the registry into an empty store instead of restoring the pnpm store archive ('false' restores the archive as before).
+    production: 'true'
+    targets:
+      - github:repo
   KWF_FAST_RUNNER_LABEL:
     description: Dedicated fast-lane scale set runner label for sidecar-free merge_group/main gate and aggregator jobs ('disabled' falls back to KWF_WARM_RUNNER_LABEL).
     production: kwf-ss-fast-16vcpu

@@ -762,6 +762,146 @@ test('every workflow install job restores a pnpm dependency cache', () => {
   assert.deepEqual(uncached, [], 'an install job must restore a pnpm cache before it installs');
 });
 
+test('pnpm store archive skip needs the repository switch and the opt-in input', () => {
+  const action = load(
+    readFileSync(new URL('../.github/actions/pnpm-store/action.yml', import.meta.url), 'utf8')
+  );
+  assert.equal(action.inputs.archive.default, 'restore', 'the default restores the archive');
+  const restore = action.runs.steps.find(step => step.uses?.startsWith('actions/cache/restore@'));
+  assert.ok(restore?.if, 'the cold pnpm store restore step exists with a condition');
+  const defaults = {
+    archive: action.inputs.archive.default,
+    archive_switch: action.inputs.archive_switch.default,
+  };
+  const context = ({
+    archive,
+    archiveSwitch,
+    runner = 'kwf-spot-7',
+    populated = 'false',
+    event = 'pull_request',
+    ref = 'refs/pull/1/merge',
+    job = 'format-check',
+  }) => ({
+    runner: { name: runner },
+    github: { event_name: event, ref, job },
+    steps: { warm_store: { outputs: { populated } } },
+    inputs: {
+      archive: archive === undefined ? defaults.archive : archive,
+      archive_switch: archiveSwitch === undefined ? defaults.archive_switch : archiveSwitch,
+    },
+  });
+  const restoreRuns = options => evaluateStepCondition(restore.if, context(options));
+
+  assert.equal(
+    restoreRuns({ archive: 'skip', archiveSwitch: 'true' }),
+    false,
+    'archive: skip with the switch on skips the cache restore'
+  );
+  assert.equal(
+    restoreRuns({ archive: 'skip', archiveSwitch: 'false' }),
+    true,
+    'archive: skip with the switch off restores as before'
+  );
+  assert.equal(
+    restoreRuns({ archive: 'skip', archiveSwitch: '' }),
+    true,
+    'an unset switch restores as before'
+  );
+  assert.equal(
+    restoreRuns({ archive: 'restore', archiveSwitch: 'true' }),
+    true,
+    'archive: restore keeps restoring with the switch on'
+  );
+  assert.equal(
+    restoreRuns({ archiveSwitch: 'true' }),
+    true,
+    'the default archive input restores with the switch on'
+  );
+  assert.equal(
+    restoreRuns({ archive: 'skip', archiveSwitch: 'true', populated: 'true' }),
+    false,
+    'a populated host store skips the cache restore'
+  );
+  assert.equal(
+    restoreRuns({ archive: 'skip', archiveSwitch: 'true', runner: 'blacksmith-4vcpu-ubuntu-2404' }),
+    false,
+    'hosted runners never restore the non-Blacksmith store cache'
+  );
+  assert.equal(
+    restoreRuns({
+      archive: 'skip',
+      archiveSwitch: 'true',
+      event: 'push',
+      ref: 'refs/heads/main',
+      job: 'build',
+    }),
+    false,
+    'the main build cache refresh never takes the read-only restore step'
+  );
+});
+
+test('only the measured fast-lane jobs pass archive skip to the pnpm store action', () => {
+  const archiveSwitch = '${{ vars.KWF_PNPM_STORE_ARCHIVE_SKIP }}';
+  const workspaceFastRow = "${{ matrix.workspace.fast == true && 'skip' || 'restore' }}";
+  const expected = new Map([
+    ['ci.yml:changes:Mount pnpm store', 'skip'],
+    ['ci.yml:format-check:Mount pnpm store', 'skip'],
+    ['ci.yml:drizzle-check:Mount pnpm store', 'skip'],
+    ['ci.yml:dependency-cycle-check:Mount pnpm store', 'skip'],
+    ['ci.yml:webhook-execution-callbacks:Mount pnpm store', 'skip'],
+    ['ci.yml:workspace-tests:Mount pnpm store (warm)', workspaceFastRow],
+    ['extension-ci.yml:changes:Mount pnpm store', 'skip'],
+  ]);
+  const found = new Map();
+  const directory = new URL('../.github/workflows/', import.meta.url);
+  for (const file of readdirSync(directory)
+    .filter(name => /\.ya?ml$/.test(name))
+    .sort()) {
+    const workflow = loadWorkflow(readFileSync(new URL(file, directory), 'utf8'));
+    for (const [jobName, job] of Object.entries(workflow.jobs ?? {})) {
+      for (const step of (job.steps ?? []).filter(
+        step => step !== null && typeof step === 'object'
+      )) {
+        if (step.uses !== './.github/actions/pnpm-store') continue;
+        if (step.with?.archive === undefined && step.with?.archive_switch === undefined) continue;
+        const key = `${file}:${jobName}:${step.name}`;
+        assert.equal(
+          step.with?.archive_switch,
+          archiveSwitch,
+          `${key} passes the repository switch value, not a copy of its production setting`
+        );
+        found.set(key, step.with?.archive);
+      }
+    }
+  }
+  assert.deepEqual(
+    [...found.keys()].sort(),
+    [...expected.keys()].sort(),
+    'exactly the measured fast-lane jobs opt into the archive input'
+  );
+  for (const [key, archive] of expected) {
+    assert.equal(found.get(key), archive, `${key} passes the measured archive value`);
+  }
+
+  const warmStore = workflows['ci.yml'].jobs['workspace-tests'].steps.find(
+    step => step.name === 'Mount pnpm store (warm)'
+  );
+  assert.equal(
+    renderGha(warmStore.with.archive, {
+      matrix: { workspace: { name: 'cloudflare-latency-ingest', fast: true } },
+    }),
+    'skip',
+    'the fast-lane workspace row skips the archive'
+  );
+  assert.equal(
+    renderGha(warmStore.with.archive, {
+      matrix: { workspace: { name: 'cloudflare-sts', suite: 'mint' } },
+    }),
+    'restore',
+    'every other workspace row keeps restoring the archive'
+  );
+});
+
 // The apt-get behind `playwright install --with-deps` runs to the job timeout
 // whenever the runner fleet's apt egress degrades, and the runner images
 // already ship the Chromium system libraries. A browser build that the

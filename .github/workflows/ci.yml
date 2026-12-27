@@ -284,6 +284,9 @@ jobs:
       - name: Mount pnpm store
         if: steps.filters.outputs.manifests == 'true'
         uses: ./.github/actions/pnpm-store
+        with:
+          archive: skip
+          archive_switch: ${{ vars.KWF_PNPM_STORE_ARCHIVE_SKIP }}
 
       - name: Install root dependencies
         if: steps.filters.outputs.manifests == 'true'
@@ -1505,6 +1508,9 @@ jobs:
       - name: Mount pnpm store
         if: ${{ steps.oxfmt_cache.outputs.hit != 'true' || steps.oxfmt_cache.outputs.bin == '' }}
         uses: ./.github/actions/pnpm-store
+        with:
+          archive: skip
+          archive_switch: ${{ vars.KWF_PNPM_STORE_ARCHIVE_SKIP }}
 
       # oxfmt is a root dev dependency; the workspace packages are not needed.
       - name: Install dependencies
@@ -1611,6 +1617,9 @@ jobs:
 
       - name: Mount pnpm store
         uses: ./.github/actions/pnpm-store
+        with:
+          archive: skip
+          archive_switch: ${{ vars.KWF_PNPM_STORE_ARCHIVE_SKIP }}
 
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
@@ -2165,6 +2174,9 @@ jobs:
 
       - name: Mount pnpm store
         uses: ./.github/actions/pnpm-store
+        with:
+          archive: skip
+          archive_switch: ${{ vars.KWF_PNPM_STORE_ARCHIVE_SKIP }}
 
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
@@ -3747,6 +3759,9 @@ jobs:
 
       - name: Mount pnpm store
         uses: ./.github/actions/pnpm-store
+        with:
+          archive: skip
+          archive_switch: ${{ vars.KWF_PNPM_STORE_ARCHIVE_SKIP }}
 
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
@@ -3890,6 +3905,9 @@ jobs:
       - name: Mount pnpm store (warm)
         if: ${{ startsWith(runner.name, 'kwf-spot-') && (matrix.workspace.name != 'kilo-extension' || github.event_name == 'merge_group') && steps.check_cache.outputs.cache-hit != 'true' }}
         uses: ./.github/actions/pnpm-store
+        with:
+          archive: ${{ matrix.workspace.fast == true && 'skip' || 'restore' }}
+          archive_switch: ${{ vars.KWF_PNPM_STORE_ARCHIVE_SKIP }}
 
       - name: Setup pnpm
         if: ${{ (!startsWith(runner.name, 'kwf-spot-') || matrix.workspace.name != 'kilo-extension' || github.event_name == 'merge_group') && steps.check_cache.outputs.cache-hit != 'true' }}

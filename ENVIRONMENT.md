@@ -970,6 +970,7 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `KWF_FAST_RUNNER_LABEL` | `github:repo` | — | `kwf-ss-fast-16vcpu` | Dedicated fast-lane scale set runner label for sidecar-free merge_group/main gate and aggregator jobs ('disabled' falls back to KWF_WARM_RUNNER_LABEL). |
 | `KWF_IOS_UPLOAD_SERVICE_ACCOUNT` | `github:repo` | — | `kwf-explorer-ios-upload@kilocode.iam.gserviceaccount.com` | Google service account used by the KWF iOS upload workflow. |
 | `KWF_IOS_WORKLOAD_IDENTITY_PROVIDER` | `github:repo` | — | `projects/1000529458754/locations/global/workloadIdentityPools…` | Workload Identity Provider resource for KWF iOS uploads. |
+| `KWF_PNPM_STORE_ARCHIVE_SKIP` | `github:repo` | — | `true` | Jobs that opt into archive skip install from the registry into an empty store instead of restoring the pnpm store archive ('false' restores the archive as before). |
 | `KWF_PR_FAST_RUNNER_LABEL` | `github:repo` | — | `kwf-ss-pr-fast-16vcpu` | Dedicated fast-lane scale set runner label for sidecar-free same-repo PR gate and aggregator jobs ('disabled' falls back to KWF_PR_WARM_RUNNER_LABEL). |
 | `KWF_PR_WARM_RUNNER_LABEL` | `github:repo` | — | `kwf-ss-pr-warm-16vcpu` | Warm 16-vCPU scale set runner label for same-repo PR CI jobs ('disabled' falls back to Blacksmith). |
 | `KWF_WARM_RUNNER_LABEL` | `github:repo` | — | `kwf-ss-warm-16vcpu` | Warm 16-vCPU scale set runner label for merge_group and main CI jobs. |

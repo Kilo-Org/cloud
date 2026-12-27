@@ -125,6 +125,9 @@ jobs:
 
       - name: Mount pnpm store
         uses: ./.github/actions/pnpm-store
+        with:
+          archive: skip
+          archive_switch: ${{ vars.KWF_PNPM_STORE_ARCHIVE_SKIP }}
 
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0

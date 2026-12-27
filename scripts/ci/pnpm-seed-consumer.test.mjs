@@ -290,7 +290,9 @@ test('a symlinked or unwritable store selects the legacy path', async t => {
   rmSync(paths.store);
   mkdirSync(paths.store);
   chmodSync(paths.store, 0o555);
-  t.after(() => chmodSync(paths.store, 0o755));
+  t.after(() => {
+    if (existsSync(paths.store)) chmodSync(paths.store, 0o755);
+  });
   outputs = runProbe(t, paths);
   assert.equal(outputs.source, 'legacy');
   assert.equal(outputs.reason, 'not-writable');
@@ -354,7 +356,9 @@ test('configure keeps the workspace store refresh on a main archive miss', async
   });
   assert.match(result.stdout, /^pnpm-store: source=legacy reason=main-cache-miss$/m);
   assert.ok(
-    result.envFile.includes(`pnpm_config_store_dir=${join(result.workspace, 'node_modules/.pnpm-store')}`)
+    result.envFile.includes(
+      `pnpm_config_store_dir=${join(result.workspace, 'node_modules/.pnpm-store')}`
+    )
   );
   assert.ok(!result.envFile.includes(paths.store));
 });

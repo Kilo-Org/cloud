@@ -2048,6 +2048,292 @@ describe('uts.apply_subject_operation', () => {
     expect(await accountRow(accountId)).toBeNull();
   });
 
+  it('erases retained and live children on account deletion', async () => {
+    const accountId = await insertAccount(owner);
+    const browserSessionId = await insertBrowserSession(owner, accountId);
+    await owner.query(
+      `INSERT INTO uts.known_devices (account_id, device_key, first_seen_at, last_seen_at)
+       VALUES ($1, $2, now(), now())`,
+      [accountId, randomBytes(32)]
+    );
+    await owner.query(
+      `INSERT INTO uts.known_networks (account_id, network_key, first_seen_at, last_seen_at)
+       VALUES ($1, 'as64512', now(), now())`,
+      [accountId]
+    );
+    const notice = await owner.query<{ id: string }>(
+      `INSERT INTO uts.notices (account_id, kind)
+       VALUES ($1, 'sessions_revoked')
+       RETURNING id`,
+      [accountId]
+    );
+    const signIn = await owner.query<{ id: string }>(
+      `INSERT INTO uts.sign_ins (account_id, session_kind, amr, new_device, new_network)
+       VALUES ($1, 'browser', '{oauth}', false, false)
+       RETURNING id`,
+      [accountId]
+    );
+    const emailCode = await owner.query<{ id: string }>(
+      `INSERT INTO uts.email_codes (purpose, email_hash, account_id, code_hash, expires_at, address)
+       VALUES ('tier_a', $2, $1, $3, now() + interval '5 minutes', 'new')
+       RETURNING id`,
+      [accountId, randomBytes(32), randomBytes(32)]
+    );
+    const confirmation = await owner.query<{ id: string }>(
+      `INSERT INTO uts.secret_crud_confirmations
+         (account_id, browser_session_id, action, request_id, nonce, target, challenge_hash, expires_at)
+       VALUES ($1, $2, 'secret_crud_approve', $3, 'nonce-erasure', 'folder/key', $4,
+         now() + interval '4 minutes')
+       RETURNING id`,
+      [accountId, browserSessionId, randomUUID(), randomBytes(32)]
+    );
+    const rootId = randomUUID();
+    const runId = randomUUID();
+    const scope = 'cloud-agent-next:discord.session.launch';
+    await owner.query(
+      `INSERT INTO uts.workflow_grants
+         (id, account_id, purpose, requesting_workload, client_id, allowed_scopes)
+       VALUES ($1, $2, 'discord-bot', 'web', 'kilo-web', ARRAY[$3::text])`,
+      [rootId, accountId, scope]
+    );
+    await owner.query(
+      `INSERT INTO uts.work_sources (grant_id, environment, kind, audience, target, principal)
+       VALUES ($1, 'development', 'installation', 'discord', 'fixture-installation', 'session')`,
+      [rootId]
+    );
+    await owner.query(
+      `INSERT INTO uts.bot_runtime_delegations (id, environment, work_grant_id, launch_scope,
+         launch_issued_at, launch_kid, deadline, pepper_generation, pepper_tag)
+       VALUES ($1, 'development', $2, $3, now(), 'fixture-kid', now() + interval '30 seconds', 1, $4)`,
+      [runId, rootId, scope, randomBytes(32)]
+    );
+    await owner.query(
+      `INSERT INTO uts.discord_run_streams (run_id, kilo_session_id, payer_id)
+       VALUES ($1, 'fixture-session', $2)`,
+      [runId, accountId]
+    );
+    const ticketHash = randomBytes(32);
+    await owner.query(
+      `INSERT INTO uts.discord_run_stream_tickets (ticket_hash, run_id, expires_at)
+       VALUES ($1, $2, now() + interval '30 seconds')`,
+      [ticketHash, runId]
+    );
+
+    const consumedCodeHash = randomBytes(32);
+    await owner.query(
+      `INSERT INTO uts.authorization_codes
+         (code_hash, client_id, client_kind, account_id, browser_session_id, redirect_uri,
+           scopes, code_challenge, dpop_jkt, auth_time, amr, expires_at, status, consumed_at,
+           grant_id)
+       VALUES ($1, 'kilo-cli', 'first_party', $2, $3, 'https://example.test/callback',
+         '{gateway:models.read}', $4, $5, now(), '{passkey}', now() + interval '60 seconds',
+         'consumed', now(), $6)`,
+      [
+        consumedCodeHash,
+        accountId,
+        browserSessionId,
+        randomBytes(32).toString('base64url'),
+        randomBytes(32),
+        randomUUID(),
+      ]
+    );
+    const flowState = randomBytes(32);
+    await owner.query(
+      `INSERT INTO uts.sign_in_flows
+         (state_hash, provider, binder_hash, intent, link_session_id, gate_pass_id, return_to,
+           expires_at)
+       VALUES ($1, 'google', $2, 'link', $3, $4, '/', now() + interval '5 minutes')`,
+      [
+        flowState,
+        randomBytes(32),
+        browserSessionId,
+        await insertGatePass(owner, accountId, 'pat_create', browserSessionId),
+      ]
+    );
+    const thirdPartyClientId = `https://example.test/${randomUUID()}`;
+    await owner.query(
+      `INSERT INTO uts.third_party_clients (client_id, client_name, redirect_uris, document,
+         fetched_at, cache_expires_at)
+       VALUES ($1, 'Test client', '{https://example.test/callback}', '{}', now(),
+         now() + interval '1 day')`,
+      [thirdPartyClientId]
+    );
+    const consent = await owner.query<{ id: string }>(
+      `INSERT INTO uts.third_party_consents (account_id, client_id, scopes, gate_pass_id)
+       VALUES ($1, $2, '{uts:probe.read}', $3) RETURNING id`,
+      [
+        accountId,
+        thirdPartyClientId,
+        await insertGatePass(owner, accountId, 'third_party_approve', browserSessionId),
+      ]
+    );
+    const family = await owner.query<{ id: string }>(
+      `INSERT INTO uts.third_party_grant_families (account_id, client_id, consent_id, scopes,
+         auth_time, amr, expires_at)
+       VALUES ($1, $2, $3, '{uts:probe.read}', now(), '{oauth}', now() + interval '90 days')
+       RETURNING id`,
+      [accountId, thirdPartyClientId, consent.rows[0].id]
+    );
+    const refreshTokenHash = randomBytes(32);
+    await owner.query(
+      `INSERT INTO uts.third_party_refresh_tokens (family_id, token_hash, idle_expires_at)
+       VALUES ($1, $2, now() + interval '1 day')`,
+      [family.rows[0].id, refreshTokenHash]
+    );
+    const sidebarGrantId = randomUUID();
+    const sidebarAuthorizationId = randomUUID();
+    await owner.query(
+      `INSERT INTO uts.workspace_sidebar_grants
+         (id, authorization_id, account_id, browser_session_id, subject_issued_at, subject_kid,
+           parent_binding, expires_at)
+       VALUES ($1, $2, $3, $4, now(), 'fixture-kid', $5, now() + interval '10 minutes')`,
+      [
+        sidebarGrantId,
+        sidebarAuthorizationId,
+        accountId,
+        browserSessionId,
+        {
+          grantId: sidebarGrantId,
+          authorizationId: sidebarAuthorizationId,
+          workspaceSessionId: `workspace_${randomUUID()}`,
+          worktreeId: `worktree_${randomUUID()}`,
+          ownerId: accountId,
+          organizationId: null,
+          deadline: Math.floor(Date.now() / 1000) + 600,
+        },
+      ]
+    );
+    const worktreeGrantId = randomUUID();
+    const worktreeDestination = {
+      grantId: worktreeGrantId,
+      destinationSessionId: `workspace_${randomUUID()}`,
+      destinationKiloSessionId: 'ses_destination',
+      ownerId: accountId,
+      organizationId: null,
+    };
+    await owner.query(
+      `INSERT INTO uts.worktree_runtime_grants
+         (id, account_id, browser_session_id, subject_issued_at, subject_kid, destination,
+           binding, issued_at, deadline)
+       VALUES ($1, $2, $3, now(), 'fixture-kid', $4, $5, now() - interval '25 hours',
+         now() + interval '10 minutes')`,
+      [
+        worktreeGrantId,
+        accountId,
+        browserSessionId,
+        worktreeDestination,
+        {
+          ...worktreeDestination,
+          sourceSessionId: `workspace_${randomUUID()}`,
+          sourceKiloSessionId: 'ses_source',
+          worktreeId: `worktree_${randomUUID()}`,
+          operationKey: randomUUID(),
+          allocationId: 'allocation',
+          payer: { type: 'personal', userId: accountId },
+        },
+      ]
+    );
+
+    const directDeletes: [string, unknown[]][] = [
+      ['DELETE FROM uts.known_devices WHERE account_id = $1', [accountId]],
+      ['DELETE FROM uts.known_networks WHERE account_id = $1', [accountId]],
+      ['DELETE FROM uts.notices WHERE id = $1', [notice.rows[0].id]],
+      ['DELETE FROM uts.sign_ins WHERE id = $1', [signIn.rows[0].id]],
+      ['DELETE FROM uts.email_codes WHERE id = $1', [emailCode.rows[0].id]],
+      ['DELETE FROM uts.secret_crud_confirmations WHERE id = $1', [confirmation.rows[0].id]],
+      ['DELETE FROM uts.bot_runtime_delegations WHERE id = $1', [runId]],
+      ['DELETE FROM uts.discord_run_stream_tickets WHERE ticket_hash = $1', [ticketHash]],
+      ['DELETE FROM uts.authorization_codes WHERE code_hash = $1', [consumedCodeHash]],
+      ['DELETE FROM uts.sign_in_flows WHERE state_hash = $1', [flowState]],
+      ['DELETE FROM uts.third_party_refresh_tokens WHERE token_hash = $1', [refreshTokenHash]],
+      ['DELETE FROM uts.workspace_sidebar_grants WHERE id = $1', [sidebarGrantId]],
+      ['DELETE FROM uts.worktree_runtime_grants WHERE id = $1', [worktreeGrantId]],
+    ];
+    for (const [statement, params] of directDeletes) {
+      expect(await sqlStateOf(() => app.query(statement, params))).toBe('23514');
+    }
+
+    // Deleting dependent rows from a trigger running as the app login exercises the depth>0
+    // path that keeps nested deletes from being mistaken for direct app deletes.
+    await owner.query(`
+      CREATE FUNCTION uts.test_erase_account_children() RETURNS trigger
+      LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+      BEGIN
+        DELETE FROM uts.discord_run_stream_tickets
+        WHERE run_id IN (
+          SELECT id FROM uts.bot_runtime_delegations
+          WHERE work_grant_id IN (
+            SELECT id FROM uts.workflow_grants WHERE account_id = OLD.id
+          )
+        );
+        DELETE FROM uts.bot_runtime_delegations
+        WHERE work_grant_id IN (
+          SELECT id FROM uts.workflow_grants WHERE account_id = OLD.id
+        );
+        DELETE FROM uts.authorization_codes WHERE account_id = OLD.id;
+        DELETE FROM uts.sign_in_flows
+        WHERE link_session_id IN (
+          SELECT id FROM uts.browser_sessions WHERE account_id = OLD.id
+        );
+        DELETE FROM uts.workspace_sidebar_grants WHERE account_id = OLD.id;
+        DELETE FROM uts.worktree_runtime_grants WHERE account_id = OLD.id;
+        DELETE FROM uts.secret_crud_confirmations WHERE account_id = OLD.id;
+        DELETE FROM uts.email_codes WHERE account_id = OLD.id;
+        DELETE FROM uts.sign_ins WHERE account_id = OLD.id;
+        DELETE FROM uts.notices WHERE account_id = OLD.id;
+        DELETE FROM uts.known_networks WHERE account_id = OLD.id;
+        DELETE FROM uts.known_devices WHERE account_id = OLD.id;
+        RETURN OLD;
+      END
+      $$
+    `);
+    await owner.query(`
+      CREATE TRIGGER test_erase_account_children
+      BEFORE DELETE ON uts.accounts FOR EACH ROW
+      EXECUTE FUNCTION uts.test_erase_account_children()
+    `);
+    let deleted;
+    try {
+      deleted = await operation('revoke', accountId, 'account_deleted', 1);
+    } finally {
+      await owner.query('DROP TRIGGER test_erase_account_children ON uts.accounts');
+      await owner.query('DROP FUNCTION uts.test_erase_account_children()');
+    }
+    if (deleted.outcome !== 'applied') throw new Error(`deletion answered ${deleted.outcome}`);
+    expect(await accountRow(accountId)).toBeNull();
+    expect(
+      (
+        await owner.query(
+          'SELECT operation, reason FROM uts.subject_tombstones WHERE subject = $1',
+          [accountId]
+        )
+      ).rows
+    ).toEqual([{ operation: 'revoke', reason: 'account_deleted' }]);
+    for (const kind of ['subject', 'blocked_account'] as const) {
+      const entry = deleted.feedEntries.find(item => item.kind === kind && item.id === accountId);
+      expect(entry?.expiresAt).toBe((entry?.revokedAt ?? 0) + 24 * 3_600_000);
+    }
+
+    const remaining: [string, unknown[]][] = [
+      ['SELECT 1 FROM uts.known_devices WHERE account_id = $1', [accountId]],
+      ['SELECT 1 FROM uts.known_networks WHERE account_id = $1', [accountId]],
+      ['SELECT 1 FROM uts.notices WHERE account_id = $1', [accountId]],
+      ['SELECT 1 FROM uts.sign_ins WHERE account_id = $1', [accountId]],
+      ['SELECT 1 FROM uts.email_codes WHERE account_id = $1', [accountId]],
+      ['SELECT 1 FROM uts.secret_crud_confirmations WHERE account_id = $1', [accountId]],
+      ['SELECT 1 FROM uts.bot_runtime_delegations WHERE id = $1', [runId]],
+      ['SELECT 1 FROM uts.discord_run_stream_tickets WHERE ticket_hash = $1', [ticketHash]],
+      ['SELECT 1 FROM uts.authorization_codes WHERE code_hash = $1', [consumedCodeHash]],
+      ['SELECT 1 FROM uts.sign_in_flows WHERE state_hash = $1', [flowState]],
+      ['SELECT 1 FROM uts.third_party_refresh_tokens WHERE token_hash = $1', [refreshTokenHash]],
+      ['SELECT 1 FROM uts.workspace_sidebar_grants WHERE id = $1', [sidebarGrantId]],
+      ['SELECT 1 FROM uts.worktree_runtime_grants WHERE id = $1', [worktreeGrantId]],
+    ];
+    for (const [statement, params] of remaining) {
+      expect((await owner.query(statement, params)).rowCount).toBe(0);
+    }
+  });
+
   it('only publishes live third-party credentials on account deletion', async () => {
     const accountId = await insertAccount(owner);
     const { browser, family: live } = await credentials(accountId);

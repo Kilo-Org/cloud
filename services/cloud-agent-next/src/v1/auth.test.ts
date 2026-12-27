@@ -62,13 +62,22 @@ function yieldEventLoop(): Promise<void> {
 
 async function waitForTimeout(
   delayMs: number,
-  spy: { mock: { calls: readonly unknown[][] } }
+  spy: { mock: { calls: readonly unknown[][] } },
+  timeoutMs = 2_500
 ): Promise<void> {
-  for (let attempt = 0; attempt < 2_000; attempt += 1) {
+  // The work before the timer includes real WebCrypto hashing, which fake
+  // timers do not advance. Wait on the real clock instead of a fixed number of
+  // event-loop turns so a loaded runner cannot exhaust the loop before the
+  // timer is scheduled. `vi.getRealSystemTime()` stays on Date.now even while
+  // fake timers are installed, and the deadline stays well below both the
+  // Vitest default and configured test timeouts so a missing timer surfaces its
+  // own diagnostic instead of hanging until the test runner kills it.
+  const deadline = vi.getRealSystemTime() + timeoutMs;
+  while (vi.getRealSystemTime() < deadline) {
     if (spy.mock.calls.some(call => call[1] === delayMs)) return;
     await yieldEventLoop();
   }
-  throw new Error(`Timed out waiting for a ${delayMs} ms timer`);
+  throw new Error(`Timed out after ${timeoutMs} ms waiting for a ${delayMs} ms timer`);
 }
 
 function observe<T>(promise: Promise<T>) {
@@ -314,6 +323,21 @@ describe('the /v1 UTS trust sources', () => {
 });
 
 describe('the /v1 PAT lookup deadline', () => {
+  it('fails its timer wait helper instead of hanging when fake timers never schedule the timer', async () => {
+    vi.useFakeTimers({
+      toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'],
+      now: Date.now(),
+    });
+    try {
+      const spy = { mock: { calls: [] as unknown[][] } };
+      await expect(waitForTimeout(STS_MINT_BATCH_WINDOW_MS, spy, 20)).rejects.toThrow(
+        `Timed out after 20 ms waiting for a ${STS_MINT_BATCH_WINDOW_MS} ms timer`
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('aborts a stalled STS token read at the lookup deadline and ignores a token minted at 4,600 ms', async () => {
     vi.useFakeTimers({
       toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'],

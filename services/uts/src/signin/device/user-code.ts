@@ -11,9 +11,11 @@ import type { UtsSecrets } from '../../secrets';
  */
 export const USER_CODE_ALPHABET = 'BCDFGHJKLMNPQRSTVWXZ';
 export const USER_CODE_LENGTH = 8;
+export const USER_CODE_GROUP_SIZE = 4;
 
 const ALPHABET = USER_CODE_ALPHABET;
 const LENGTH = USER_CODE_LENGTH;
+const GROUP_SIZE = USER_CODE_GROUP_SIZE;
 
 const KeySchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 
@@ -42,7 +44,7 @@ export function normalizeUserCode(input: string): string | null {
 
 /** `XXXX-XXXX`, as the device shows it. */
 export function formatUserCode(normalized: string): string {
-  return `${normalized.slice(0, 4)}-${normalized.slice(4)}`;
+  return `${normalized.slice(0, GROUP_SIZE)}-${normalized.slice(GROUP_SIZE)}`;
 }
 
 export type UserCodeKey = CryptoKey;

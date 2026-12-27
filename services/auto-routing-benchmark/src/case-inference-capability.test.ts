@@ -4,6 +4,8 @@ import { describe, expect, it } from 'vitest';
 import {
   BENCHMARK_CASE_CAPABILITY_TTL_MS,
   BENCHMARK_CASE_HEADER,
+  BenchmarkCaseResultClaimSchema,
+  benchmarkCaseResultCapabilityParts,
   issueCaseInferenceCapability,
   verifyCaseInferenceCapability,
 } from './case-inference-capability';
@@ -32,6 +34,40 @@ async function signedHeaders(signingSecret = splitSecret) {
     [BENCHMARK_CASE_HEADER]: issued.invocationHeader,
   });
 }
+
+describe('benchmark result claim schema', () => {
+  it('preserves the encoded claim key order and capability parts', () => {
+    const claim = {
+      runId: 'run-1',
+      model: 'vendor/model',
+      variant: 'high',
+      rep: 0,
+      caseId: 'case-1',
+      token: 'claim-token',
+      attemptStartedAt: 1_800_000_000_000,
+    };
+    const parsed = BenchmarkCaseResultClaimSchema.parse(claim);
+    expect(Object.keys(parsed)).toEqual([
+      'runId',
+      'model',
+      'variant',
+      'rep',
+      'caseId',
+      'token',
+      'attemptStartedAt',
+    ]);
+    expect(benchmarkCaseResultCapabilityParts(parsed)).toEqual([
+      'run-1',
+      'vendor/model',
+      'high',
+      '0',
+      'case-1',
+      'claim-token',
+      '1800000000000',
+    ]);
+    expect(JSON.stringify(parsed)).toBe(JSON.stringify(claim));
+  });
+});
 
 describe('benchmark inference capability', () => {
   it('authenticates the exact launched generation until its deadline', async () => {

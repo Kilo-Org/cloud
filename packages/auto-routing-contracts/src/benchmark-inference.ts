@@ -93,8 +93,10 @@ export const BenchmarkCaseIdentitySchema = z.object({
   repetition: z.int().nonnegative(),
 });
 
-export const BenchmarkCaseInvocationSchema = BenchmarkCaseIdentitySchema.extend({
+export const BenchmarkCaseInvocationSchema = z.object({
+  // The encoded header and capability parts preserve the original field order.
   engineIdentity: z.string().min(1).max(128),
+  ...BenchmarkCaseIdentitySchema.shape,
   generation: z.int().positive(),
   startedAt: z.int().positive(),
 });

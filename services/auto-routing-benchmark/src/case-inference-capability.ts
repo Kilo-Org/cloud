@@ -91,10 +91,17 @@ export async function verifyCaseInferenceCapability(
   return null;
 }
 
-export const BenchmarkCaseResultClaimSchema = BenchmarkCaseIdentitySchema.omit({
-  repetition: true,
-}).extend({
-  rep: BenchmarkCaseIdentitySchema.shape.repetition,
+const { runId, model, variant, caseId, repetition, ...extraIdentityShape } =
+  BenchmarkCaseIdentitySchema.shape;
+
+export const BenchmarkCaseResultClaimSchema = z.object({
+  // The encoded header preserves the original field order for stored claims.
+  runId,
+  model,
+  variant,
+  rep: repetition,
+  caseId,
+  ...extraIdentityShape,
   token: z.string().min(1).max(4096),
   attemptStartedAt: z.int().nonnegative(),
 });

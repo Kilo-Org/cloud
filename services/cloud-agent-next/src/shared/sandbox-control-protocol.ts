@@ -1,5 +1,6 @@
 import { CONTROL_PLANE_BRANCH_MODES } from './branch-selection';
 import { cloudAgentWorktreeIdSchema, sessionIdSchema } from './kilo-session-id';
+import { MAX_GIT_BRANCH_LENGTH } from './git-branch';
 import { environmentSetupCommandCountSchema, setupCommandsSchema } from './setup-script';
 import * as mcpLimits from './prepare-session-limits';
 import {
@@ -156,12 +157,12 @@ const sessionAttachEnvSchema = z
  * auto-commit main/master guard does not treat an observed switch as consent.
  */
 export const branchSelectionFields = {
-  branch: z.string().min(1).max(256).optional(),
-  requestedBranch: z.string().min(1).max(256).optional(),
+  branch: z.string().min(1).max(MAX_GIT_BRANCH_LENGTH).optional(),
+  requestedBranch: z.string().min(1).max(MAX_GIT_BRANCH_LENGTH).optional(),
   /** `working`: the generated branch; `default`: the repository default; `observed`: the branch the agent switched to. */
   branchMode: z.enum(CONTROL_PLANE_BRANCH_MODES).optional(),
   /** Stacked workspace base branch, when the session starts from one. */
-  baseBranch: z.string().min(1).max(256).optional(),
+  baseBranch: z.string().min(1).max(MAX_GIT_BRANCH_LENGTH).optional(),
   baseSha: z
     .string()
     .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/)

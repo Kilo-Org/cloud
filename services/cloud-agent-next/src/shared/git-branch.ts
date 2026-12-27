@@ -1,5 +1,12 @@
 import { z } from 'zod';
 
+/**
+ * Mirrors `MAX_GIT_BRANCH_LENGTH` from `@kilocode/session-ingest-contracts` for
+ * the isolated wrapper build, which cannot resolve that package.
+ * `git-branch-max-length.parity.test.ts` keeps the two values equal.
+ */
+export const MAX_GIT_BRANCH_LENGTH = 256;
+
 export const GITHUB_PULL_REF_PATTERN = /^refs\/pull\/\d+\/head$/;
 export const GITLAB_MR_REF_PATTERN = /^refs\/merge-requests\/\d+\/head$/;
 

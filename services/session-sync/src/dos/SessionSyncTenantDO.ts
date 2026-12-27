@@ -18,6 +18,7 @@ import {
 import type { Env } from '../env';
 import {
   LIMITS,
+  createdSessionListInputSchema,
   fail,
   ok,
   sessionIDSchema,
@@ -245,18 +246,7 @@ export class SessionSyncTenantDO extends DurableObject<Env> {
   }
 
   async listCreatedSessions(input: unknown) {
-    const parsed = z
-      .strictObject({
-        tenant: tenantSchema.optional(),
-        limit: z.number().int().min(1).max(100),
-        before: z
-          .strictObject({
-            createdAt: z.number().int().nonnegative(),
-            target: z.string().max(2048),
-          })
-          .optional(),
-      })
-      .safeParse(input);
+    const parsed = createdSessionListInputSchema.safeParse(input);
     if (!parsed.success) return fail('invalid_request', 'Invalid session list page');
     if (this.db.select().from(userErasure).get()) {
       return ok({ items: [], next: null });

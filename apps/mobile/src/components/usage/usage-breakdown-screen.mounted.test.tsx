@@ -624,6 +624,38 @@ describe('UsageBreakdownScreen connected export and scope', () => {
     loaded.unmount();
   });
 
+  it('loads all-usage breakdown without waiting for memberships to settle', async () => {
+    const initial: UsageBreakdownParams = {
+      range: '30d',
+      dimension: 'model',
+      filters: clearUsageFilters(),
+      scope: 'all-usage',
+    };
+
+    personalOrganizations.data = undefined;
+    personalOrganizations.isLoading = true;
+    const pending = await renderWithProviders(
+      createElement(PersonalUsageBreakdownScreen, { initial })
+    );
+    expect(tableState.calls.at(-1)?.[0]).toEqual({ kind: 'personal', includeOrgs: true });
+    expect(pending.renderer.root.findAll(type('ActivityIndicator'))).toHaveLength(0);
+    expect(pending.renderer.root.findAll(type('QueryError'))).toHaveLength(0);
+    pending.unmount();
+
+    tableState.calls = [];
+    personalOrganizations.isLoading = false;
+    personalOrganizations.isError = true;
+    personalOrganizations.isFetching = true;
+    const failed = await renderWithProviders(
+      createElement(PersonalUsageBreakdownScreen, { initial })
+    );
+    expect(tableState.calls.at(-1)?.[0]).toEqual({ kind: 'personal', includeOrgs: true });
+    expect(personalOrganizations.refetch).not.toHaveBeenCalled();
+    expect(failed.renderer.root.findAll(type('ActivityIndicator'))).toHaveLength(0);
+    expect(failed.renderer.root.findAll(type('QueryError'))).toHaveLength(0);
+    failed.unmount();
+  });
+
   it('prefers cached memberships when a background membership refetch fails', async () => {
     const initial: UsageBreakdownParams = {
       range: '30d',

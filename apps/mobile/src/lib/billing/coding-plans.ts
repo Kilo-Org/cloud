@@ -7,6 +7,9 @@ import {
 } from '@kilocode/app-shared/commerce';
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 
+import { RTL_LANGUAGES, type SupportedLanguage } from '@/i18n/languages';
+import { isolateLtrBidiText } from '@/lib/bidi';
+import { formatNumber } from '@/lib/format';
 import { parseTimestamp } from '@/lib/utils';
 
 /** One owned Coding Plan subscription as returned by `codingPlans.listSubscriptions`. */
@@ -153,4 +156,215 @@ export function deriveCodingPlansListState({
   }
   const { live, ended } = partitionCodingPlanSubscriptions(data);
   return { kind: 'rows', live, ended, stale: isError };
+}
+
+/** One owned Coding Plan as returned by `codingPlans.getSubscriptionDetail`. */
+export type CodingPlanDetail =
+  inferRouterOutputs<MobileRouter>['codingPlans']['getSubscriptionDetail'];
+
+/** Provider-reported quota for one managed Coding Plan. */
+export type CodingPlanUsage = inferRouterOutputs<MobileRouter>['codingPlans']['getUsage'];
+
+/** One provider-reported quota window within a Coding Plan usage snapshot. */
+export type CodingPlanQuotaWindow = CodingPlanUsage['subscription']['windows'][number];
+
+/** One credit billing history row as returned by `codingPlans.getBillingHistory`. */
+export type CodingPlanBillingHistoryEntry =
+  inferRouterOutputs<MobileRouter>['codingPlans']['getBillingHistory']['entries'][number];
+
+/** The screen's one detail state: loading, first-load error, or the resolved plan. */
+export type CodingPlanDetailState =
+  | { readonly kind: 'loading' }
+  | { readonly kind: 'error' }
+  | { readonly kind: 'ready'; readonly subscription: CodingPlanDetail };
+
+export function deriveCodingPlanDetailState({
+  isPending,
+  data,
+}: Readonly<{
+  isPending: boolean;
+  data: CodingPlanDetail | undefined;
+}>): CodingPlanDetailState {
+  if (isPending) {
+    return { kind: 'loading' };
+  }
+  if (data === undefined) {
+    return { kind: 'error' };
+  }
+  return { kind: 'ready', subscription: data };
+}
+
+/** The quota section's content state: loading, error, empty, or provider windows. */
+export type CodingPlanUsageState =
+  | { readonly kind: 'loading' }
+  | { readonly kind: 'error' }
+  | { readonly kind: 'empty' }
+  | { readonly kind: 'windows'; readonly windows: readonly CodingPlanQuotaWindow[] };
+
+export function deriveCodingPlanUsageState({
+  isPending,
+  isError,
+  data,
+}: Readonly<{
+  isPending: boolean;
+  isError: boolean;
+  data: CodingPlanUsage | undefined;
+}>): CodingPlanUsageState {
+  if (isPending) {
+    return { kind: 'loading' };
+  }
+  if (isError || data === undefined) {
+    return { kind: 'error' };
+  }
+  const windows = data.subscription.windows;
+  if (windows.length === 0) {
+    return { kind: 'empty' };
+  }
+  return { kind: 'windows', windows };
+}
+
+/** The billing history section's content state, including later-page paging. */
+export type CodingPlanBillingHistoryState =
+  | { readonly kind: 'loading' }
+  | { readonly kind: 'error' }
+  | { readonly kind: 'empty'; readonly hasMore: boolean }
+  | {
+      readonly kind: 'entries';
+      readonly entries: readonly CodingPlanBillingHistoryEntry[];
+      readonly hasMore: boolean;
+      readonly isLoadingMore: boolean;
+      readonly isLoadMoreError: boolean;
+    };
+
+export function deriveCodingPlanBillingHistoryState({
+  entries,
+  isPending,
+  isError,
+  isFetchingNextPage,
+  isFetchNextPageError,
+  hasMore,
+}: Readonly<{
+  entries: readonly CodingPlanBillingHistoryEntry[];
+  isPending: boolean;
+  isError: boolean;
+  isFetchingNextPage: boolean;
+  isFetchNextPageError: boolean;
+  hasMore: boolean;
+}>): CodingPlanBillingHistoryState {
+  if (isPending && entries.length === 0) {
+    return { kind: 'loading' };
+  }
+  if (isError && entries.length === 0) {
+    return { kind: 'error' };
+  }
+  if (entries.length === 0) {
+    return { kind: 'empty', hasMore };
+  }
+  return {
+    kind: 'entries',
+    entries,
+    hasMore,
+    isLoadingMore: isFetchingNextPage,
+    isLoadMoreError: isFetchNextPageError,
+  };
+}
+
+/**
+ * Merge cursor-paginated billing history pages into one list. Entries are
+ * deduplicated by id while preserving the server's page and row ordering.
+ */
+export function mergeCodingPlanBillingHistoryEntries(
+  pages: readonly (readonly CodingPlanBillingHistoryEntry[])[]
+): CodingPlanBillingHistoryEntry[] {
+  const seen = new Set<string>();
+  const entries: CodingPlanBillingHistoryEntry[] = [];
+  for (const page of pages) {
+    for (const entry of page) {
+      if (!seen.has(entry.id)) {
+        seen.add(entry.id);
+        entries.push(entry);
+      }
+    }
+  }
+  return entries;
+}
+
+/** The low-quota threshold for a provider-reported remaining percentage. */
+const LOW_REMAINING_PERCENT_THRESHOLD = 10;
+
+/** Whether a quota window needs low-quota emphasis. */
+export function isCodingPlanQuotaLow(remainingPercent: number): boolean {
+  return remainingPercent <= LOW_REMAINING_PERCENT_THRESHOLD;
+}
+
+/** The used share of a quota window, clamped to a valid progress-bar value. */
+export function getCodingPlanQuotaDepletion(remainingPercent: number): number {
+  return Math.min(100, Math.max(0, 100 - remainingPercent));
+}
+
+export function formatCodingPlanRemainingPercent(remainingPercent: number, locale: string): string {
+  const formatted = formatNumber(remainingPercent, locale, { maximumFractionDigits: 2 });
+  return `${formatted}%`;
+}
+
+/** Whether a catalog locale reads right to left. */
+export function isCodingPlanRtlLocale(locale: string): boolean {
+  return RTL_LANGUAGES.has(locale.split('-')[0] as SupportedLanguage);
+}
+
+/** The locale's unit spelling for a quota window length, inflected for the count. */
+export function formatCodingPlanQuotaDuration(
+  period: CodingPlanQuotaWindow['period'],
+  locale: string
+): string {
+  return formatNumber(period.value, locale, {
+    style: 'unit',
+    unit: period.unit,
+    unitDisplay: 'long',
+  });
+}
+
+/** The translated price line, with an RTL base mark and an isolated LTR amount. */
+export function formatCodingPlanPrice(
+  amount: string,
+  locale: string,
+  {
+    days,
+    t,
+  }: Readonly<{
+    days: number;
+    t: (key: string, options: Record<string, string | number>) => string;
+  }>
+): string {
+  const label = (displayAmount: string) =>
+    days === 30
+      ? t('codingPlans.priceMonthly', { amount: displayAmount })
+      : t('codingPlans.priceForDays', { amount: displayAmount, days });
+  return isCodingPlanRtlLocale(locale)
+    ? `\u200F${label(isolateLtrBidiText(amount))}`
+    : label(amount);
+}
+
+const CODING_PLAN_SUBSCRIPTION_ID =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Normalize the route's subscription id. Missing, repeated, or malformed values
+ * return null so the screen can render a safe error state without issuing a read.
+ */
+function singleSubscriptionIdParam(value: string | readonly string[] | undefined): string | null {
+  if (Array.isArray(value)) {
+    return value.length === 1 ? (value[0] ?? null) : null;
+  }
+  return (value as string | undefined) ?? null;
+}
+
+export function normalizeCodingPlanSubscriptionId(
+  value: string | readonly string[] | undefined
+): string | null {
+  const candidate = singleSubscriptionIdParam(value);
+  if (candidate === null || !CODING_PLAN_SUBSCRIPTION_ID.test(candidate)) {
+    return null;
+  }
+  return candidate;
 }

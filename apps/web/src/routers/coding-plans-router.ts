@@ -776,6 +776,7 @@ export const codingPlansRouter = createTRPCRouter({
   }),
 
   getSubscriptionDetail: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
     .input(z.object({ subscriptionId: SubscriptionIdSchema }))
     .query(async ({ input, ctx }) => {
       assertSignedOrganizationScope(ctx, undefined);
@@ -808,6 +809,7 @@ export const codingPlansRouter = createTRPCRouter({
     }),
 
   getBillingHistory: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
     .input(BillingHistoryInputSchema)
     .output(billingHistoryResponseSchema)
     .query(async ({ input, ctx }) => {

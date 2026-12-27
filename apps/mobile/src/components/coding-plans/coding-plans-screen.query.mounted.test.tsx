@@ -16,6 +16,9 @@ const state = vi.hoisted(() => ({
   foregroundRefresh: vi.fn(),
 }));
 
+const router = vi.hoisted(() => ({ push: vi.fn() }));
+
+vi.mock('expo-router', () => ({ useRouter: () => router }));
 vi.mock('react-native', () => ({ View: 'View' }));
 vi.mock('@/components/screen-header', () => ({ ScreenHeader: 'ScreenHeader' }));
 vi.mock('@/components/tab-screen', () => ({ TabScreenScrollView: 'TabScreenScrollView' }));
@@ -45,8 +48,13 @@ vi.mock('@/components/ui/section', () => ({
     ),
 }));
 vi.mock('@/components/ui/row-frame', () => ({
-  RowFrame: (props: { children?: ReactNode; footer?: ReactNode }) =>
-    createElement('RowFrame', null, props.children ?? null, props.footer ?? null),
+  RowFrame: (props: { children?: ReactNode; footer?: ReactNode; onPress?: () => void }) =>
+    createElement(
+      'RowFrame',
+      { onPress: props.onPress },
+      props.children ?? null,
+      props.footer ?? null
+    ),
 }));
 vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
@@ -88,6 +96,7 @@ afterEach(() => {
   state.connectivity = 'online';
   state.list.mockReset();
   state.foregroundRefresh.mockReset();
+  router.push.mockReset();
 });
 
 describe('CodingPlansScreen mounted query wiring', () => {
@@ -126,6 +135,14 @@ describe('CodingPlansScreen mounted query wiring', () => {
     expect(rendered).toContain('MiniMax Token Plan Live');
     expect(rendered).toContain('MiniMax Token Plan Ended');
     expect(view.renderer.root.findAllByType('QueryError')).toHaveLength(0);
+
+    const rows = view.renderer.root.findAllByType('RowFrame');
+    act(() => {
+      (rows[0]?.props.onPress as (() => void) | undefined)?.();
+    });
+    expect(router.push).toHaveBeenCalledWith(
+      '/(app)/(tabs)/(3_profile)/coding-plan-detail?subscriptionId=sub-live'
+    );
   });
 
   it('omits the Ended plans section when only live subscriptions exist', async () => {

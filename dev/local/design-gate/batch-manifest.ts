@@ -456,6 +456,7 @@ const DEV_ROUTES: readonly (readonly [RegExp, string, 'self'?])[] = [
   [/^dev\/usage-scope-fixture\//, '(auth)/usage-scope-fixture'],
   [/^dev\/usage-breakdowns-fixture\//, '(auth)/usage-breakdowns-fixture'],
   [/^dev\/org-auto-routing-fixture\//, '(auth)/org-auto-routing-fixture'],
+  [/^dev\/coding-plan-detail-fixture\//, '(auth)/coding-plan-detail-fixture'],
 ];
 
 export function linkSegments(link: string): string[] {

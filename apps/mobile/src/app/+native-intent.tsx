@@ -350,6 +350,10 @@ export function redirectSystemPath({
       }
       return `/(auth)/coding-plans-fixture${query ? `?${query}` : ''}`;
     }
+    // Dev-only Coding Plan detail states (`kiloapp:///dev/coding-plan-detail-fixture/<state>`).
+    const detailFixture = /dev\/coding-plan-detail-fixture\/([a-z-]+)\/?(?:[?#].*)?$/.exec(path);
+    // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
+    if (detailFixture) return `/(auth)/coding-plan-detail-fixture?state=${detailFixture[1]}`;
     // Dev-only usage dimension filters (`kiloapp:///dev/usage-filters-fixture/<state>`):
     // each link opens the filtered bar or one filter-sheet data state.
     const usageFiltersFixture =

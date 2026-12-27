@@ -1,4 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
+import { type Href, useRouter } from 'expo-router';
 import { type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
@@ -26,6 +27,7 @@ import {
   codingPlanStatusLabelKey,
   type CodingPlanSubscription,
   deriveCodingPlansListState,
+  formatCodingPlanPrice,
   getCodingPlanBillingDate,
   getCodingPlanDisplayStatus,
 } from '@/lib/billing/coding-plans';
@@ -55,7 +57,23 @@ const STATUS_BADGE_TEXT_CLASS = {
   canceled: 'text-muted-foreground',
 } satisfies Record<CodingPlanDisplayStatus, string>;
 
-function CodingPlanRow({ subscription }: Readonly<{ subscription: CodingPlanSubscription }>) {
+function codingPlanDetailHref(subscriptionId: string): Href {
+  return `/(app)/(tabs)/(3_profile)/coding-plan-detail?subscriptionId=${encodeURIComponent(subscriptionId)}` as Href;
+}
+
+function subscriptionPressHandler(
+  onSelect: (subscriptionId: string) => void,
+  subscriptionId: string
+): () => void {
+  return () => {
+    onSelect(subscriptionId);
+  };
+}
+
+function CodingPlanRow({
+  subscription,
+  onPress,
+}: Readonly<{ subscription: CodingPlanSubscription; onPress?: () => void }>) {
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
   const status = getCodingPlanDisplayStatus(subscription);
@@ -64,10 +82,10 @@ function CodingPlanRow({ subscription }: Readonly<{ subscription: CodingPlanSubs
     minimumFractionDigits: Number.isInteger(subscription.costKiloCredits) ? 0 : 2,
     maximumFractionDigits: 2,
   });
-  const price =
-    subscription.billingPeriodDays === 30
-      ? t('codingPlans.priceMonthly', { amount })
-      : t('codingPlans.priceForDays', { amount, days: subscription.billingPeriodDays });
+  const price = formatCodingPlanPrice(amount, locale, {
+    days: subscription.billingPeriodDays,
+    t,
+  });
   const formattedDate = formatDate(parseTimestamp(billingDate.date), locale, {
     dateStyle: 'medium',
   });
@@ -77,7 +95,7 @@ function CodingPlanRow({ subscription }: Readonly<{ subscription: CodingPlanSubs
   const title = `${subscription.providerName} ${subscription.planName}`;
 
   return (
-    <RowFrame icon={Code}>
+    <RowFrame icon={Code} onPress={onPress}>
       <View className="gap-1">
         <Text
           numberOfLines={2}
@@ -138,6 +156,10 @@ export function CodingPlansListView({
   onRefresh,
 }: CodingPlansListViewProps) {
   const { t } = useTranslation();
+  const router = useRouter();
+  const selectSubscription = (subscriptionId: string) => {
+    router.push(codingPlanDetailHref(subscriptionId));
+  };
   const refreshControl = <RefreshControl refreshing={refreshing} onRefresh={onRefresh} />;
   const staleNotice =
     (state.kind === 'empty' || state.kind === 'rows') && state.stale ? (
@@ -227,7 +249,11 @@ export function CodingPlansListView({
             <Section label={t('codingPlans.sectionLive')}>
               <RowGroup leadingTile>
                 {state.live.map(subscription => (
-                  <CodingPlanRow key={subscription.id} subscription={subscription} />
+                  <CodingPlanRow
+                    key={subscription.id}
+                    subscription={subscription}
+                    onPress={subscriptionPressHandler(selectSubscription, subscription.id)}
+                  />
                 ))}
               </RowGroup>
             </Section>
@@ -236,7 +262,11 @@ export function CodingPlansListView({
             <Section label={t('codingPlans.sectionEnded')}>
               <RowGroup leadingTile>
                 {state.ended.map(subscription => (
-                  <CodingPlanRow key={subscription.id} subscription={subscription} />
+                  <CodingPlanRow
+                    key={subscription.id}
+                    subscription={subscription}
+                    onPress={subscriptionPressHandler(selectSubscription, subscription.id)}
+                  />
                 ))}
               </RowGroup>
             </Section>

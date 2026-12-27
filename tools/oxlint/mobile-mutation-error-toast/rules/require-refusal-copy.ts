@@ -416,7 +416,15 @@ function cloneShape(shape: TaintShape): TaintShape {
   return copy;
 }
 
+function ownMessageIsRaw(shape: TaintShape): boolean {
+  if (shape.message) return true;
+  const propertyShape = shape.properties.get('message');
+  if (propertyShape !== undefined) return shapeHasRawMessage(propertyShape);
+  return shape.error;
+}
+
 function mergeShape(target: TaintShape, source: TaintShape): void {
+  const rawMessage = ownMessageIsRaw(target) || ownMessageIsRaw(source);
   target.error = target.error || source.error;
   target.message = target.message || source.message;
   for (const [key, child] of source.properties) {
@@ -425,6 +433,12 @@ function mergeShape(target: TaintShape, source: TaintShape): void {
       target.properties.set(key, cloneShape(child));
     } else {
       mergeShape(existing, child);
+    }
+  }
+  if (rawMessage) {
+    const messageProperty = target.properties.get('message');
+    if (messageProperty !== undefined && !shapeHasRawMessage(messageProperty)) {
+      mergeShape(messageProperty, messageShape());
     }
   }
   for (const [index, child] of source.elements) {
@@ -479,11 +493,32 @@ function shapeForObjectRest(shape: TaintShape, excludedKeys: ReadonlySet<string>
   for (const [key, child] of shape.properties) {
     if (!excludedKeys.has(key)) result.properties.set(key, cloneShape(child));
   }
-  if (shape.error && !excludedKeys.has('message')) {
+  if (shape.error && !excludedKeys.has('message') && !result.properties.has('message')) {
     result.properties.set('message', messageShape());
   }
   if (shape.rest !== null) result.rest = cloneShape(shape.rest);
   return result;
+}
+
+function spreadShape(target: TaintShape, source: TaintShape): void {
+  target.error = target.error || source.error;
+  target.message = target.message || source.message;
+  for (const [key, child] of source.properties) {
+    target.properties.set(key, cloneShape(child));
+  }
+  if (source.error && !source.properties.has('message')) {
+    target.properties.delete('message');
+  }
+  for (const [index, child] of source.elements) {
+    target.elements.set(index, cloneShape(child));
+  }
+  if (source.rest !== null) {
+    if (target.rest === null) {
+      target.rest = cloneShape(source.rest);
+    } else {
+      mergeShape(target.rest, source.rest);
+    }
+  }
 }
 
 function shapeForArrayElement(shape: TaintShape, index: number): TaintShape {
@@ -740,7 +775,7 @@ function shapeForExpression(
       const shape = emptyShape();
       for (const property of target.properties) {
         if (property.type === 'SpreadElement') {
-          mergeShape(
+          spreadShape(
             shape,
             shapeForExpression(
               property.argument as Expression,

@@ -242,3 +242,11 @@ const buildCastOptions = () => ({
   },
 });
 export const castOptionsUse = useMutation((buildCastOptions as () => Record<string, unknown>)());
+const showMergedPayload = (payload: { message: string; detail?: string }) =>
+  toast.error(payload.message); // reported
+export const mergedCallSiteMessage = useMutation({
+  onError: error => {
+    showMergedPayload(error);
+    showMergedPayload({ message: t('common.somethingWentWrong'), detail: error.message });
+  },
+});

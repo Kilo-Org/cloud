@@ -144,3 +144,9 @@ export const castCalleeSafeUse = useMutation({
     (showLocalizedValue as (value: string) => void)(t('common.somethingWentWrong'));
   },
 });
+export const overriddenErrorMessageRest = useMutation({
+  onError: error => {
+    const { ...rest } = { ...error, message: t('common.somethingWentWrong') };
+    toast.error(rest.message);
+  },
+});

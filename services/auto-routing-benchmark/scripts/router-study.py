@@ -53,6 +53,22 @@ CAP = CAMPAIGN.CAP
 # Nested capped-exploration ceilings inside the cumulative new authorization.
 PILOT_CAP_USD = CAMPAIGN.PILOT_CAP_USD
 RUN_CAP_USD = CAMPAIGN.RUN_CAP_USD
+GLOBAL_RESERVATION_CAPS = frozenset({
+    "phase_money_reservation",
+    "aggregate_money_reservation",
+    "cost_forecast_reservation",
+    "pilot_cap_reservation",
+})
+GLOBAL_BUDGET_CAPS = frozenset({
+    "recorded_stop",
+    "unknown_charge_stop",
+    "dispatch_stop",
+    "never_retry",
+    "global_candidate_cap",
+    "admitted_envelope_reservation",
+    "whole_plan_financing_reservation",
+    "financed_envelope_reservation",
+}) | GLOBAL_RESERVATION_CAPS
 MODES = CAMPAIGN.MODES
 GATEWAY_MODELS = {mode: f"kilo-auto/{mode}" for mode in MODES}
 
@@ -1067,7 +1083,7 @@ class Budget:
                     caps.append("run_token_reservation")
                 if caps:
                     diagnostics = {"caps": caps, "settled_plus_held_usd": str(held), "run_settled_plus_held_usd": str(run_held), "next_money_bound_usd": str(bound), "kind": kind}
-                    if {"phase_money_reservation", "aggregate_money_reservation", "cost_forecast_reservation", "pilot_cap_reservation"} & set(caps):
+                    if GLOBAL_RESERVATION_CAPS & set(caps):
                         raise self.limited(out, run, "BudgetLimited: reservation exceeds a frozen global cap", diagnostics)
                     raise study.BudgetLimited("BudgetLimited: reservation exceeds a frozen run cap", diagnostics)
                 request_id = uuid.uuid4().hex
@@ -1547,10 +1563,10 @@ def outcome(out, row, bills, kinds, accounted_ids=(), task=None):
     result = load(result_path)
     evaluation = load(evaluation_path) if evaluation_path.is_file() else {}
     status = result.get("status")
-    global_caps = {"recorded_stop", "unknown_charge_stop", "dispatch_stop", "never_retry", "global_candidate_cap", "phase_money_reservation", "aggregate_money_reservation", "admitted_envelope_reservation", "whole_plan_financing_reservation", "financed_envelope_reservation", "cost_forecast_reservation", "pilot_cap_reservation"}
+    global_caps = GLOBAL_BUDGET_CAPS
     caps = list((result.get("resources") or {}).get("caps_fired", []))
     caps += [cap for path in (Path(out) / "resource-limits" / row["run"]).glob("*.json") for cap in load(path).get("caps", [])]
-    if status == "budget_limited" and global_caps.intersection(caps):
+    if status == "budget_limited" and global_caps & set(caps):
         return None, "global_stop_truncated"
     report = evaluation.get("result")
     case = report[1].get(row["instance_id"], {}) if isinstance(report, list) and len(report) > 1 and isinstance(report[1], dict) else {}

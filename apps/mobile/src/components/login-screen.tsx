@@ -204,9 +204,7 @@ export function LoginScreen() {
         bottomOffset={fieldActionReserve}
         mode="layout"
       >
-        <View
-          className={compactViewport ? 'w-full max-w-sm gap-3' : 'w-full max-w-sm gap-3 flex-1'}
-        >
+        <View className={compactViewport ? 'w-full max-w-sm gap-3' : 'w-full max-w-sm gap-3 grow'}>
           <IdleAuth
             key={restoredDraft ? 'restored-draft' : 'blank-draft'}
             compact={compactViewport}

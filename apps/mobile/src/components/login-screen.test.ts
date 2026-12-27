@@ -515,7 +515,7 @@ describe('login-screen idle form', () => {
     expect(content).toContain('pb-4');
 
     const idle = findByType(renderer.root, 'IdleAuth')[0];
-    expect(idle?.parent?.parent?.props.className).toBe('w-full max-w-sm gap-3 flex-1');
+    expect(idle?.parent?.parent?.props.className).toBe('w-full max-w-sm gap-3 grow');
 
     renderer.unmount();
   });
@@ -740,6 +740,26 @@ describe('login-screen browser sign-in hints', () => {
     expect(signInWithUts).toHaveBeenCalledExactlyOnceWith(expect.any(AbortSignal), undefined);
     renderer.unmount();
   });
+
+  it('moves the failed sign-in notice into the header above the form', async () => {
+    signInWithUts.mockReset().mockRejectedValue(new Error('denied'));
+    const renderer = await mountLoginScreen();
+
+    await startFromForm(renderer, 'signin');
+
+    expect(findByType(renderer.root, 'BootstrapLoadingSurface')).toHaveLength(0);
+    const notice = findByType(renderer.root, 'Text').find(
+      node => node.props.children === i18n.t('login.couldNotCompleteSignIn')
+    );
+    if (!notice) {
+      throw new Error('failed sign-in notice not found');
+    }
+    expect(notice.props.accessibilityLiveRegion).toBe('polite');
+    const idle = findByType(renderer.root, 'IdleAuth')[0];
+    expect(idle?.findAll(node => node === notice)).toHaveLength(1);
+
+    renderer.unmount();
+  });
 });
 
 describe('login-screen sign-in layout hierarchy', () => {
@@ -760,7 +780,8 @@ describe('login-screen sign-in layout hierarchy', () => {
     const idle = findByType(renderer.root, 'IdleAuth');
     expect(idle).toHaveLength(1);
     const formWrapper = idle[0]?.parent?.parent;
-    expect(formWrapper?.props.className).toBe('w-full max-w-sm gap-3 flex-1');
+    expect(formWrapper?.props.className).toBe('w-full max-w-sm gap-3 grow');
+    expect(String(formWrapper?.props.className)).not.toContain('flex-1');
     expect(formWrapper?.parent?.type).toBe('KeyboardAwareScrollView');
 
     const scroller = findByType(renderer.root, 'KeyboardAwareScrollView')[0];
@@ -839,7 +860,19 @@ describe('login-screen sign-in layout hierarchy', () => {
     expect(idle?.props.compact).toBe(true);
     expect(idle?.parent?.parent?.props.className).toBe('w-full max-w-sm gap-3');
     expect(String(idle?.parent?.parent?.props.className)).not.toContain('flex-1');
-    expect(idle?.props.header).toBeDefined();
+    expect(String(idle?.parent?.parent?.props.className)).not.toContain('grow');
+    // The brand header reaches the one IdleAuth instance with the compact
+    // lockup, so a dropped or duplicated header fails this instead of passing
+    // on the fragment's mere presence.
+    expect(findByType(renderer.root, 'Image')).toHaveLength(1);
+    expect(idle?.findAll(node => node === logo)).toHaveLength(1);
+    const compactHero = idle?.findAll(
+      node =>
+        typeof node.type === 'string' &&
+        (node.type as string) === 'View' &&
+        node.props.className === 'w-full max-w-sm items-center gap-2'
+    );
+    expect(compactHero).toHaveLength(1);
 
     renderer.unmount();
   });

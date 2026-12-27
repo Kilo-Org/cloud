@@ -10,6 +10,10 @@ import {
   decodeSessionTranscriptClaims,
   encodeSessionTranscriptClaims,
   normalizeSessionTranscriptEnvironment,
+  NOTIFICATION_SOCKET_CONTRACT,
+  SESSION_SYNC_NOTIFICATION_RESOURCE,
+  sessionSyncLiveResourceSchema,
+  sessionSyncLiveRoleSchema,
   SESSION_TRANSCRIPT_TOKEN_AUDIENCE,
   SESSION_TRANSCRIPT_TOKEN_ISSUER,
   signSessionTranscriptToken,
@@ -85,6 +89,19 @@ describe('session transcript credentials', () => {
       iss: SESSION_TRANSCRIPT_TOKEN_ISSUER,
       aud: SESSION_TRANSCRIPT_TOKEN_AUDIENCE,
     });
+  });
+});
+
+describe('session sync live role and notification socket contract', () => {
+  it('pins the live role set and notification socket wire values', () => {
+    expect(sessionSyncLiveRoleSchema.options).toEqual(['runner', 'viewer', 'controller']);
+    expect(NOTIFICATION_SOCKET_CONTRACT).toEqual({
+      audience: 'session-notifications',
+      role: 'viewer',
+    });
+    expect(SESSION_SYNC_NOTIFICATION_RESOURCE).toBe('notifications:viewer');
+    expect(sessionSyncLiveResourceSchema.safeParse('notifications:viewer').success).toBe(true);
+    expect(sessionSyncLiveResourceSchema.safeParse('notifications:controller').success).toBe(false);
   });
 });
 

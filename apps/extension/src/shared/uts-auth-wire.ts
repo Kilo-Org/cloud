@@ -13,6 +13,7 @@ import {
   decodeBase64Url,
   encodeBase64Url,
 } from '@kilocode/uts-contracts';
+import type { TokenTypeSchema } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import type { ExtensionUtsScope } from './uts-scopes';
 import {
@@ -67,11 +68,19 @@ export interface AccountIdentity {
   grantId: string;
 }
 export type DeviceKeys = CryptoKeyPair;
+export type AccessTokenType = z.infer<typeof TokenTypeSchema>;
 
-/** One minted access token and the instant it expires. */
+/** One minted access token, its token type and the instant it expires. */
 export interface AccessToken {
   readonly expiresAt: number;
   readonly token: string;
+  readonly tokenType: AccessTokenType;
+}
+
+/** What readProfile needs to present a profile-scope token on the wire. */
+export interface ProfileAuth {
+  readonly keys?: DeviceKeys;
+  readonly tokenType?: AccessTokenType;
 }
 
 type GrantRequest =
@@ -95,6 +104,8 @@ export function generateDeviceKey(): Promise<DeviceKeys> {
 async function publicJwk(keys: DeviceKeys) {
   return publicJwkSchema.parse(await crypto.subtle.exportKey('jwk', keys.publicKey));
 }
+
+const jwkThumbprint = (jwk: z.infer<typeof publicJwkSchema>) => digest(JSON.stringify(jwk));
 
 /**
  * The origins the requested scopes belong to. UTS refuses a request that names a resource no
@@ -162,7 +173,7 @@ export async function authorize(
     client_id: KILO_EXTENSION_CLIENT_ID,
     code_challenge: await digest(verifier),
     code_challenge_method: 'S256',
-    dpop_jkt: await digest(JSON.stringify(jwk)),
+    dpop_jkt: await jwkThumbprint(jwk),
     redirect_uri: redirect,
     response_type: 'code',
     scope: scopes.join(' '),
@@ -192,18 +203,29 @@ export async function authorize(
   };
 }
 
-async function tokenProof(
-  target: UtsTarget,
+async function dpopProof(
   keys: DeviceKeys,
-  serverNonce?: string
+  {
+    accessToken,
+    method,
+    serverNonce,
+    url,
+  }: {
+    accessToken?: string | undefined;
+    method: string;
+    serverNonce?: string | undefined;
+    url: string;
+  }
 ): Promise<string> {
   const jwk = await publicJwk(keys);
   const alg = jwk.crv === 'P-384' ? 'ES384' : 'ES256';
   const hash = jwk.crv === 'P-384' ? 'SHA-384' : 'SHA-256';
+  const parsed = new URL(url);
   const header = encodeJson({ alg, jwk, typ: 'dpop+jwt' });
   const claims = encodeJson({
-    htm: 'POST',
-    htu: `${target.issuer}${UTS_TOKEN_PATH}`,
+    ...(accessToken === undefined ? {} : { ath: await digest(accessToken) }),
+    htm: method,
+    htu: `${parsed.origin}${parsed.pathname}`,
     iat: Math.floor(Date.now() / 1000),
     jti: nonce(),
     ...(serverNonce === undefined ? {} : { nonce: serverNonce }),
@@ -256,7 +278,10 @@ function claimsOf(
   accessToken: string,
   scope: ExtensionUtsScope,
   organizationId?: string
-): AccountIdentity & { expiresAt: number } {
+): AccountIdentity & {
+  readonly confirmation: { readonly jkt?: string | undefined } | undefined;
+  readonly expiresAt: number;
+} {
   // The token comes directly from the pinned issuer. The API receiver checks its signature.
   const [, encoded] = accessToken.split('.');
   if (encoded === undefined) {
@@ -281,7 +306,12 @@ function claimsOf(
   ) {
     throw new UtsAuthError('issuer');
   }
-  return { expiresAt: claims.data.exp * 1000, grantId: claims.data.sid, subject: claims.data.sub };
+  return {
+    confirmation: claims.data.cnf,
+    expiresAt: claims.data.exp * 1000,
+    grantId: claims.data.sid,
+    subject: claims.data.sub,
+  };
 }
 
 /** RFC 9449 section 8: the latest `DPoP-Nonce` each issuer's token endpoint answered with. */
@@ -299,7 +329,13 @@ async function postToken(
   const send = async (serverNonce: string | undefined) => {
     const response = await post(target, UTS_TOKEN_PATH, {
       ...request,
-      headers: { DPoP: await tokenProof(target, keys, serverNonce) },
+      headers: {
+        DPoP: await dpopProof(keys, {
+          method: 'POST',
+          serverNonce,
+          url: `${target.issuer}${UTS_TOKEN_PATH}`,
+        }),
+      },
     });
     const fresh = response.headers.get('DPoP-Nonce') ?? '';
     if (fresh !== '') {
@@ -383,6 +419,10 @@ export async function mintTokens(
     ) {
       throw new UtsAuthError('issuer');
     }
+    // RFC 9449 section 6.1: a DPoP-bound token must name this device key's thumbprint.
+    const expectedJkt = issued_tokens.some(issued => issued.token_type === 'DPoP')
+      ? await jwkThumbprint(await publicJwk(keys))
+      : undefined;
     for (const issued of issued_tokens) {
       if (!isExtensionUtsScope(issued.scope) || !scopes.includes(issued.scope)) {
         throw new UtsAuthError('issuer');
@@ -390,10 +430,26 @@ export async function mintTokens(
       if (issued.audience !== audienceOfScope(issued.scope) || tokens.has(issued.scope)) {
         throw new UtsAuthError('issuer');
       }
-      const claims = claimsOf(target, issued.access_token, issued.scope, organizationId);
-      tokens.set(issued.scope, { expiresAt: claims.expiresAt, token: issued.access_token });
+      const { confirmation, ...identity } = claimsOf(
+        target,
+        issued.access_token,
+        issued.scope,
+        organizationId
+      );
+      if (
+        issued.token_type === 'Bearer'
+          ? confirmation !== undefined
+          : confirmation !== undefined && confirmation.jkt !== expectedJkt
+      ) {
+        throw new UtsAuthError('issuer');
+      }
+      tokens.set(issued.scope, {
+        expiresAt: identity.expiresAt,
+        token: issued.access_token,
+        tokenType: issued.token_type,
+      });
       // The grant is the same on every token; the profile scope only adds the account's email read.
-      account ??= claims;
+      account ??= identity;
     }
     if (account === undefined) {
       throw new UtsAuthError('issuer');
@@ -409,15 +465,37 @@ export async function mintTokens(
 
 const profileSchema = z.object({ user: z.object({ email: z.email(), id: z.string() }) });
 
+async function profileHeaders(
+  target: UtsTarget,
+  token: string,
+  auth: ProfileAuth | undefined
+): Promise<HeadersInit> {
+  if (auth === undefined || (auth.tokenType ?? 'Bearer') === 'Bearer') {
+    return { Authorization: `Bearer ${token}` };
+  }
+  const { keys } = auth;
+  if (keys === undefined) {
+    throw new UtsAuthError('profile');
+  }
+  const proof = await dpopProof(keys, {
+    accessToken: token,
+    method: 'GET',
+    url: `${target.apiBaseUrl}/api/profile`,
+  });
+  return { Authorization: `DPoP ${token}`, DPoP: proof };
+}
+
+// eslint-disable-next-line max-params -- the target, token, account and optional proof credentials are separate boundary inputs
 export async function readProfile(
   target: UtsTarget,
   token: string,
-  account: AccountIdentity
+  account: AccountIdentity,
+  auth?: ProfileAuth
 ): Promise<string> {
   const response = await fetch(`${target.apiBaseUrl}/api/profile`, {
     cache: 'no-store',
     credentials: 'omit',
-    headers: { Authorization: `Bearer ${token}` },
+    headers: await profileHeaders(target, token, auth),
     redirect: 'error',
     signal: AbortSignal.timeout(15_000),
   });

@@ -1,5 +1,9 @@
 /* eslint-disable max-lines, vitest/max-expects, vitest/no-conditional-in-test, promise/avoid-new, promise/always-return, promise/no-multiple-resolved, promise/prefer-await-to-then, typescript/prefer-promise-reject-errors -- one suite covers the extension session's commit, refresh and batched per-scope token supply; the fake lock queue needs raw promises */
-import { UTS_REFRESH_TOKEN_PREFIX, encodeBase64Url } from '@kilocode/uts-contracts';
+import {
+  UTS_REFRESH_TOKEN_PREFIX,
+  decodeBase64Url,
+  encodeBase64Url,
+} from '@kilocode/uts-contracts';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import type { TestContext } from 'vitest';
@@ -2084,5 +2088,204 @@ describe('session operation lock scope', () => {
     revokeResponse.resolve(new Response(null, { status: 200 }));
     await expect(signingOut).resolves.toStrictEqual({ kind: 'signedOut' });
     expect(sessions.get('development')).toStrictEqual(newer);
+  });
+});
+
+const sessionJwkSchema = z.object({
+  crv: z.string(),
+  kty: z.string(),
+  // eslint-disable-next-line id-length -- RFC 7518 JWK member.
+  x: z.string(),
+  // eslint-disable-next-line id-length -- RFC 7518 JWK member.
+  y: z.string(),
+});
+
+const sessionProofHeaderSchema = z.object({
+  alg: z.string(),
+  jwk: sessionJwkSchema,
+  typ: z.string(),
+});
+
+const sessionProofClaimsSchema = z.object({
+  ath: z.string().optional(),
+  htm: z.string(),
+  htu: z.string(),
+  iat: z.number().int(),
+  jti: z.string(),
+});
+
+async function sessionSha256Base64Url(text: string): Promise<string> {
+  const value = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return encodeBase64Url(new Uint8Array(value));
+}
+
+async function sessionJktOfJwk(jwk: z.infer<typeof sessionJwkSchema>): Promise<string> {
+  return sessionSha256Base64Url(JSON.stringify({ crv: jwk.crv, kty: jwk.kty, x: jwk.x, y: jwk.y }));
+}
+
+async function sessionJktOfKeys(keys: CryptoKeyPair): Promise<string> {
+  return sessionJktOfJwk(
+    sessionJwkSchema.parse(await crypto.subtle.exportKey('jwk', keys.publicKey))
+  );
+}
+
+function sessionDpopAccessToken(tokenScope: string, sid: string, jkt: string): string {
+  const now = Math.floor(Date.now() / 1000);
+  const claims = {
+    aud: tokenScope.slice(0, tokenScope.indexOf(':')),
+    client_id: 'kilo-extension',
+    cnf: { jkt },
+    env: 'development',
+    exp: now + 600,
+    iat: now,
+    iss: issuer,
+    jti: crypto.randomUUID(),
+    scope: tokenScope,
+    sid,
+    sub: subject,
+  };
+  const payload = encodeBase64Url(new TextEncoder().encode(JSON.stringify(claims)));
+  return `header.${payload}.signature`;
+}
+
+function sessionDpopTokenResponse(jkt: string, sid: string, refreshToken?: string): Response {
+  const issued = UTS_CHECK_IN_SCOPES.map(tokenScope => ({
+    access_token: sessionDpopAccessToken(tokenScope, sid, jkt),
+    audience: tokenScope.slice(0, tokenScope.indexOf(':')),
+    expires_in: 600,
+    scope: tokenScope,
+    token_type: 'DPoP' as const,
+  }));
+  const [first] = issued;
+  if (first === undefined) {
+    throw new Error('the extension requests at least one scope');
+  }
+  return Response.json({
+    access_token: first.access_token,
+    expires_in: 600,
+    issued_tokens: issued,
+    scope: first.scope,
+    token_type: 'DPoP',
+    ...(refreshToken === undefined
+      ? {}
+      : { refresh_token: refreshToken, refresh_token_expires_in: 3600 }),
+  });
+}
+
+async function verifySessionProof(keys: CryptoKeyPair, proof: string) {
+  const [encodedHeader = '', encodedClaims = '', encodedSig = ''] = proof.split('.');
+  const header = sessionProofHeaderSchema.parse(
+    JSON.parse(new TextDecoder().decode(decodeBase64Url(encodedHeader)))
+  );
+  const claims = sessionProofClaimsSchema.parse(
+    JSON.parse(new TextDecoder().decode(decodeBase64Url(encodedClaims)))
+  );
+  const hash = header.alg === 'ES384' ? 'SHA-384' : 'SHA-256';
+  const verified = await crypto.subtle.verify(
+    { hash, name: 'ECDSA' },
+    keys.publicKey,
+    decodeBase64Url(encodedSig),
+    new TextEncoder().encode(`${encodedHeader}.${encodedClaims}`)
+  );
+  return { claims, header, verified };
+}
+
+describe('rfc 9449 dpop profile presentation', () => {
+  it('signs the profile request with the device key after signing in with a DPoP token', async context => {
+    setup(context);
+    const requests: { authorization: string | null; dpop: string | null; url: string }[] = [];
+    const grantId = crypto.randomUUID();
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      const path = new URL(request.url).pathname;
+      const dpop = request.headers.get('DPoP');
+      const authorization = request.headers.get('Authorization');
+      requests.push({ authorization, dpop, url: request.url });
+      if (path === '/token') {
+        const [encodedHeader = ''] = (dpop ?? '').split('.');
+        const header = sessionProofHeaderSchema.parse(
+          JSON.parse(new TextDecoder().decode(decodeBase64Url(encodedHeader)))
+        );
+        return sessionDpopTokenResponse(await sessionJktOfJwk(header.jwk), grantId, canonical);
+      }
+      if (path === '/api/profile') {
+        return Response.json({ user: { email: 'synthetic@example.test', id: subject } });
+      }
+      throw new Error('Unexpected request');
+    });
+
+    await expect(signInUts(dev, identity, new AbortController().signal)).resolves.toMatchObject({
+      email: 'synthetic@example.test',
+      kind: 'signedIn',
+    });
+    const stored = sessions.get('development');
+    const keys = stored?.kind === 'active' ? stored.keys : undefined;
+    expect(keys).toBeDefined();
+    if (keys === undefined) {
+      throw new Error('expected the signed-in session to keep its device key');
+    }
+    const profileRequest = requests.find(
+      request => request.url === `${dev.apiBaseUrl}/api/profile`
+    );
+    expect(profileRequest?.authorization).toMatch(/^DPoP /u);
+    expect(profileRequest?.dpop).not.toBeNull();
+    const token = String(profileRequest?.authorization).slice('DPoP '.length);
+    const { claims, header, verified } = await verifySessionProof(keys, profileRequest?.dpop ?? '');
+    expect(header.typ).toBe('dpop+jwt');
+    expect(header.alg).toBe('ES384');
+    expect(verified).toBe(true);
+    expect(claims.htm).toBe('GET');
+    expect(claims.htu).toBe(`${dev.apiBaseUrl}/api/profile`);
+    expect(claims.ath).toBe(await sessionSha256Base64Url(token));
+  });
+
+  it('signs the profile request with the stored session key when checking a DPoP grant', async context => {
+    setup(context);
+    const grantId = crypto.randomUUID();
+    const keys = await generateDeviceKey();
+    const jkt = await sessionJktOfKeys(keys);
+    sessions.set('development', {
+      account: { grantId, subject },
+      keys,
+      kind: 'active',
+      refreshToken: canonical,
+    });
+    const requests: { authorization: string | null; dpop: string | null; url: string }[] = [];
+    vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      const path = new URL(request.url).pathname;
+      requests.push({
+        authorization: request.headers.get('Authorization'),
+        dpop: request.headers.get('DPoP'),
+        url: request.url,
+      });
+      if (path === '/token') {
+        return Promise.resolve(sessionDpopTokenResponse(jkt, grantId));
+      }
+      if (path === '/api/profile') {
+        return Promise.resolve(
+          Response.json({ user: { email: 'synthetic@example.test', id: subject } })
+        );
+      }
+      return Promise.reject(new Error('Unexpected request'));
+    });
+
+    await expect(checkUtsSession(dev, new AbortController().signal)).resolves.toMatchObject({
+      email: 'synthetic@example.test',
+      kind: 'signedIn',
+    });
+    const profileRequest = requests.find(
+      request => request.url === `${dev.apiBaseUrl}/api/profile`
+    );
+    expect(profileRequest?.authorization).toMatch(/^DPoP /u);
+    expect(profileRequest?.dpop).not.toBeNull();
+    const token = String(profileRequest?.authorization).slice('DPoP '.length);
+    const { claims, header, verified } = await verifySessionProof(keys, profileRequest?.dpop ?? '');
+    expect(header.typ).toBe('dpop+jwt');
+    expect(header.alg).toBe('ES384');
+    expect(verified).toBe(true);
+    expect(claims.htm).toBe('GET');
+    expect(claims.htu).toBe(`${dev.apiBaseUrl}/api/profile`);
+    expect(claims.ath).toBe(await sessionSha256Base64Url(token));
   });
 });

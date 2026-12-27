@@ -2,7 +2,13 @@
 import { UTS_REFRESH_TOKEN_PREFIX } from '@kilocode/uts-contracts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ACCOUNT_STORES_LOCK } from './account-lifecycle';
-import type { MintedTokens, authorize, generateDeviceKey, mintTokens } from './uts-auth-wire';
+import type {
+  AccessToken,
+  MintedTokens,
+  authorize,
+  generateDeviceKey,
+  mintTokens,
+} from './uts-auth-wire';
 import { UtsAuthError } from './uts-auth-wire';
 import type {
   deleteOrgRecord,
@@ -286,9 +292,13 @@ function mintedResult(
   refreshToken?: string
 ): MintedTokens {
   const expiresAt = Date.now() + 600_000;
-  const tokens = new Map<ExtensionUtsScope, { expiresAt: number; token: string }>();
+  const tokens = new Map<ExtensionUtsScope, AccessToken>();
   for (const [index, item] of scopes.entries()) {
-    tokens.set(item, { expiresAt, token: `${tokenPrefix}-${String(index)}` });
+    tokens.set(item, {
+      expiresAt,
+      token: `${tokenPrefix}-${String(index)}`,
+      tokenType: 'Bearer',
+    });
   }
   return {
     account: { expiresAt, grantId, subject: accountId },

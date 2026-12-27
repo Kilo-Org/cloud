@@ -856,8 +856,8 @@ describe('server runtime credential proxy', () => {
     const now = Math.floor(Date.now() / 1000);
     const claims = {
       aud: 'cloud-agent-next:runtime-credential-proxy',
-      grantId: '11111111-1111-4111-8111-111111111111',
-      authorizationId: '22222222-2222-4222-8222-222222222222',
+      grantId: '00000000-0000-4000-8000-000000000001',
+      authorizationId: '00000000-0000-4000-8000-000000000002',
       sessionId: 'workspace_isolated',
       kiloSessionId: 'kilo_isolated',
       userId: 'user_isolated',
@@ -946,12 +946,93 @@ describe('server runtime credential proxy', () => {
         });
         expect(inferred.status, operation).toBe(200);
       }
-      expect(resolve).toHaveBeenCalledWith(opaque, proof, 'kilo-gateway', true);
+      expect(resolve).toHaveBeenCalledWith(
+        opaque,
+        proof,
+        'kilo-gateway',
+        true,
+        undefined,
+        undefined,
+        claims
+      );
       expect(upstream.mock.calls.map(([request]) => request.url)).toEqual([
         'http://localhost:3010/api/v1/isolated/chat/completions',
         'http://localhost:3010/api/v1/isolated/messages',
         'http://localhost:3010/api/v1/isolated/responses',
       ]);
+    } finally {
+      verification.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('forwards ingress-verified UTS claims on non-inference proxy requests', async () => {
+    const localCredentials = await import('./uts-local-credentials.js');
+    const env = {
+      ...createEnv(),
+      ENVIRONMENT: 'development',
+      RUNTIME_HANDLE_ISSUER: 'uts',
+      WORKER_URL: 'https://worker.test',
+    };
+    const now = Math.floor(Date.now() / 1000);
+    const claims = {
+      aud: 'cloud-agent-next:runtime-credential-proxy',
+      grantId: '00000000-0000-4000-8000-000000000001',
+      authorizationId: '00000000-0000-4000-8000-000000000002',
+      sessionId: 'workspace_isolated',
+      kiloSessionId: 'kilo_isolated',
+      userId: 'user_isolated',
+      nonce: 'a'.repeat(43),
+      mode: 'contained',
+      allocationId: 'allocation_isolated',
+      fence: {
+        plane: 'control',
+        connectionOrdinal: 0,
+        connectionId: 'connection_isolated',
+        providerInstanceId: 'provider_isolated',
+        wrapperInstanceId: 'wrapper_isolated',
+      },
+      iat: now - 1,
+      exp: now + 120,
+    };
+    const opaque = `${Buffer.from(JSON.stringify({ typ: 'uts-runtime-handle', alg: 'UTS-opaque' })).toString('base64url')}.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.fixture`;
+    const verification = vi
+      .spyOn(localCredentials, 'requestUtsLocalCredential')
+      .mockResolvedValue({ status: 'ok', body: claims });
+    const resolve = vi.fn().mockResolvedValue({
+      token: 'https://api.kilo.ai:backing-token',
+      organizationId: 'org_isolated',
+      runtimeAuthorization: {
+        userId: claims.userId,
+        authorizationId: claims.authorizationId,
+        resourceId: claims.sessionId,
+      },
+    });
+    env.SANDBOX_SESSION.get.mockReturnValue({ resolveRuntimeCredentialProxyGrant: resolve });
+    const upstream = vi.fn().mockResolvedValue(new Response('ok'));
+    vi.stubGlobal('fetch', upstream);
+    try {
+      const response = await fetchWorker(
+        new Request(
+          'https://worker.test/api/runtime-credential-proxy/provider/api/openrouter/models',
+          {
+            headers: { Authorization: `Bearer ${opaque}` },
+          }
+        ),
+        env
+      );
+      expect(response.status).toBe(200);
+      expect(verification).toHaveBeenCalled();
+      expect(resolve).toHaveBeenCalledWith(
+        opaque,
+        undefined,
+        'kilo-gateway',
+        false,
+        undefined,
+        undefined,
+        claims
+      );
+      expect(upstream).toHaveBeenCalledOnce();
     } finally {
       verification.mockRestore();
       vi.unstubAllGlobals();

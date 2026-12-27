@@ -208,20 +208,20 @@ describe('extractSearchUrls', () => {
   });
 
   it('keeps the maximum userinfo length before the authority separator', () => {
-    const url = `https://${'u'.repeat(50)}@example.test/path`;
+    const url = `https://${'u'.repeat(50)}@example.com/path`;
     expect(extractSearchUrls(url)).toEqual([url]);
   });
 
   it('keeps query and fragment content containing at signs', () => {
     const value = 'u'.repeat(60);
-    const queryUrl = `https://example.test?email=${value}@example.test&cc=other`;
-    const fragmentUrl = `https://example.test#email=${value}@example.test&next`;
+    const queryUrl = `https://example.com?email=${value}@example.com&cc=other`;
+    const fragmentUrl = `https://example.com#email=${value}@example.com&next`;
     expect(extractSearchUrls(queryUrl)).toEqual([queryUrl]);
     expect(extractSearchUrls(fragmentUrl)).toEqual([fragmentUrl]);
   });
 
   it('does not rescan suffixes after repeated trailing-dot hosts', () => {
-    const output = 'https://example.test./'.repeat(20_000);
+    const output = 'https://example.com./'.repeat(20_000);
     const originalExec = RegExp.prototype.exec;
     const exec = jest.spyOn(RegExp.prototype, 'exec').mockImplementation(function (
       this: RegExp,
@@ -233,7 +233,7 @@ describe('extractSearchUrls', () => {
       return originalExec.call(this, input);
     });
     try {
-      expect(extractSearchUrls(output)).toEqual(['https://example.test']);
+      expect(extractSearchUrls(output)).toEqual(['https://example.com']);
     } finally {
       exec.mockRestore();
     }

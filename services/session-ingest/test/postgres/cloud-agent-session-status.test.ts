@@ -53,6 +53,7 @@ beforeAll(async () => {
       pr_head_sha text,
       pr_link_verified_at timestamptz,
       organization_id uuid,
+      briefing_excerpt_scope_changed_at timestamptz,
       live_summary jsonb,
       created_on_platform text NOT NULL DEFAULT 'cloud-agent-web',
       created_at timestamptz NOT NULL DEFAULT now(),

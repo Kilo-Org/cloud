@@ -8672,6 +8672,9 @@ export const cli_sessions_v2 = pgTable(
     // is stored, never the raw text. Null means "no summary".
     live_summary: jsonb().$type<SessionLiveSummary>(),
     briefing_excerpt: jsonb().$type<{ messageId: string; completedAt: string; text: string }>(),
+    // Set whenever the session's organization scope changes (claim, clear, or organization
+    // teardown) and never cleared. A non-null value on a personal row also records that the
+    // session previously belonged to an organization, so ingest must not assign it to another.
     briefing_excerpt_scope_changed_at: timestamp({ withTimezone: true, mode: 'string' }),
     // Writer-owned live-roster fence. The row's authoritative writer re-mints it
     // (trigger `cli_sessions_v2_live_roster_fence`) whenever the owner, tenant or

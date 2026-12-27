@@ -206,6 +206,7 @@ type ApplyMetadataDbOptions = {
   initialPrLinkVerifiedAt?: string | null;
   initialLiveSummary?: unknown;
   initialOrganizationId?: string | null;
+  initialBriefingExcerptScopeChangedAt?: string | null;
   beforeCommit?: () => Promise<void>;
 };
 
@@ -270,6 +271,7 @@ function createApplyMetadataDb(options: ApplyMetadataDbOptions = {}) {
       prHeadSha: options.initialPrHeadSha ?? null,
       prLinkVerifiedAt: options.initialPrLinkVerifiedAt ?? null,
       organizationId: options.initialOrganizationId ?? null,
+      briefingExcerptScopeChangedAt: options.initialBriefingExcerptScopeChangedAt ?? null,
       worktreeId: options.cloudAgentWorktreeId ?? null,
       liveSummary: options.initialLiveSummary ?? null,
     };
@@ -1161,6 +1163,137 @@ describe('applyMetadataChanges', () => {
     expect(db.updateSets).toEqual([]);
     expect(getSessionAccessCacheDO).not.toHaveBeenCalled();
     expect(notifyUserSessionEvent).not.toHaveBeenCalled();
+  });
+
+  it('refuses reassigning an organization session to another organization even for a member of both', async () => {
+    const db = createApplyMetadataDb({
+      membershipRows: 1,
+      effectiveMembershipRows: 1,
+      initialOrganizationId: 'org_owned',
+    });
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+    const warnSpy = vi.mocked(console.warn);
+
+    await applyMetadataChanges(env, 'usr_1', 'ses_1', new Map([['orgId', 'org_other']]));
+
+    expect(db.membershipQueryCount()).toBe(1);
+    expect(db.applyUpdate).not.toHaveBeenCalled();
+    expect(db.updateSets).toEqual([]);
+    expect(getSessionAccessCacheDO).not.toHaveBeenCalled();
+    expect(notifyUserSessionEvent).not.toHaveBeenCalled();
+    expect(warnSpy).toHaveBeenCalledWith(
+      'Refusing to reassign organization_id for an existing organization session',
+      expect.objectContaining({
+        kiloUserId: 'usr_1',
+        sessionId: 'ses_1',
+        organizationId: 'org_other',
+      })
+    );
+  });
+
+  it('keeps other metadata updates while refusing a different organization id', async () => {
+    const db = createApplyMetadataDb({
+      membershipRows: 1,
+      effectiveMembershipRows: 1,
+      initialOrganizationId: 'org_owned',
+      initialStatus: 'idle',
+    });
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+
+    await applyMetadataChanges(
+      env,
+      'usr_1',
+      'ses_1',
+      new Map([
+        ['orgId', 'org_other'],
+        ['title', 'Kept title'],
+        ['gitUrl', 'https://github.com/acme/repo.git'],
+        ['status', 'busy'],
+      ])
+    );
+
+    expect(db.membershipQueryCount()).toBe(1);
+    expect(db.updateSets).toHaveLength(1);
+    const written = db.updateSets[0] as Record<string, unknown>;
+    expect(written).not.toHaveProperty('organization_id');
+    expect(written).not.toHaveProperty('briefing_excerpt');
+    expect(written).not.toHaveProperty('briefing_excerpt_scope_changed_at');
+    expect(written.title).toBe('Kept title');
+    expect(written.git_url).toBe('https://github.com/acme/repo');
+    expect(written.status).toBe('busy');
+    expect(getSessionAccessCacheDO).not.toHaveBeenCalled();
+  });
+
+  it('refuses assigning an organization after a session was moved to personal scope', async () => {
+    const cleared = createApplyMetadataDb({
+      effectiveMembershipRows: 1,
+      initialOrganizationId: 'org_owned',
+    });
+    vi.mocked(getWorkerDb).mockReturnValue(cleared as never);
+    await applyMetadataChanges(env, 'usr_1', 'ses_1', new Map([['orgId', null]]));
+    const clearedFields = cleared.updateSets[0] as Record<string, unknown>;
+    expect(cleared.updateSets).toHaveLength(1);
+    expect(clearedFields.organization_id).toBeNull();
+    expect(clearedFields.briefing_excerpt_scope_changed_at).toEqual(expect.any(String));
+
+    vi.mocked(notifyUserSessionEvent).mockClear();
+    vi.mocked(getSessionAccessCacheDO).mockClear();
+    cacheRemove.mockClear();
+    const db = createApplyMetadataDb({
+      membershipRows: 1,
+      effectiveMembershipRows: 1,
+      initialOrganizationId: null,
+      initialBriefingExcerptScopeChangedAt:
+        clearedFields.briefing_excerpt_scope_changed_at as string,
+    });
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+    const warnSpy = vi.mocked(console.warn);
+
+    await applyMetadataChanges(env, 'usr_1', 'ses_1', new Map([['orgId', 'org_other']]));
+
+    expect(db.membershipQueryCount()).toBe(0);
+    expect(db.applyUpdate).not.toHaveBeenCalled();
+    expect(db.updateSets).toEqual([]);
+    expect(getSessionAccessCacheDO).not.toHaveBeenCalled();
+    expect(cacheRemove).not.toHaveBeenCalled();
+    expect(notifyUserSessionEvent).not.toHaveBeenCalled();
+    expect(warnSpy).toHaveBeenCalledWith(
+      'Refusing organization_id assignment for a session with prior organization scope',
+      expect.objectContaining({
+        kiloUserId: 'usr_1',
+        sessionId: 'ses_1',
+        organizationId: 'org_other',
+      })
+    );
+  });
+
+  it('keeps other metadata updates after a personal-scope organization claim', async () => {
+    const db = createApplyMetadataDb({
+      membershipRows: 1,
+      effectiveMembershipRows: 1,
+      initialOrganizationId: null,
+      initialBriefingExcerptScopeChangedAt: '2026-07-25T00:00:00.000Z',
+      initialStatus: 'idle',
+    });
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+
+    await applyMetadataChanges(
+      env,
+      'usr_1',
+      'ses_1',
+      new Map([
+        ['orgId', 'org_other'],
+        ['title', 'Kept title'],
+        ['status', 'busy'],
+      ])
+    );
+
+    expect(db.updateSets).toHaveLength(1);
+    const written = db.updateSets[0] as Record<string, unknown>;
+    expect(written).not.toHaveProperty('organization_id');
+    expect(written).not.toHaveProperty('briefing_excerpt_scope_changed_at');
+    expect(written.title).toBe('Kept title');
+    expect(written.status).toBe('busy');
   });
 
   it.each([

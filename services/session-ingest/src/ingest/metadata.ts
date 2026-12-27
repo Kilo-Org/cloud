@@ -306,6 +306,7 @@ export async function applyMetadataChanges(
           prHeadSha: cli_sessions_v2.pr_head_sha,
           prLinkVerifiedAt: cli_sessions_v2.pr_link_verified_at,
           organizationId: cli_sessions_v2.organization_id,
+          briefingExcerptScopeChangedAt: cli_sessions_v2.briefing_excerpt_scope_changed_at,
           liveSummary: cli_sessions_v2.live_summary,
         })
         .from(cli_sessions_v2)
@@ -525,6 +526,36 @@ export async function applyMetadataChanges(
           kiloUserId,
           sessionId,
         });
+        delete updates.organization_id;
+      } else if (
+        organizationId !== null &&
+        currentMetadata.organization_id !== null &&
+        organizationId !== currentMetadata.organization_id
+      ) {
+        console.warn('Refusing to reassign organization_id for an existing organization session', {
+          kiloUserId,
+          sessionId,
+          organizationId,
+        });
+        delete updates.organization_id;
+      } else if (
+        organizationId !== null &&
+        currentMetadata.organization_id === null &&
+        currentRow.briefingExcerptScopeChangedAt != null
+      ) {
+        // A non-null scope-change timestamp on a personal row records that the session
+        // previously belonged to an organization (the timestamp is written atomically with
+        // every applied organization transition, including clears and organization
+        // teardown). Refuse claiming it for any organization so A -> personal -> B cannot
+        // avoid the direct reassignment guard above.
+        console.warn(
+          'Refusing organization_id assignment for a session with prior organization scope',
+          {
+            kiloUserId,
+            sessionId,
+            organizationId,
+          }
+        );
         delete updates.organization_id;
       } else if (organizationId !== null) {
         const authorized =

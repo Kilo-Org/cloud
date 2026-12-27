@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
+import { DEFAULT_NOTIFICATION_PREVIEW_MODE } from '@kilocode/app-shared/control-plane';
+
 import { NOTIFICATION_CATEGORY_KEYS } from './notification-categories';
 import {
   NOTIFICATION_PREFERENCE_COLUMNS,
@@ -29,6 +31,8 @@ describe('NOTIFICATION_PREFERENCE_DEFAULTS', () => {
     expect(NOTIFICATION_PREFERENCE_DEFAULTS.notificationPreviews).toBe(
       NOTIFICATION_PREVIEW_MODES[0]
     );
+    expect(DEFAULT_NOTIFICATION_PREVIEW_MODE).toBe(NOTIFICATION_PREVIEW_MODES[0]);
+    expect(DEFAULT_NOTIFICATION_PREVIEW_MODE).toBe('generic');
     expect(Object.keys(NOTIFICATION_PREFERENCE_COLUMNS)).toEqual([...NOTIFICATION_CATEGORY_KEYS]);
     expect(Object.keys(NOTIFICATION_PREFERENCE_DEFAULTS)).toEqual([
       ...NOTIFICATION_CATEGORY_KEYS,

@@ -9,8 +9,10 @@ import {
   type PasskeyManagementOperation,
 } from '@kilocode/app-shared/auth';
 import {
+  DEFAULT_NOTIFICATION_PREVIEW_MODE,
   USER_DATA_EXPORT_ACTIVE_STATUS_SQL,
   USER_DATA_EXPORT_STATUS_SQL,
+  type NotificationPreviews,
   type UserDataExportStatus,
 } from '@kilocode/app-shared/control-plane';
 import {
@@ -13639,7 +13641,10 @@ export const user_notification_preferences = pgTable('user_notification_preferen
   spend_alerts_enabled: boolean().default(true).notNull(),
   security_findings_enabled: boolean().default(true).notNull(),
   // 'generic' hides lock-screen content; 'full' shows the message text.
-  notification_previews: text().$type<'generic' | 'full'>().default('generic').notNull(),
+  notification_previews: text()
+    .$type<NotificationPreviews>()
+    .default(DEFAULT_NOTIFICATION_PREVIEW_MODE)
+    .notNull(),
   created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
   updated_at: timestamp({ withTimezone: true, mode: 'string' })
     .defaultNow()

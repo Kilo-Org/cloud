@@ -1,18 +1,17 @@
 import { z } from 'zod';
 
 import {
+  DEFAULT_NOTIFICATION_PREVIEW_MODE,
+  NOTIFICATION_PREVIEW_MODES,
+  type NotificationPreviews,
+} from '@kilocode/app-shared/control-plane';
+
+import {
   NOTIFICATION_CATEGORY_KEYS,
   type NotificationCategoryKey,
 } from './notification-categories';
 
-/**
- * The canonical preview-mode vocabulary. Every surface derives accepted values,
- * defaults and comparisons from this list so a mode change can not leave one
- * layer reading or rendering a stale literal.
- */
-export const NOTIFICATION_PREVIEW_MODES = ['generic', 'full'] as const;
-
-export type NotificationPreviews = (typeof NOTIFICATION_PREVIEW_MODES)[number];
+export { DEFAULT_NOTIFICATION_PREVIEW_MODE, NOTIFICATION_PREVIEW_MODES, type NotificationPreviews };
 
 export const NotificationPreviewsSchema = z.enum(NOTIFICATION_PREVIEW_MODES);
 
@@ -44,8 +43,7 @@ export const NOTIFICATION_PREFERENCE_DEFAULTS = {
     NotificationCategoryKey,
     true
   >),
-  // The first canonical mode is the stored default.
-  notificationPreviews: NOTIFICATION_PREVIEW_MODES[0],
+  notificationPreviews: DEFAULT_NOTIFICATION_PREVIEW_MODE,
 } as const;
 
 const notificationCategoryFields = Object.fromEntries(

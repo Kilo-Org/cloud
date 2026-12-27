@@ -511,6 +511,7 @@ describe('IdleAuth text action affordance', () => {
       ])
     );
     expect(String(more.props.className).split(/\s+/)).not.toContain('bg-secondary');
+    expect(String(more.props.className).split(/\s+/)).toContain('mt-2');
     const label = more.findAll(n => typeof n.type === 'string' && (n.type as string) === 'Text')[0];
     const labelClass = String(label?.props.className);
     expect(labelClass).toContain('text-ink2');
@@ -1729,8 +1730,10 @@ describe('IdleAuth sign-in hierarchy', () => {
         'border-neutral-300',
         'dark:border-neutral-700',
         'bg-transparent',
+        'mt-1',
       ])
     );
+    expect(String(more.props.className).split(/\s+/)).not.toContain('mt-2');
     expect(more.findAll(n => Object.is(n.type, 'ChevronLeft'))).toHaveLength(1);
     expect(more.findAll(n => Object.is(n.type, 'ChevronRight'))).toHaveLength(0);
 

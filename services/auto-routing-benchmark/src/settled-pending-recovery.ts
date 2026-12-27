@@ -34,14 +34,16 @@ function sqlStringLiteral(value: string): string {
 }
 
 /**
- * One GLOB condition per diagnostic phrase, anchored at the start of `valueSql`. The
- * trailing character class requires one non-word character, mirroring the classifier's
- * `\b`; callers append a sentinel so a phrase at end of input also satisfies it.
+ * One condition per diagnostic phrase, anchored at the start of `valueSql`. The bounded
+ * single-character GLOB check requires one non-word character, mirroring the classifier's
+ * `\b`; callers append a sentinel so a phrase at end of input also satisfies it. Matching
+ * the phrase with substr keeps each GLOB pattern far below D1's pattern-length limit.
  */
 function legacyPhraseGlobConditions(valueSql: string): string {
-  return LEGACY_CATALOG_DIAGNOSTIC_PHRASES.map(
-    phrase => `(${valueSql}) GLOB (${sqlStringLiteral(phrase)} || '[^A-Za-z0-9_]*')`
-  ).join('\n        OR ');
+  return LEGACY_CATALOG_DIAGNOSTIC_PHRASES.map(phrase => {
+    const length = phrase.length;
+    return `(substr(${valueSql}, 1, ${length}) = ${sqlStringLiteral(phrase)} AND substr(${valueSql}, ${length + 1}, 1) NOT GLOB '[A-Za-z0-9_]')`;
+  }).join('\n        OR ');
 }
 
 /** Lowercase and collapse whitespace so line matching only needs single spaces. */

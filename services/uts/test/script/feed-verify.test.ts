@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import type * as StsContracts from '@kilocode/sts-contracts';
 import {
   FEED_HEAD_TYPE,
   feedKid,
@@ -6,7 +7,7 @@ import {
   type UtsPublicJwk,
 } from '@kilocode/uts-contracts';
 import { SignJWT, calculateJwkThumbprint, exportJWK, generateKeyPair } from 'jose';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createFeedVerifier, openFeedList } from '../../scripts/feed-verify';
 
 const FEED_URL = 'https://feed.example';
@@ -174,6 +175,25 @@ describe('createFeedVerifier', () => {
 
     const wrongKey = await signHead(other.privateKey, key.kid, hash);
     await expect(verifier.openHead(wrongKey)).rejects.toThrow();
+  });
+
+  it('follows the canonical access-token algorithm list', async () => {
+    const key = await makeFeedKey();
+    const head = await signHead(key.privateKey, key.kid, listHash(listBytes()));
+
+    vi.resetModules();
+    vi.doMock('@kilocode/sts-contracts', async importOriginal => {
+      const actual = await importOriginal<typeof StsContracts>();
+      return { ...actual, ACCESS_TOKEN_ALGORITHMS: ['ML-DSA-87'] as const };
+    });
+    try {
+      const { createFeedVerifier: createVerifier } = await import('../../scripts/feed-verify');
+      const verifier = createVerifier(FEED_URL, async () => jwksResponse([key.publicJwk]));
+      await expect(verifier.openHead(head)).rejects.toThrow();
+    } finally {
+      vi.doUnmock('@kilocode/sts-contracts');
+      vi.resetModules();
+    }
   });
 
   it('verifies a head and its list fetched by the head list hash', async () => {

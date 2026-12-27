@@ -8,6 +8,10 @@ import {
   text,
   uniqueIndex,
 } from 'drizzle-orm/sqlite-core';
+import {
+  PAID_BENCHMARK_ACTIVE_REQUEST_STATUSES,
+  PAID_BENCHMARK_LIVE_REQUEST_STATUSES,
+} from '@kilocode/auto-routing-contracts';
 import type {
   AutoRouter,
   BenchmarkKind,
@@ -33,6 +37,17 @@ export type ClientProfileStatus = 'pending' | 'ready' | 'failed';
 
 /** Storage status: `failed` is retryable, `unavailable` is permanently failed. */
 export type BenchmarkProfileRowStatus = BenchmarkProfileStatus | 'unavailable';
+
+function sqlStatusTuple(statuses: readonly string[]): string {
+  return `(${statuses.map(status => `'${status.replaceAll("'", "''")}'`).join(', ')})`;
+}
+
+export const PAID_BENCHMARK_ACTIVE_REQUEST_STATUSES_SQL = sqlStatusTuple(
+  PAID_BENCHMARK_ACTIVE_REQUEST_STATUSES
+);
+export const PAID_BENCHMARK_LIVE_REQUEST_STATUSES_SQL = sqlStatusTuple(
+  PAID_BENCHMARK_LIVE_REQUEST_STATUSES
+);
 
 // Migrations are generated via `pnpm db:generate` (drizzle-kit) and applied
 // via wrangler d1 migrations apply.
@@ -1010,7 +1025,7 @@ export const paidBenchmarkRequests = sqliteTable(
     // the visible request is paused. Completed/failed rows do not block a fresh start.
     uniqueIndex('UQ_paid_benchmark_requests_live_router')
       .on(table.router_id)
-      .where(sql`${table.status} IN ('preparing', 'active')`),
+      .where(sql`${table.status} IN ${sql.raw(PAID_BENCHMARK_ACTIVE_REQUEST_STATUSES_SQL)}`),
   ]
 );
 

@@ -31,9 +31,12 @@ import type {
 import {
   BENCHMARK_PLATFORM_PROJECT_ID,
   PaidBenchmarkCaseStatusSchema,
+  isPaidBenchmarkLiveRequestStatus,
 } from '@kilocode/auto-routing-contracts';
 import {
   activePlatformRequestedProfileSql,
+  PAID_BENCHMARK_ACTIVE_REQUEST_STATUSES_SQL,
+  PAID_BENCHMARK_LIVE_REQUEST_STATUSES_SQL,
   type PaidBenchmarkRequestCaseRowStatus,
   type PaidBenchmarkRequestRowStatus,
   type PaidBillingOutboxKind,
@@ -347,7 +350,7 @@ export const PAID_CASE_UNUSABLE_REASON = 'The measurement finished without a usa
 
 const PAID_CASE_UNUSABLE_REASON_SQL = `'${PAID_CASE_UNUSABLE_REASON.replaceAll("'", "''")}'`;
 
-const LIVE_REQUEST_CASE_STATUSES_SQL = `('preparing', 'active', 'paused')`;
+const LIVE_REQUEST_CASE_STATUSES_SQL = PAID_BENCHMARK_LIVE_REQUEST_STATUSES_SQL;
 const RECORDED_REQUEST_CASE_STATUSES_SQL = `('reused', 'done', 'paused')`;
 
 /**
@@ -1623,7 +1626,7 @@ export function claimPaidCaseStatements(
           -- over closed history on every case claim.
           AND request_id IN (
             SELECT live.id FROM paid_benchmark_requests AS live
-            WHERE live.status IN ('preparing', 'active')
+            WHERE live.status IN ${PAID_BENCHMARK_ACTIVE_REQUEST_STATUSES_SQL}
           )
           -- Only the claim that actually owns the running generation writes it: a fenced,
           -- attached or stale claim leaves every row exactly as it was.
@@ -3506,7 +3509,7 @@ export function startPaidBenchmarkRequestStatements(
           AND NOT EXISTS (
             SELECT 1 FROM paid_benchmark_requests AS live
             WHERE live.router_id = paid_benchmark_quotes.router_id
-              AND live.status IN ('preparing', 'active')
+              AND live.status IN ${PAID_BENCHMARK_ACTIVE_REQUEST_STATUSES_SQL}
           )`
       )
       .bind(input.requestId, at, input.quoteId, at),
@@ -3528,7 +3531,7 @@ export function startPaidBenchmarkRequestStatements(
           AND NOT EXISTS (
             SELECT 1 FROM paid_benchmark_requests AS live
             WHERE live.router_id = paid_benchmark_quotes.router_id
-              AND live.status IN ('preparing', 'active')
+              AND live.status IN ${PAID_BENCHMARK_ACTIVE_REQUEST_STATUSES_SQL}
           )`
       )
       .bind(input.requestId, input.actorUserId, at, at, input.quoteId, input.requestId),
@@ -3685,7 +3688,7 @@ function closeRequestStatements(
       .prepare(
         `UPDATE paid_benchmark_requests SET status = ?, ${statusAssertion},
           pause_reason = ?, updated_at = ?
-        WHERE id = ? AND status IN ('preparing', 'active')`
+        WHERE id = ? AND status IN ${PAID_BENCHMARK_ACTIVE_REQUEST_STATUSES_SQL}`
       )
       .bind(input.status, ...statusBindings, input.pauseReason ?? null, at, input.requestId),
     db
@@ -3721,7 +3724,7 @@ function closeRequestStatements(
               AND other.rep = benchmark_case_runs.rep
               AND other.case_id = benchmark_case_runs.case_id
               AND other.status IN ('queued', 'running')
-              AND request.status IN ('preparing', 'active') AND other.request_id <> ?
+              AND request.status IN ${PAID_BENCHMARK_ACTIVE_REQUEST_STATUSES_SQL} AND other.request_id <> ?
           )
           AND NOT EXISTS (
             SELECT 1 FROM benchmark_case_payers AS payer
@@ -3924,7 +3927,7 @@ function queuedDisplayBackfillStatements(
   row: { request_id: string; status: string | null },
   now?: number
 ): D1PreparedStatement[] {
-  const live = row.status === 'preparing' || row.status === 'active' || row.status === 'paused';
+  const live = isPaidBenchmarkLiveRequestStatus(row.status);
   return [
     ...(live
       ? syncPaidRequestCaseDisplayStatements(db, {
@@ -4025,7 +4028,7 @@ function guardedPaidRequestFailStatements(
         `UPDATE paid_benchmark_requests
         SET status = 'failed', failure_reason = ?, failure_retryable = ?, pause_reason = NULL,
           updated_at = ?
-        WHERE id = ? AND status IN ('preparing', 'active') AND (${input.guardSql})`
+        WHERE id = ? AND status IN ${PAID_BENCHMARK_ACTIVE_REQUEST_STATUSES_SQL} AND (${input.guardSql})`
       )
       .bind(reason, retryable ? 1 : 0, at, input.requestId, ...input.guardParams),
     db
@@ -4060,7 +4063,7 @@ function guardedPaidRequestFailStatements(
               AND other.rep = benchmark_case_runs.rep
               AND other.case_id = benchmark_case_runs.case_id
               AND other.status IN ('queued', 'running')
-              AND other_request.status IN ('preparing', 'active') AND other.request_id <> ?
+              AND other_request.status IN ${PAID_BENCHMARK_ACTIVE_REQUEST_STATUSES_SQL} AND other.request_id <> ?
           )
           AND NOT EXISTS (
             SELECT 1 FROM benchmark_case_payers AS payer

@@ -61,6 +61,7 @@ import {
   modelSummaries,
   PARKED_REQUESTED_AT,
   pendingDeciderOutputs,
+  PAID_BENCHMARK_ACTIVE_REQUEST_STATUSES_SQL,
   profileRemeasures,
   routingTableCandidates,
   routingTables,
@@ -1265,7 +1266,7 @@ export async function listPaidRequestedPairs(
       FROM paid_benchmark_requests AS req
       JOIN paid_benchmark_request_cases AS rq ON rq.request_id = req.id
       WHERE req.owner_type = ? AND req.owner_id = ? AND req.router = ?
-        AND req.engine_identity = ? AND req.status IN ('preparing', 'active')
+        AND req.engine_identity = ? AND req.status IN ${PAID_BENCHMARK_ACTIVE_REQUEST_STATUSES_SQL}
         AND rq.model IN (SELECT value FROM json_each(?))
         AND rq.status IN ('queued', 'running')`
     )

@@ -20,11 +20,14 @@ import { load } from 'js-yaml';
 
 import {
   DEPENDENCY_INPUTS,
+  GLOBAL,
   LINT_GROUPS,
   lintGroupForWorkspace,
   packageTypecheckGroupsForRepository,
+  selectAffected,
   selectGroups,
 } from './affected-workspaces.mjs';
+import { evaluateFilters } from './ci/match-path-filters.mjs';
 
 // GitHub resolves `$/path` (self-repository syntax) and `./path` to the same
 // in-repo action, so the suites compare one spelling.
@@ -1261,6 +1264,117 @@ test('native build prerequisites and the source SBOM skip checkout mirror refres
   ]) {
     const checkout = job.steps.find(step => step.uses?.startsWith('useblacksmith/checkout@'));
     assert.equal(checkout?.env?.BLACKSMITH_VM_ID, '');
+  }
+});
+
+// Every job that checks out on a runner that can be a kwf-spot warm VM reads
+// git objects from the host mirror through the gated warm step, and leaves the
+// Blacksmith checkout to the other runners. Jobs without a checkout step (the
+// result aggregators) and jobs whose runs-on never selects a warm label stay
+// outside this list. The number is the fetch depth the job needs: a pull
+// request merge commit or any job that reads HEAD's parents needs 2.
+const warmCheckoutJobs = {
+  'kilo-app-ci.yml': [
+    ['mobile-changes', 2],
+    ['prepare-harness-sdk', 1],
+    ['prepare-trpc', 2],
+    ['mobile-typecheck', 1],
+    ['mobile-lint', 1],
+    ['i18n-leftover', 1],
+    ['i18n-catalogs', 1],
+    ['check-unused', 1],
+    ['mobile-test', 1],
+  ],
+  'extension-ci.yml': [
+    ['changes', 2],
+    ['verify', 1],
+  ],
+};
+const canSelectWarmRunner = job =>
+  /startsWith\(vars\.KWF(?:_PR)?_(?:FAST|WARM)_RUNNER_LABEL, 'kwf-'\)/.test(
+    String(job['runs-on'] ?? '')
+  );
+
+test('every warm-runner checkout job runs the warm step before the Blacksmith fallback', () => {
+  for (const [file, entries] of Object.entries(warmCheckoutJobs)) {
+    const found = [];
+    for (const [name, job] of Object.entries(workflows[file].jobs)) {
+      if (!canSelectWarmRunner(job)) continue;
+      const steps = job.steps ?? [];
+      const checkouts = steps.filter(
+        step =>
+          step.name === 'Fast warm checkout' ||
+          String(step.uses ?? '').startsWith('useblacksmith/checkout@')
+      );
+      if (checkouts.length === 0) continue;
+      found.push(name);
+      const warm = steps.filter(step => step.name === 'Fast warm checkout');
+      const blacksmith = steps.filter(step =>
+        String(step.uses ?? '').startsWith('useblacksmith/checkout@')
+      );
+      assert.equal(warm.length, 1, `${file}:${name} has one Fast warm checkout`);
+      assert.equal(blacksmith.length, 1, `${file}:${name} has one Blacksmith checkout`);
+      assert.equal(
+        warm[0].if,
+        "${{ startsWith(runner.name, 'kwf-spot-') }}",
+        `${file}:${name} warm step runs only on kwf-spot runners`
+      );
+      assert.equal(
+        blacksmith[0].if,
+        "${{ !startsWith(runner.name, 'kwf-spot-') }}",
+        `${file}:${name} Blacksmith checkout runs only off kwf-spot runners`
+      );
+      assert.ok(
+        steps.indexOf(warm[0]) < steps.indexOf(blacksmith[0]),
+        `${file}:${name} warm step precedes the Blacksmith checkout`
+      );
+    }
+    assert.deepEqual(
+      found,
+      entries.map(([name]) => name),
+      `${file} warm-runner checkout jobs`
+    );
+  }
+});
+
+test('kilo-app and extension warm checkout steps equal the canonical copy for their depth', () => {
+  const ci = workflows['ci.yml'].jobs;
+  const canonical = {
+    1: ci['repo-guards'].steps.find(step => step.name === 'Fast warm checkout'),
+    2: ci['changes'].steps.find(step => step.name === 'Fast warm checkout'),
+  };
+  for (const [file, entries] of Object.entries(warmCheckoutJobs)) {
+    for (const [name, depth] of entries) {
+      const step = workflows[file].jobs[name].steps.find(
+        candidate => candidate.name === 'Fast warm checkout'
+      );
+      assert.deepEqual(step, canonical[depth], `${file}:${name} depth-${depth} warm checkout copy`);
+    }
+  }
+});
+
+test('depth-2 warm checkouts fetch HEAD parents and keep the shallow boundary', () => {
+  for (const [file, entries] of Object.entries(warmCheckoutJobs)) {
+    for (const [name, depth] of entries) {
+      if (depth !== 2) continue;
+      const job = workflows[file].jobs[name];
+      const warm = job.steps.find(step => step.name === 'Fast warm checkout');
+      const checkout = job.steps.find(step =>
+        String(step.uses ?? '').startsWith('useblacksmith/checkout@')
+      );
+      assert.equal(checkout.with['fetch-depth'], 2, `${file}:${name} Blacksmith keeps depth 2`);
+      assert.ok(
+        warm.run.includes('for p in $(git -C "$CACHE" show -s --format=%P "$SHA" 2>/dev/null); do'),
+        `${file}:${name} checks HEAD's parents are present and not shallow`
+      );
+      assert.ok(
+        warm.run.includes(
+          'for p in "$SHA" $(git -C "$CACHE" show -s --format=%P "$SHA" 2>/dev/null); do'
+        ),
+        `${file}:${name} writes HEAD and its parents to the checkout shallow file`
+      );
+      assert.ok(warm.run.includes('--depth=2'), `${file}:${name} fetches depth 2`);
+    }
   }
 });
 
@@ -2728,7 +2842,10 @@ test('test-scripts and test-scripts-db start only for the inputs their suites re
 
   const scriptJob = ciJobs['test-scripts'];
   const dbJob = ciJobs['test-scripts-db'];
-  assert.equal(scriptJob.if, "needs.changes.outputs.test_scripts == 'true'");
+  assert.equal(
+    scriptJob.if,
+    "needs.changes.outputs.test_scripts == 'true' || fromJSON(needs.changes.outputs.affected).full"
+  );
   assert.equal(scriptJob.services, undefined, 'script-only job starts no Docker services');
   assert.deepEqual(scriptJob.strategy.matrix.shard, [1, 2], 'the script suite runs two shards');
   assert.equal(scriptJob.strategy['fail-fast'], false);
@@ -2900,6 +3017,71 @@ test('test-scripts and test-scripts-db start only for the inputs their suites re
       `${webJob}: gated on the shared filter alone`
     );
     assert.doesNotMatch(condition, /test_scripts/, `${webJob}: a script input starts no web job`);
+  }
+});
+
+test('test-scripts runs for every detector global input on pull_request and merge_group', () => {
+  const scriptJob = ciJobs['test-scripts'];
+  const webWorkspace = {
+    name: 'web',
+    dir: 'apps/web',
+    manifest: { dependencies: {}, scripts: { test: 'jest' } },
+  };
+  const samplesByPattern = new Map([
+    [
+      /^(package\.json|\.npmrc|\.pnpmfile\.cjs|\.nvmrc|tsconfig[^/]*\.json)$/.source,
+      ['package.json', '.npmrc', '.pnpmfile.cjs', '.nvmrc', 'tsconfig.json', 'tsconfig.base.json'],
+    ],
+    [/^\.github\/workflows\/ci\.yml$/.source, ['.github/workflows/ci.yml']],
+    [/^\.github\/actions\//.source, ['.github/actions/custom/action.yml']],
+    [
+      /^scripts\/(affected-workspaces\.mjs|changed-dependencies\.mjs|build-key-inputs\.mjs|ttsc-plugin-key\.mjs)$/
+        .source,
+      [
+        'scripts/affected-workspaces.mjs',
+        'scripts/changed-dependencies.mjs',
+        'scripts/build-key-inputs.mjs',
+        'scripts/ttsc-plugin-key.mjs',
+      ],
+    ],
+  ]);
+  const globalSources = new Set(GLOBAL.map(pattern => pattern.source));
+  for (const source of samplesByPattern.keys()) {
+    assert.ok(
+      globalSources.has(source),
+      `global sample group must name a GLOBAL pattern: ${source}`
+    );
+  }
+  const check = (file, eventName) => {
+    const affected = selectAffected({
+      items: [webWorkspace],
+      changedFiles: [file],
+      dependencyDirs: [],
+      references: [],
+    });
+    assert.equal(affected.full, true, `${file} must make the detector full`);
+    const filters = evaluateFilters({ changedFiles: [file], baseValid: true, eventName });
+    const context = ciJobContext({
+      event: eventName,
+      needsChanges: { test_scripts: filters.test_scripts, affected: JSON.stringify(affected) },
+    });
+    assert.equal(
+      evaluateStepCondition(scriptJob.if, context),
+      true,
+      `${file} (${eventName}) must start test-scripts`
+    );
+  };
+  for (const eventName of ['pull_request', 'merge_group']) {
+    for (const pattern of GLOBAL) {
+      const samples = samplesByPattern.get(pattern.source);
+      assert.ok(samples?.length, `GLOBAL pattern ${pattern} needs at least one sample path`);
+      for (const file of samples) {
+        assert.equal(pattern.test(file), true, `${pattern} must match its sample ${file}`);
+        check(file, eventName);
+      }
+    }
+    // An unattributable root path also makes the detector full.
+    check('unknown/file.ts', eventName);
   }
 });
 

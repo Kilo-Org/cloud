@@ -15,17 +15,14 @@ import {
   Terminal,
 } from '@/components/ui/icons';
 
-import { getToolPresentationKind } from './tool-presentation';
+import { resolveToolPresentationKind } from './tool-presentation';
 
 /**
  * The exact leading icon the tool's card renders. Each tool maps to the icon
  * its card passes to `FixedPartRow`; unknown tools use the generic card's Plug.
  */
 export function getToolRowIcon(tool: string): LucideIcon {
-  const kind = getToolPresentationKind(tool);
-  if (kind === undefined) {
-    return Plug;
-  }
+  const kind = resolveToolPresentationKind(tool);
   switch (kind) {
     case 'read': {
       return Eye;
@@ -63,7 +60,12 @@ export function getToolRowIcon(tool: string): LucideIcon {
     case 'suggest': {
       return Sparkles;
     }
+    case 'generic': {
+      return Plug;
+    }
     default: {
+      const exhaustive: never = kind;
+      void exhaustive;
       return Plug;
     }
   }

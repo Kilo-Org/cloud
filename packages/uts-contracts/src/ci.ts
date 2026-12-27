@@ -52,6 +52,7 @@ export const GATEWAY_CI_BOTS = {
     UTS_ACCESS_TOKEN_LIFETIME_SECONDS
   ),
   'ci-handbook-kilo-review': ciBot('ci-handbook-kilo-review', UTS_ACCESS_TOKEN_LIFETIME_SECONDS),
+  'ci-bouncer-review': ciBot('ci-bouncer-review', UTS_ACCESS_TOKEN_LIFETIME_SECONDS),
 } as const;
 
 export type GatewayCiBotWorkload = keyof typeof GATEWAY_CI_BOTS;

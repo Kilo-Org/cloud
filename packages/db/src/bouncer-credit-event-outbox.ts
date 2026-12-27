@@ -42,6 +42,7 @@ import type { ExtractTablesWithRelations, SQL } from 'drizzle-orm';
 import type { NodePgDatabase, NodePgQueryResultHKT } from 'drizzle-orm/node-postgres';
 import type { PgTransaction } from 'drizzle-orm/pg-core';
 
+import { purgeTerminalOutboxRows } from './outbox-retention';
 import type * as schema from './schema';
 import {
   bouncer_credit_event_outbox,
@@ -359,41 +360,6 @@ export async function reclaimStaleBouncerCreditEvents(
 // ----- purge and retention -------------------------------------------------------
 
 /**
- * Deletes up to `limit` terminal rows of one `status` whose `timestampColumn` is older than
- * `retentionDays`, oldest first, and returns how many were deleted.
- */
-async function purgeTerminalRows(
-  database: BouncerCreditEventOutboxDatabase,
-  params: {
-    status: 'delivered' | 'failed';
-    timestampColumn: 'delivered_at' | 'created_at';
-    retentionDays: number;
-    limit: number;
-  }
-): Promise<number> {
-  const timestamp =
-    params.timestampColumn === 'delivered_at'
-      ? bouncer_credit_event_outbox.delivered_at
-      : bouncer_credit_event_outbox.created_at;
-  const statusPredicate =
-    params.status === 'delivered'
-      ? sql`${bouncer_credit_event_outbox.status} = 'delivered'`
-      : sql`${bouncer_credit_event_outbox.status} = 'failed'`;
-  const deleted = await database
-    .delete(bouncer_credit_event_outbox)
-    .where(sql`${bouncer_credit_event_outbox.id} IN (
-      SELECT ${bouncer_credit_event_outbox.id}
-      FROM ${bouncer_credit_event_outbox}
-      WHERE ${statusPredicate}
-        AND ${timestamp} < now() - make_interval(days => ${params.retentionDays})
-      ORDER BY ${timestamp} ASC
-      LIMIT ${params.limit}
-    )`)
-    .returning({ id: bouncer_credit_event_outbox.id });
-  return deleted.length;
-}
-
-/**
  * Deletes terminal rows past their retention window, so the outbox cannot grow
  * without bound. Runs on the same cron pass as the drain. Delivered rows count
  * retention from `delivered_at`; failed rows count from `created_at`, because
@@ -404,15 +370,15 @@ export async function purgeExpiredBouncerCreditEvents(
   database: BouncerCreditEventOutboxDatabase,
   limit: number
 ): Promise<PurgeBouncerCreditEventOutboxResult> {
-  const deliveredPurged = await purgeTerminalRows(database, {
+  const deliveredPurged = await purgeTerminalOutboxRows(database, {
+    table: bouncer_credit_event_outbox,
     status: 'delivered',
-    timestampColumn: 'delivered_at',
     retentionDays: BOUNCER_CREDIT_EVENT_OUTBOX_DELIVERED_RETENTION_DAYS,
     limit,
   });
-  const failedPurged = await purgeTerminalRows(database, {
+  const failedPurged = await purgeTerminalOutboxRows(database, {
+    table: bouncer_credit_event_outbox,
     status: 'failed',
-    timestampColumn: 'created_at',
     retentionDays: BOUNCER_CREDIT_EVENT_OUTBOX_FAILED_RETENTION_DAYS,
     limit,
   });

@@ -2074,13 +2074,14 @@ dynamic:
     ttlSeconds: 900 # 300 to 3600; the default is 3600
     maxActive: 2 # run attempts holding unexpired tokens
     maxPerHour: 12 # run attempts per hour
-    maxPerRun: 2 # creations per run attempt in a rolling hour
+    maxPerRun: 4 # creations per run attempt in a rolling hour, including creation retries
 ```
 
 Bouncer's `deploy.yml` can run on push while the scheduled controller rolls out. Both events
 require the same direct workflow on protected `main` in `production`. The health check reads
 `BOUNCER_DEPLOY_AXIOM_QUERY_TOKEN` only from `/ci/ci-deploy-bouncer`; alerts use
-`KWF_SLACK_ALERT_WEBHOOK_URL` from `/shared`.
+`KWF_SLACK_ALERT_WEBHOOK_URL` from `/shared`. The scheduled `bouncer-alarm` job uses
+`ci-bouncer-alarm` to read only that webhook, without a deploy grant or service-token scope.
 
 **Bouncer rollout gate.** Changing `events` changes the identity digest. The new STS version
 withdraws live tokens with the old digest on its next alarm (at most a minute apart while

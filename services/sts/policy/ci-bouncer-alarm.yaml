@@ -1,0 +1,14 @@
+workload: ci-bouncer-alarm
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/bouncer
+  repositoryId: '1395255492'
+  repositoryOwnerId: '201822503'
+  environment: bouncer-alarm
+  refs: [refs/heads/main]
+  requireRefProtected: true
+  jobWorkflowRefs: [Kilo-Org/bouncer/.github/workflows/deploy.yml@refs/heads/main]
+  events: [schedule]
+  directWorkflow: true
+secrets: [KWF_SLACK_ALERT_WEBHOOK_URL]

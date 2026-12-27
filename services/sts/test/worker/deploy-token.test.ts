@@ -985,6 +985,30 @@ describe('mint', () => {
     }
   });
 
+  it.each([false, true])(
+    'caps the shipped Bouncer deploy at four creations per attempt (retry: %s)',
+    async retry => {
+      const cloudflare = shippedCloudflare();
+      try {
+        if (retry) {
+          cloudflare.queueCreateResponse(() => new Response('upstream error', { status: 500 }));
+        }
+        const workload = 'ci-deploy-bouncer';
+        for (let i = 0; i < (retry ? 3 : 4); i++) {
+          expect(await requestFor(workload)).toMatchObject({ status: 'minted' });
+        }
+        expect(await requestFor(workload)).toMatchObject({
+          status: 'limited',
+          reason: 'run_limit',
+        });
+        expect(cloudflare.creates()).toHaveLength(4);
+      } finally {
+        DeployTokenDO.cloudflareDeployPins = TEST_PINS;
+        DeployTokenDO.policyIndexOverride = authority.policies;
+      }
+    }
+  );
+
   it('limits the shipped Bouncer plan to one read token per attempt and refuses a deploy grant', async () => {
     const cloudflare = shippedCloudflare();
     const request = (attempt: string, grant?: CloudflareDeployGrant) =>

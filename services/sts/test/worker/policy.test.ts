@@ -3007,6 +3007,7 @@ describe('Bouncer Watch credentials', () => {
     const productionHolders = [
       'auto-routing-benchmark',
       'bouncer-watch',
+      'ci-bouncer-review',
       'ci-handbook-kilo-review',
       'ci-handbook-weekly-digest',
       'ci-kilo-bench-deepswe',

@@ -11,6 +11,7 @@ import {
   ensureTrustedChildDirectory,
   loadLibc,
   lstatPinnedChildAt,
+  openPinnedWriteFileAt,
   openTrustedChildDirectory,
   pinTrustedHome,
   pinWorkspaceDirectory,
@@ -904,6 +905,35 @@ describe('pinned traversal availability', () => {
     expect(pinWorkspaceDirectory(workspace, '../outside')).toBeNull();
     await fs.symlink(outside, path.join(workspace, 'escape-dir'));
     expect(pinWorkspaceDirectory(workspace, 'escape-dir')).toBeNull();
+  });
+
+  it('applies the requested mode to a created file before returning the descriptor', async () => {
+    const libc = loadLibc();
+    if (libc === null) return;
+    const parentFd = fsSync.openSync(
+      workspace,
+      fsSync.constants.O_RDONLY | fsSync.constants.O_DIRECTORY
+    );
+    const realOpenat = libc.openat.bind(libc);
+    const openatSpy = spyOn(libc, 'openat').mockImplementation(
+      (dirfd: number, name: Buffer, flags: number, mode: number) => {
+        const deliveredMode = (flags & fsSync.constants.O_CREAT) !== 0 ? 0 : mode;
+        return realOpenat(dirfd, name, flags, deliveredMode);
+      }
+    );
+    try {
+      const opened = openPinnedWriteFileAt(parentFd, 'created.txt', 0o644);
+      expect(opened.ok).toBe(true);
+      if (!opened.ok) return;
+      try {
+        expect(fsSync.fstatSync(opened.fd).mode & 0o777).toBe(0o644);
+      } finally {
+        closePinnedDescriptor(opened.fd);
+      }
+    } finally {
+      openatSpy.mockRestore();
+      closePinnedDescriptor(parentFd);
+    }
   });
 });
 

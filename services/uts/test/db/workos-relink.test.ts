@@ -773,6 +773,255 @@ describe('a WorkOS relink that cannot keep its method', () => {
   });
 });
 
+describe('a WorkOS relink on a domain whose policy requires SSO', () => {
+  async function storeWhereConnectionServes(
+    connection: string,
+    domain: string
+  ): Promise<SubjectStore> {
+    const sso: SsoAuthority = async input => {
+      const answer = await authorityFixture.sso(input);
+      if (
+        input.kind === 'connection' &&
+        input.workosConnectionId === connection &&
+        answer.outcome === 'ok'
+      )
+        return { ...answer, verifiedDomains: [...answer.verifiedDomains, domain] };
+      return answer;
+    };
+    return identityStoreSubjects(
+      new IdentityStore(await db.connect('uts_app_a')),
+      undefined,
+      undefined,
+      false,
+      { sso }
+    );
+  }
+
+  async function storeWithFailingDomainPolicy(): Promise<SubjectStore> {
+    const sso: SsoAuthority = async input =>
+      input.kind === 'domain' ? { outcome: 'retry' } : await authorityFixture.sso(input);
+    return identityStoreSubjects(
+      new IdentityStore(await db.connect('uts_app_a')),
+      undefined,
+      undefined,
+      false,
+      { sso }
+    );
+  }
+
+  it('quarantines a relink onto another organization connection when the domain requires SSO', async () => {
+    const ownerOrg = company();
+    const otherOrg = company();
+    const first = account(ownerOrg.domain);
+    const { app_user_id: subject, primary_email: email } = first;
+    expect(await copy(first)).toMatchObject({ outcome: 'imported' });
+    authorityFixture.policy(ownerOrg.org, 'required');
+    await insertBrowserSession(owner, subject);
+    const store = await storeWhereConnectionServes(otherOrg.connection, ownerOrg.domain);
+    const body = relinkBody(subject, email, otherOrg.connection, 101);
+
+    expect(await relink(body, store)).toMatchObject({
+      outcome: 'refused',
+      error: 'credential_recovery_required',
+    });
+    expect(await signIn(subject)).toEqual({
+      methods: [],
+      passkeys: 0,
+      sessions: 0,
+      account: quarantined,
+    });
+    expect(await relinkAudits(subject)).toEqual([
+      expect.objectContaining({
+        workosKept: false,
+        workosAdded: false,
+        recoveryRequired: true,
+      }),
+    ]);
+  });
+
+  it('removes an existing WorkOS method bound to another organization when the domain requires SSO', async () => {
+    const ownerOrg = company();
+    const otherOrg = company();
+    const first = account(ownerOrg.domain);
+    const { app_user_id: subject, primary_email: email } = first;
+    const providerSubject = `workos_${subject}`;
+    expect(await copy(first)).toMatchObject({ outcome: 'imported' });
+    authorityFixture.policy(ownerOrg.org, 'required');
+    await owner.query(
+      `INSERT INTO uts.sign_in_methods (account_id, provider, provider_subject, verified_email, workos_connection_id)
+       VALUES ($1, 'workos', $2, $3, $4)`,
+      [subject, providerSubject, email, otherOrg.connection]
+    );
+    await insertBrowserSession(owner, subject);
+    const store = await storeWhereConnectionServes(otherOrg.connection, ownerOrg.domain);
+    const body = relinkBody(subject, email, otherOrg.connection, 101, { providerSubject });
+
+    expect(await relink(body, store)).toMatchObject({
+      outcome: 'refused',
+      error: 'credential_recovery_required',
+    });
+    expect(await signIn(subject)).toEqual({
+      methods: [],
+      passkeys: 0,
+      sessions: 0,
+      account: quarantined,
+    });
+    expect(await relinkAudits(subject)).toEqual([
+      expect.objectContaining({
+        removedMethods: 3,
+        workosKept: false,
+        workosAdded: false,
+        recoveryRequired: true,
+      }),
+    ]);
+  });
+
+  it('does not add another organization WorkOS method to an account already in recovery', async () => {
+    const ownerOrg = company();
+    const otherOrg = company();
+    const first = account(ownerOrg.domain);
+    const { app_user_id: subject, primary_email: email } = first;
+    expect(await copy(first)).toMatchObject({ outcome: 'imported' });
+    authorityFixture.policy(ownerOrg.org, 'required');
+    await owner.query(
+      `UPDATE uts.accounts SET status = 'blocked', blocked_at = now(),
+         credential_recovery_required = true WHERE id = $1`,
+      [subject]
+    );
+    const store = await storeWhereConnectionServes(otherOrg.connection, ownerOrg.domain);
+    const body = relinkBody(subject, email, otherOrg.connection, 101);
+
+    expect(await relink(body, store)).toMatchObject({
+      outcome: 'refused',
+      error: 'credential_recovery_required',
+    });
+    expect(await signIn(subject)).toEqual({
+      methods: [],
+      passkeys: 0,
+      sessions: 0,
+      account: quarantined,
+    });
+    expect(await relinkAudits(subject)).toEqual([
+      expect.objectContaining({
+        workosKept: false,
+        workosAdded: false,
+        recoveryRequired: true,
+      }),
+    ]);
+  });
+
+  it('keeps a WorkOS method on a connection of the organization requiring SSO', async () => {
+    const ownerOrg = company();
+    const first = account(ownerOrg.domain);
+    const { app_user_id: subject, primary_email: email } = first;
+    expect(await copy(first)).toMatchObject({ outcome: 'imported' });
+    authorityFixture.policy(ownerOrg.org, 'required');
+    await insertBrowserSession(owner, subject);
+    const body = relinkBody(subject, email, ownerOrg.connection, 101);
+
+    expect(await relink(body)).toMatchObject({ outcome: 'applied' });
+    expect(await signIn(subject)).toEqual({
+      methods: workosOnly(body.provider_subject, ownerOrg.connection),
+      passkeys: 0,
+      sessions: 0,
+      account: active,
+    });
+    expect(await relinkAudits(subject)).toEqual([
+      expect.objectContaining({
+        workosKept: true,
+        workosAdded: true,
+        recoveryRequired: false,
+      }),
+    ]);
+  });
+
+  it('fails closed when the required SSO policy is misconfigured', async () => {
+    const ownerOrg = company();
+    const first = account(ownerOrg.domain);
+    const { app_user_id: subject, primary_email: email } = first;
+    expect(await copy(first)).toMatchObject({ outcome: 'imported' });
+    const otherOrg = company();
+    authorityFixture.domain(otherOrg.org, ownerOrg.domain);
+    authorityFixture.policy(ownerOrg.org, 'required');
+    await insertBrowserSession(owner, subject);
+    const body = relinkBody(subject, email, otherOrg.connection, 101);
+
+    expect(await relink(body)).toMatchObject({
+      outcome: 'refused',
+      error: 'credential_recovery_required',
+    });
+    expect(await signIn(subject)).toEqual({
+      methods: [],
+      passkeys: 0,
+      sessions: 0,
+      account: quarantined,
+    });
+    expect(await relinkAudits(subject)).toEqual([
+      expect.objectContaining({
+        workosKept: false,
+        workosAdded: false,
+        recoveryRequired: true,
+      }),
+    ]);
+  });
+
+  it('retries without writing anything when the domain policy read fails', async () => {
+    const { connection, domain } = company();
+    const first = account(domain);
+    const { app_user_id: subject, primary_email: email } = first;
+    expect(await copy(first)).toMatchObject({ outcome: 'imported' });
+    await insertBrowserSession(owner, subject);
+    const before = await signIn(subject);
+    const cutoff = await cutoffOf(subject);
+    const store = await storeWithFailingDomainPolicy();
+
+    await expect(relink(relinkBody(subject, email, connection, 101), store)).rejects.toMatchObject({
+      failure: 'retryable',
+      sqlState: '40001',
+    });
+    expect(await signIn(subject)).toEqual(before);
+    expect(before).toMatchObject({ passkeys: 1, sessions: 1, account: active });
+    expect(await cutoffOf(subject)).toBe(cutoff);
+    expect(await floorOf(subject)).toBeNull();
+    expect(await relinkAudits(subject)).toEqual([]);
+    const { rows } = await owner.query(
+      `SELECT 1 FROM uts.subject_operations WHERE target = $1 AND operation = 'workos_relink_sync'`,
+      [subject]
+    );
+    expect(rows).toEqual([]);
+  });
+
+  it('retries without writing anything when the domain policy read fails for an account in recovery', async () => {
+    const { connection, domain } = company();
+    const first = account(domain);
+    const { app_user_id: subject, primary_email: email } = first;
+    expect(await copy(first)).toMatchObject({ outcome: 'imported' });
+    await owner.query(
+      `UPDATE uts.accounts SET status = 'blocked', blocked_at = now(),
+         credential_recovery_required = true WHERE id = $1`,
+      [subject]
+    );
+    const before = await signIn(subject);
+    const cutoff = await cutoffOf(subject);
+    const store = await storeWithFailingDomainPolicy();
+
+    await expect(relink(relinkBody(subject, email, connection, 101), store)).rejects.toMatchObject({
+      failure: 'retryable',
+      sqlState: '40001',
+    });
+    expect(await signIn(subject)).toEqual(before);
+    expect(before).toMatchObject({ passkeys: 1, account: quarantined });
+    expect(before.methods).toHaveLength(2);
+    expect(await cutoffOf(subject)).toBe(cutoff);
+    expect(await relinkAudits(subject)).toEqual([]);
+    const { rows } = await owner.query(
+      `SELECT 1 FROM uts.subject_operations WHERE target = $1 AND operation = 'workos_relink_sync'`,
+      [subject]
+    );
+    expect(rows).toEqual([]);
+  });
+});
+
 describe('a WorkOS relink of an account UTS does not hold', () => {
   it('tombstones the subject: an older copy is stale and the newer copy imports', async () => {
     const { connection, domain } = company();

@@ -582,18 +582,27 @@ export function identityStoreSubjects(
     syncWorkosRelink: async input => {
       const connectionId = input.request.workos_connection_id;
       // A relink that names no proven connection can never keep its method: nothing to ask.
-      const connection: WorkosAnswer =
-        connectionId === null
-          ? { kind: 'unusable' }
-          : workosAnswerOf(
-              ports.sso
-                ? await ssoAuthorityForConnection(ports.sso, connectionId)
-                : { kind: 'unavailable' },
-              connectionId
-            );
+      let connection: WorkosAnswer = { kind: 'unusable' };
+      let required: SsoRequirement | null = null;
+      if (connectionId !== null) {
+        const sso = ports.sso ?? null;
+        // The connection authority and the domain policy are independent live reads, kept
+        // before the transaction so no lock spans a network call. Settlement order preserves
+        // the original precedence: the connection answer before the domain policy read.
+        const [connectionSettled, requiredSettled] = await Promise.allSettled([
+          sso === null
+            ? Promise.resolve({ kind: 'unavailable' as const })
+            : ssoAuthorityForConnection(sso, connectionId),
+          requiredSsoOrganization(sso, input.request.verified_email),
+        ]);
+        if (connectionSettled.status === 'rejected') throw connectionSettled.reason;
+        connection = workosAnswerOf(connectionSettled.value, connectionId);
+        if (requiredSettled.status === 'rejected') throw requiredSettled.reason;
+        required = requiredSettled.value.kind === 'unavailable' ? null : requiredSettled.value;
+      }
       try {
         return await transaction(async tx => {
-          const result = await syncWorkosRelink(tx, input, connection);
+          const result = await syncWorkosRelink(tx, input, connection, required);
           if ('feedEntries' in result)
             await advanceWebInvalidationFloor(
               tx,

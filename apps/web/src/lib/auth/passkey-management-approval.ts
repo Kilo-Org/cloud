@@ -1,7 +1,6 @@
 import 'server-only';
 
 import { STEP_UP_ENROLLMENT_FRESH_SIGNIN_MS } from '@kilocode/web-shared/lib/admin/step-up-policy';
-import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 
 import {
   readPasskeyManagementSsoRequestForApproval,
@@ -93,14 +92,10 @@ export async function evaluatePasskeyManagementApproval(params: {
     return { status: 'expired' };
   }
 
-  const owner = await findUserById(request.userId);
-  if (!owner) {
-    return { status: 'expired' };
-  }
   // Account recovery rotates the pepper, which invalidates the request in the
   // write path. Report the same answer here so the page never offers a form
   // whose approval writes nothing.
-  if ((request.webSessionPepper ?? null) !== (owner.web_session_pepper ?? null)) {
+  if ((request.webSessionPepper ?? null) !== (request.ownerWebSessionPepper ?? null)) {
     return { status: 'expired' };
   }
 
@@ -117,13 +112,13 @@ export async function evaluatePasskeyManagementApproval(params: {
     return {
       status: 'approved',
       operation: request.operation,
-      accountEmail: owner.google_user_email,
+      accountEmail: request.ownerEmail,
     };
   }
 
   // The account's domain must still require the organization the request was started for.
   const requiredOrganizationId = await resolveRequiredPasskeyManagementSsoOrganization(
-    owner.google_user_email,
+    request.ownerEmail,
     request.ssoOrganizationId
   );
   if (!requiredOrganizationId) return { status: 'organization_not_required' };
@@ -145,7 +140,7 @@ export async function evaluatePasskeyManagementApproval(params: {
     status: 'ready',
     requestId: params.requestId,
     operation: request.operation,
-    accountEmail: owner.google_user_email,
+    accountEmail: request.ownerEmail,
     requiredOrganizationId,
   };
 }

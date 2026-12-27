@@ -821,38 +821,6 @@ export async function publishKFactoryArtifact(
     request,
     storedResponseSchema: kfactoryArtifactPublicationSummarySchema,
   };
-  const preflight = await checkKFactoryIdempotentWrite(idempotency);
-  if (preflight.status === 'replayed' || preflight.status === 'conflict') return preflight;
-
-  const context = await loadKFactoryTaskContext(db, input.ownerId, input.taskId);
-  if (!context) return { status: 'not_found' };
-  if (!context.unitIds.has(input.input.producerUnitId)) return { status: 'invalid_request' };
-
-  const documentRevision = await loadDocumentRevisionForPublish(db, {
-    ownerId: input.ownerId,
-    taskId: input.taskId,
-    documentRevisionId: input.input.documentRevisionId,
-  });
-  if (!documentRevision) return { status: 'not_found' };
-  if (documentRevision.documentMilestoneId !== null) return { status: 'invalid_request' };
-  if (
-    documentRevision.documentUnitId !== null &&
-    documentRevision.documentUnitId !== input.input.producerUnitId
-  ) {
-    return { status: 'wrong_producer' };
-  }
-  if (documentRevision.documentRetiredAt !== null) return { status: 'document_retired' };
-  const latest = await loadLatestPublicationRowForDocument(db, {
-    ownerId: input.ownerId,
-    taskId: input.taskId,
-    documentId: documentRevision.documentId,
-  });
-  if (latest && latest.producerUnitId !== input.input.producerUnitId) {
-    const recheck = await checkKFactoryIdempotentWrite(idempotency);
-    if (recheck.status === 'replayed' || recheck.status === 'conflict') return recheck;
-    return { status: 'wrong_producer' };
-  }
-
   try {
     return await runKFactoryIdempotentWrite({
       ...idempotency,

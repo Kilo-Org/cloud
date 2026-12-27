@@ -4145,6 +4145,13 @@
       "when": 1798247000000,
       "tag": "0591_app_reported_messages_ownership_retention",
       "breakpoints": true
+    },
+    {
+      "idx": 592,
+      "version": "7",
+      "when": 1798248000000,
+      "tag": "0592_user_notification_history_id_tiebreaker_indexes",
+      "breakpoints": true
     }
   ]
 }

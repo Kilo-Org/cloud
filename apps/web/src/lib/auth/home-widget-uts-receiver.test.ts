@@ -200,17 +200,12 @@ describe('UTS Home widget receipt', () => {
   });
 
   it('denies non-SSO organization receipt when the account email domain requires SSO', async () => {
+    setDomainAuthority('org-required-by-domain');
     mockEligibility.mockResolvedValueOnce({
       ok: false,
       status: 403,
       errorCode: 'SSO_ERROR',
       ssoOrganizationId: 'org-required-by-domain',
-    });
-    mockDomainAuthority.mockResolvedValueOnce({
-      status: 'required',
-      domain: 'example.com',
-      sourceOrganizationId: '55555555-5555-4555-8555-555555555555',
-      workosOrganizationId: 'org-required-by-domain',
     });
 
     await expect(authenticateUtsHomeWidget(authorization, token)).rejects.toMatchObject({
@@ -220,22 +215,27 @@ describe('UTS Home widget receipt', () => {
 
   it('accepts organization receipt when SSO proof matches the account email domain authority', async () => {
     verifyAs({ amr: ['sso'], sso_org: 'org-required-by-domain' }, organizationId);
+    setDomainAuthority('org-required-by-domain');
     mockEligibility.mockResolvedValueOnce({
       ok: false,
       status: 403,
       errorCode: 'SSO_ERROR',
       ssoOrganizationId: 'org-required-by-domain',
     });
-    mockDomainAuthority.mockResolvedValueOnce({
-      status: 'required',
-      domain: 'example.com',
-      sourceOrganizationId: '55555555-5555-4555-8555-555555555555',
-      workosOrganizationId: 'org-required-by-domain',
-    });
 
     await expect(authenticateUtsHomeWidget(authorization, token)).resolves.toMatchObject({
       userId,
       organizationId,
+    });
+    expect(mockDomainAuthority).not.toHaveBeenCalled();
+    expect(mockEligibility).toHaveBeenCalledWith('widget@example.com', {
+      knownExistingUser: { google_user_email: 'widget@example.com' },
+      preloadedSsoAuthority: {
+        status: 'required',
+        domain: 'example.com',
+        sourceOrganizationId: organizationId,
+        workosOrganizationId: 'org-required-by-domain',
+      },
     });
   });
 
@@ -247,11 +247,16 @@ describe('UTS Home widget receipt', () => {
 
   it('overlaps the user, membership, and organization SSO policy reads', async () => {
     let resolveUser!: (value: unknown) => void;
-    mockUser.mockReturnValue(
-      new Promise(resolve => {
-        resolveUser = resolve;
-      })
-    );
+    mockSelect.mockImplementationOnce(() => {
+      const chain = createPersonalSelectChain();
+      chain.limit = jest.fn(
+        () =>
+          new Promise(resolve => {
+            resolveUser = resolve;
+          })
+      );
+      return chain;
+    });
     let resolveMembership!: (value: unknown) => void;
     mockMembershipRows.mockReturnValue(
       new Promise(resolve => {
@@ -266,14 +271,11 @@ describe('UTS Home widget receipt', () => {
     );
     const receipt = authenticateUtsHomeWidget(authorization, token);
     await new Promise(resolve => setTimeout(resolve, 0));
-    expect(mockUser).toHaveBeenCalled();
+    expect(mockSelect).toHaveBeenCalledTimes(1);
+    expect(mockUser).not.toHaveBeenCalled();
     expect(mockMembershipRows).toHaveBeenCalledWith(userId, organizationId);
     expect(mockSsoPolicy).toHaveBeenCalledWith(organizationId.toLowerCase());
-    resolveUser({
-      blocked_at: null,
-      blocked_reason: null,
-      google_user_email: 'widget@example.com',
-    });
+    resolveUser(personalRows);
     resolveMembership([{ role: 'owner', organizationId }]);
     resolveSso({ status: 'not_required' });
     await expect(receipt).resolves.toMatchObject({ userId, organizationId });

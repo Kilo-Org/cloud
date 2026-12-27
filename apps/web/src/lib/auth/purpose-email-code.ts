@@ -1,5 +1,5 @@
 import 'server-only';
-import { and, eq, gt, isNull, sql, type SQL } from 'drizzle-orm';
+import { and, eq, gt, sql, type SQL } from 'drizzle-orm';
 import { createHmac, randomInt, randomUUID, timingSafeEqual } from 'crypto';
 import { magic_link_tokens, type MagicLinkToken } from '@kilocode/db/schema';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
@@ -212,7 +212,6 @@ export function createPurposeEmailCodeStore<Binding>(
     const code = String(randomInt(0, 10 ** config.codeLength)).padStart(config.codeLength, '0');
     const codeId = randomUUID();
     const expiresInSeconds = config.expiryMinutes * 60;
-    const now = sql`NOW()`;
 
     return db.transaction(async tx => {
       await lockAccountCodes(tx, binding);
@@ -229,53 +228,49 @@ export function createPurposeEmailCodeStore<Binding>(
           )
         );
 
-      const [counted] = await tx
-        .select({ failures: sql<number>`COALESCE(SUM(${magic_link_tokens.attempts}), 0)::int` })
+      const [snapshot] = await tx
+        .select({
+          failures: sql<number>`COALESCE(SUM(${magic_link_tokens.attempts}) FILTER (WHERE ${magic_link_tokens.expires_at} > NOW() - ${attemptWindow}), 0)::int`,
+          lockoutRetryAfterSeconds: sql<
+            number | null
+          >`CEIL(EXTRACT(EPOCH FROM (MAX(${magic_link_tokens.expires_at}) FILTER (WHERE ${magic_link_tokens.expires_at} > NOW() - ${attemptWindow} AND ${magic_link_tokens.attempts} > 0) + ${attemptWindow} - NOW())))::int`,
+          cooldownRetryAfterSeconds: sql<
+            number | null
+          >`CEIL(EXTRACT(EPOCH FROM (MAX(${magic_link_tokens.created_at}) FILTER (WHERE ${magic_link_tokens.consumed_at} IS NULL AND ${magic_link_tokens.created_at} > NOW() - ${resendCooldown}) + ${resendCooldown} - NOW())))::int`,
+          hourlySends: sql<number>`(COUNT(*) FILTER (WHERE ${magic_link_tokens.created_at} > NOW() - ${SEND_WINDOW}))::int`,
+          hourlyRetryAfterSeconds: sql<
+            number | null
+          >`CEIL(EXTRACT(EPOCH FROM (MIN(${magic_link_tokens.created_at}) FILTER (WHERE ${magic_link_tokens.created_at} > NOW() - ${SEND_WINDOW}) + ${SEND_WINDOW} - NOW())))::int`,
+        })
         .from(magic_link_tokens)
-        .where(attemptWindowFilter(email, now));
-      if ((counted?.failures ?? 0) >= config.maxFailedAttempts) {
+        .where(accountFilter(email));
+      if ((snapshot?.failures ?? 0) >= config.maxFailedAttempts) {
         return {
           status: 'locked',
-          retryAfterSeconds: await lockoutRemainingSeconds(tx, email, now),
+          retryAfterSeconds: Math.max(
+            1,
+            snapshot?.lockoutRetryAfterSeconds ?? config.lockoutMinutes * 60
+          ),
         };
       }
 
-      const [recent] = await tx
-        .select({
-          retryAfterSeconds: sql<number>`CEIL(EXTRACT(EPOCH FROM (${magic_link_tokens.created_at} + ${resendCooldown} - NOW())))::int`,
-        })
-        .from(magic_link_tokens)
-        .where(
-          and(
-            accountFilter(email),
-            isNull(magic_link_tokens.consumed_at),
-            sql`${magic_link_tokens.created_at} > NOW() - ${resendCooldown}`
-          )
-        )
-        .orderBy(sql`${magic_link_tokens.created_at} DESC`)
-        .limit(1);
-      if (recent) {
-        return { status: 'cooldown', retryAfterSeconds: Math.max(1, recent.retryAfterSeconds) };
+      const cooldownRetryAfterSeconds = snapshot?.cooldownRetryAfterSeconds;
+      if (cooldownRetryAfterSeconds !== null && cooldownRetryAfterSeconds !== undefined) {
+        return {
+          status: 'cooldown',
+          retryAfterSeconds: Math.max(1, cooldownRetryAfterSeconds),
+        };
       }
 
-      if (config.maxSendsPerHour !== undefined) {
-        const [sends] = await tx
-          .select({
-            count: sql<number>`COUNT(*)::int`,
-            retryAfterSeconds: sql<
-              number | null
-            >`CEIL(EXTRACT(EPOCH FROM (MIN(${magic_link_tokens.created_at}) + ${SEND_WINDOW} - NOW())))::int`,
-          })
-          .from(magic_link_tokens)
-          .where(
-            and(accountFilter(email), sql`${magic_link_tokens.created_at} > NOW() - ${SEND_WINDOW}`)
-          );
-        if (sends && sends.count >= config.maxSendsPerHour) {
-          return {
-            status: 'hourly_limit',
-            retryAfterSeconds: Math.max(1, sends.retryAfterSeconds ?? 1),
-          };
-        }
+      if (
+        config.maxSendsPerHour !== undefined &&
+        snapshot !== undefined &&
+        snapshot.hourlySends >= config.maxSendsPerHour
+      ) {
+        return {
+          status: 'hourly_limit',
+          retryAfterSeconds: Math.max(1, snapshot.hourlyRetryAfterSeconds ?? 1),
+        };
       }
 
       await tx

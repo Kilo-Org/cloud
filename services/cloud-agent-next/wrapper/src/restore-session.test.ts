@@ -4,6 +4,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { restoreSession, extractDiffs, seedSessionIngestRegistration } from './restore-session';
 import { buildRestoreIncompleteReport } from './restore-outcome';
+import { loadLibc, resetLibcForTest } from './control-plane/sandbox-files';
 import { buildWorktreeKiloEnvironment } from './control/worktree-runtime';
 import * as workloadIdentity from './control-plane/workload-identity';
 import * as processUtils from './utils';
@@ -4498,6 +4499,221 @@ exec ${JSON.stringify(realGit ?? 'git')} "$@"
       diffs: { applied: 1, skipped: 0, total: 1 },
     });
     expect(fs.existsSync(deletedFile)).toBe(false);
+  });
+
+  it('keeps fallback writes on the pinned parent when a directory is swapped', async () => {
+    const outside = path.join(tmpDir, 'outside-write');
+    const sub = path.join(workspace, 'sub');
+    const pivot = path.join(workspace, 'sub-original');
+    const target = path.join(sub, 'target.txt');
+    const outsideTarget = path.join(outside, 'target.txt');
+    fs.mkdirSync(sub, { recursive: true });
+    fs.mkdirSync(outside, { recursive: true });
+    fs.writeFileSync(target, 'inside\n');
+    fs.writeFileSync(outsideTarget, 'outside\n');
+    mockFetchOk(makeSnapshot([{ file: 'sub/target.txt', after: 'updated\n', status: 'modified' }]));
+
+    let swapped = false;
+    const swap = (): void => {
+      if (swapped) return;
+      swapped = true;
+      fs.renameSync(sub, pivot);
+      fs.symlinkSync(outside, sub);
+    };
+    const libc = loadLibc();
+    expect(libc).not.toBeNull();
+    if (libc === null) return;
+    const realOpenSync = fs.openSync.bind(fs);
+    const openSpy = spyOn(fs, 'openSync').mockImplementation(((
+      p: unknown,
+      flags?: unknown,
+      mode?: unknown
+    ) => {
+      if (typeof p === 'string' && path.resolve(p) === target) swap();
+      return (realOpenSync as (...args: unknown[]) => number)(p, flags, mode);
+    }) as unknown as typeof fs.openSync);
+    const realOpenat = libc.openat.bind(libc);
+    const openatSpy = spyOn(libc, 'openat').mockImplementation(
+      (dirfd: number, name: Buffer, flags: number, mode: number) => {
+        const fd = realOpenat(dirfd, name, flags, mode);
+        if (fd >= 0 && name.toString('utf8').replace(/\0+$/, '') === 'sub') swap();
+        return fd;
+      }
+    );
+    try {
+      const result = await restoreSession(SESSION_ID, workspace);
+      expect(result.ok).toBe(true);
+      expect(fs.readFileSync(outsideTarget, 'utf8')).toBe('outside\n');
+      expect(fs.readFileSync(path.join(pivot, 'target.txt'), 'utf8')).toBe('updated\n');
+    } finally {
+      openatSpy.mockRestore();
+      openSpy.mockRestore();
+    }
+  });
+
+  it('keeps fallback deletions on the pinned parent when a directory is swapped', async () => {
+    const outside = path.join(tmpDir, 'outside-delete');
+    const sub = path.join(workspace, 'sub');
+    const pivot = path.join(workspace, 'sub-original');
+    const target = path.join(sub, 'victim.txt');
+    const outsideTarget = path.join(outside, 'victim.txt');
+    fs.mkdirSync(sub, { recursive: true });
+    fs.mkdirSync(outside, { recursive: true });
+    fs.writeFileSync(target, 'inside\n');
+    fs.writeFileSync(outsideTarget, 'outside\n');
+    mockFetchOk(makeSnapshot([{ file: 'sub/victim.txt', after: '', status: 'deleted' }]));
+
+    let swapped = false;
+    const swap = (): void => {
+      if (swapped) return;
+      swapped = true;
+      fs.renameSync(sub, pivot);
+      fs.symlinkSync(outside, sub);
+    };
+    const libc = loadLibc();
+    expect(libc).not.toBeNull();
+    if (libc === null) return;
+    const realUnlinkSync = fs.unlinkSync.bind(fs);
+    const unlinkSpy = spyOn(fs, 'unlinkSync').mockImplementation(((p: unknown) => {
+      if (typeof p === 'string' && path.resolve(p) === target) swap();
+      (realUnlinkSync as (p: unknown) => void)(p);
+    }) as unknown as typeof fs.unlinkSync);
+    const realOpenat = libc.openat.bind(libc);
+    const openatSpy = spyOn(libc, 'openat').mockImplementation(
+      (dirfd: number, name: Buffer, flags: number, mode: number) => {
+        const fd = realOpenat(dirfd, name, flags, mode);
+        if (fd >= 0 && name.toString('utf8').replace(/\0+$/, '') === 'sub') swap();
+        return fd;
+      }
+    );
+    try {
+      const result = await restoreSession(SESSION_ID, workspace);
+      expect(result.ok).toBe(true);
+      expect(fs.readFileSync(outsideTarget, 'utf8')).toBe('outside\n');
+      expect(fs.existsSync(path.join(pivot, 'victim.txt'))).toBe(false);
+    } finally {
+      openatSpy.mockRestore();
+      unlinkSpy.mockRestore();
+    }
+  });
+
+  it('creates missing fallback directories under the pinned parent after a swap', async () => {
+    const outside = path.join(tmpDir, 'outside-nested');
+    const sub = path.join(workspace, 'sub');
+    const pivot = path.join(workspace, 'sub-original');
+    const missingDirectory = path.join(sub, 'nested');
+    fs.mkdirSync(sub, { recursive: true });
+    fs.mkdirSync(outside, { recursive: true });
+    mockFetchOk(
+      makeSnapshot([{ file: 'sub/nested/file.txt', after: 'created\n', status: 'added' }])
+    );
+
+    let swapped = false;
+    const swap = (): void => {
+      if (swapped) return;
+      swapped = true;
+      fs.renameSync(sub, pivot);
+      fs.symlinkSync(outside, sub);
+    };
+    const libc = loadLibc();
+    expect(libc).not.toBeNull();
+    if (libc === null) return;
+    const realMkdirSync = fs.mkdirSync.bind(fs);
+    const mkdirSpy = spyOn(fs, 'mkdirSync').mockImplementation(((p: unknown, options?: unknown) => {
+      if (typeof p === 'string' && path.resolve(p) === missingDirectory) swap();
+      return (realMkdirSync as (p: unknown, options?: unknown) => unknown)(p, options);
+    }) as unknown as typeof fs.mkdirSync);
+    const realOpenat = libc.openat.bind(libc);
+    const openatSpy = spyOn(libc, 'openat').mockImplementation(
+      (dirfd: number, name: Buffer, flags: number, mode: number) => {
+        const fd = realOpenat(dirfd, name, flags, mode);
+        if (fd >= 0 && name.toString('utf8').replace(/\0+$/, '') === 'sub') swap();
+        return fd;
+      }
+    );
+    try {
+      const result = await restoreSession(SESSION_ID, workspace);
+      expect(result.ok).toBe(true);
+      expect(fs.existsSync(path.join(outside, 'nested'))).toBe(false);
+      expect(fs.readFileSync(path.join(pivot, 'nested', 'file.txt'), 'utf8')).toBe('created\n');
+    } finally {
+      openatSpy.mockRestore();
+      mkdirSpy.mockRestore();
+    }
+  });
+
+  it('reports operational errors creating missing fallback directories as write failures', async () => {
+    mockFetchOk(makeSnapshot([{ file: 'nested/new.txt', after: 'created\n', status: 'added' }]));
+    const libc = loadLibc();
+    expect(libc).not.toBeNull();
+    if (libc === null) return;
+    const realOpenat = libc.openat.bind(libc);
+    const realErrno = libc.errno.bind(libc);
+    let nestedOpens = 0;
+    let forcedErrno: number | null = null;
+    const openatSpy = spyOn(libc, 'openat').mockImplementation(
+      (dirfd: number, name: Buffer, flags: number, mode: number) => {
+        if (name.toString('utf8').replace(/\0+$/, '') === 'nested') {
+          nestedOpens += 1;
+          if (nestedOpens === 2) {
+            forcedErrno = 5;
+            return -1;
+          }
+        }
+        return realOpenat(dirfd, name, flags, mode);
+      }
+    );
+    const errnoSpy = spyOn(libc, 'errno').mockImplementation(() => {
+      if (forcedErrno !== null) {
+        const value = forcedErrno;
+        forcedErrno = null;
+        return value;
+      }
+      return realErrno();
+    });
+    try {
+      const result = await restoreSession(SESSION_ID, workspace);
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.diffs).toEqual({
+        applied: 0,
+        skipped: 1,
+        total: 1,
+        skippedDiffs: [{ file: 'nested/new.txt', reason: 'write_failed' }],
+      });
+      expect(fs.existsSync(path.join(workspace, 'nested', 'new.txt'))).toBe(false);
+    } finally {
+      openatSpy.mockRestore();
+      errnoSpy.mockRestore();
+    }
+  });
+
+  it('skips fallback writes and deletions when pinned directory calls are unavailable', async () => {
+    fs.writeFileSync(path.join(workspace, 'gone.txt'), 'keep\n');
+    mockFetchOk(
+      makeSnapshot([
+        { file: 'nested/new.txt', after: 'created\n', status: 'added' },
+        { file: 'gone.txt', after: '', status: 'deleted' },
+      ])
+    );
+
+    const getBuiltinModuleSpy = spyOn(process, 'getBuiltinModule').mockReturnValue(undefined);
+    try {
+      resetLibcForTest();
+      const result = await restoreSession(SESSION_ID, workspace);
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.diffs.applied).toBe(0);
+      expect(result.diffs.skipped).toBe(2);
+      expect(new Set(result.diffs.skippedDiffs?.map(entry => entry.reason))).toEqual(
+        new Set(['write_failed', 'unlink_failed'])
+      );
+      expect(fs.existsSync(path.join(workspace, 'nested'))).toBe(false);
+      expect(fs.readFileSync(path.join(workspace, 'gone.txt'), 'utf8')).toBe('keep\n');
+    } finally {
+      getBuiltinModuleSpy.mockRestore();
+      resetLibcForTest();
+    }
   });
 
   it('clears failed three-way state before writing after-content', async () => {

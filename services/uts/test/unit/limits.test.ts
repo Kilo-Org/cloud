@@ -272,6 +272,32 @@ describe('anonymous sign-in write limit', () => {
     }
     expect(anonymousWriteRetryAfter(office, 'passkey_sign_in_challenge', start + 30_000)).toBe(30);
   });
+
+  it('keeps one saturated bucket from locking out unrelated buckets and authenticated lookups', () => {
+    const start = 9_000_000;
+    for (let index = 0; index < 10_000; index++) {
+      const address = ['127', 0, index >> 8, index & 255].join('.');
+      expect(anonymousWriteRefusal(address, 'device_authorization', start)).toBeNull();
+    }
+    // A fresh writer waits in the saturated shared bucket...
+    expect(anonymousWriteRefusal('127.1.0.1', 'device_authorization', start)?.status).toBe(429);
+    // ...while unrelated buckets still admit writes.
+    expect(anonymousWriteRetryAfter('127.1.0.1', 'secret_crud_lookup', start)).toBeNull();
+    expect(anonymousWriteRetryAfter('127.1.0.1', 'sso_sign_in_start', start)).toBeNull();
+    expect(anonymousWriteRetryAfter('127.1.0.1', 'passkey_sign_in_challenge', start)).toBeNull();
+
+    // Refusal reservations admit and release within their own buckets.
+    for (const action of ['token_exchange', 'client_assertion', 'userinfo'] as const) {
+      const reserved = reserveRefusal('127.1.0.1', action, start);
+      expect(reserved.allowed).toBe(true);
+      if (!reserved.allowed) continue;
+      releaseRefusal(reserved.reservation);
+      for (let refusal = 0; refusal < 120; refusal++) {
+        expect(reserveRefusal('127.1.0.1', action, start).allowed).toBe(true);
+      }
+      expect(reserveRefusal('127.1.0.1', action, start).allowed).toBe(false);
+    }
+  });
 });
 
 describe('token exchange refusal limit', () => {

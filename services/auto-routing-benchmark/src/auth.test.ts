@@ -9,7 +9,12 @@ import {
   CUSTOM_ROUTER_EVAL_RESULT_PATH,
   PAID_BENCHMARK_ADMIN_ROUTING_TABLE_PATH,
 } from '@kilocode/auto-routing-contracts';
-import { LOCAL_STS_ISSUER, STS_ISSUERS, STS_SCOPE_REGISTRY } from '@kilocode/sts-contracts';
+import {
+  LOCAL_STS_ISSUER,
+  STS_ISSUERS,
+  STS_SCOPE_REGISTRY,
+  STS_SCOPE_WORKLOADS,
+} from '@kilocode/sts-contracts';
 import { resetInternalAuthObservation } from '@kilocode/worker-utils/internal-auth-observation';
 import { Hono } from 'hono';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -498,6 +503,15 @@ describe('route table', () => {
     expect(new Set(routes).size).toBe(routes.length);
     for (const route of GOVERNED_ROUTES) {
       expect(routeFamily(route.method, route.path)).toBe(route.family);
+    }
+  });
+
+  it('derives every route family workload allowlist from STS_SCOPE_WORKLOADS', () => {
+    for (const family of Object.keys(ROUTE_CONTRACTS) as RouteFamily[]) {
+      const contract = ROUTE_CONTRACTS[family];
+      expect(contract.workloads).toBe(
+        STS_SCOPE_WORKLOADS[contract.scope as keyof typeof STS_SCOPE_WORKLOADS]
+      );
     }
   });
 

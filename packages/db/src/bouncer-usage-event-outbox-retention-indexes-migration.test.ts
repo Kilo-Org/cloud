@@ -9,6 +9,12 @@ import { PgDialect, getTableConfig, type PgTable } from 'drizzle-orm/pg-core';
 import { generateDrizzleJson, generateMigration } from 'drizzle-kit/api';
 import * as fs from 'fs';
 import * as path from 'path';
+import {
+  BOUNCER_USAGE_EVENT_OUTBOX_DELIVERED_RETENTION_DAYS,
+  BOUNCER_USAGE_EVENT_OUTBOX_FAILED_RETENTION_DAYS,
+  purgeExpiredBouncerUsageEvents,
+  type BouncerUsageEventOutboxDatabase,
+} from './bouncer-usage-event-outbox';
 import * as schema from './schema';
 
 const MIGRATION_TAG = '0491_bouncer_usage_event_outbox_retention_indexes';
@@ -40,6 +46,45 @@ function indexDefinitions(table: PgTable) {
 
 function readMigrationSql(): string {
   return fs.readFileSync(path.join(__dirname, 'migrations', MIGRATION_FILE), 'utf-8');
+}
+
+function recordingPurgeDb(rowCounts: (number | null)[]) {
+  const dialect = new PgDialect();
+  const deletes: WhereQuery[] = [];
+  let returningCalls = 0;
+  let rowCountIndex = 0;
+
+  const db = {
+    delete: () => ({
+      where(condition: SQL) {
+        const query = dialect.sqlToQuery(condition);
+        deletes.push({ sql: query.sql, params: query.params });
+        const rowCount = rowCounts[rowCountIndex++] ?? null;
+        return {
+          returning() {
+            returningCalls++;
+            return Promise.resolve([]);
+          },
+          then<TResult1 = { rowCount: number | null }, TResult2 = never>(
+            onfulfilled?:
+              | ((value: { rowCount: number | null }) => TResult1 | PromiseLike<TResult1>)
+              | null,
+            onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null
+          ) {
+            return Promise.resolve({ rowCount }).then(onfulfilled, onrejected);
+          },
+        };
+      },
+    }),
+  };
+
+  return {
+    db: db as unknown as BouncerUsageEventOutboxDatabase,
+    deletes,
+    get returningCalls() {
+      return returningCalls;
+    },
+  };
 }
 
 /**
@@ -201,12 +246,30 @@ describe('bouncer_usage_event_outbox retention indexes', () => {
     expect(sql).not.toMatch(/CREATE (?:UNIQUE )?INDEX(?! CONCURRENTLY)/);
   });
 
-  it('matches the retention query predicates and bounds ordered index scan work', () => {
-    const source = fs.readFileSync(path.join(__dirname, 'bouncer-usage-event-outbox.ts'), 'utf-8');
-    expect(source).toContain("status} = 'delivered'");
-    expect(source).toContain('ORDER BY ${bouncer_usage_event_outbox.delivered_at} ASC');
-    expect(source).toContain("status} = 'failed'");
-    expect(source).toContain('ORDER BY ${bouncer_usage_event_outbox.created_at} ASC');
+  it('matches the retention query predicates and bounds ordered index scan work', async () => {
+    const recorder = recordingPurgeDb([5, 2]);
+    await expect(purgeExpiredBouncerUsageEvents(recorder.db, 75)).resolves.toEqual({
+      deliveredPurged: 5,
+      failedPurged: 2,
+    });
+    expect(recorder.returningCalls).toBe(0);
+    expect(recorder.deletes).toHaveLength(2);
+
+    const delivered = recorder.deletes[0];
+    const failed = recorder.deletes[1];
+    if (!delivered || !failed) throw new Error('expected delivered and failed purge deletes');
+
+    expect(delivered.sql).toContain(`"bouncer_usage_event_outbox"."status" = 'delivered'`);
+    expect(delivered.sql).toMatch(/"bouncer_usage_event_outbox"."delivered_at" ASC/);
+    expect(delivered.sql).toMatch(/LIMIT \$\d+/);
+    expect(delivered.params).toContain(75);
+    expect(delivered.params).toContain(BOUNCER_USAGE_EVENT_OUTBOX_DELIVERED_RETENTION_DAYS);
+
+    expect(failed.sql).toContain(`"bouncer_usage_event_outbox"."status" = 'failed'`);
+    expect(failed.sql).toMatch(/"bouncer_usage_event_outbox"."created_at" ASC/);
+    expect(failed.sql).toMatch(/LIMIT \$\d+/);
+    expect(failed.params).toContain(75);
+    expect(failed.params).toContain(BOUNCER_USAGE_EVENT_OUTBOX_FAILED_RETENTION_DAYS);
 
     const indexes = indexDefinitions(schema.bouncer_usage_event_outbox);
     const deliveredIndex = indexes.get('IDX_bouncer_usage_event_outbox_delivered_purge');

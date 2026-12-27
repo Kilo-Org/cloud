@@ -8,6 +8,7 @@ import {
   GH_API_GLOBAL_FLAG_TOKENS,
   GH_API_INPUT_FLAG_TOKENS,
 } from '../shared/github-review-bash-rules.js';
+import { SECURITY_AGENT_READ_ONLY_PERMISSION } from '../shared/control-plane-permission.js';
 import { matchesKiloPermissionPattern } from '../shared/profile-permission-policy.js';
 
 const DEFAULT_DENIED_COMMAND_PATTERNS = ['rm -rf', 'sudo rm', 'mkfs', 'dd if='];
@@ -1209,6 +1210,15 @@ export function getCommandGuardPolicy(
   bitbucketReviewId?: string,
   githubPullRequest?: GitHubPullRequestReadTarget
 ): CommandGuardPolicy | null {
+  if (createdOnPlatform === 'security-agent') {
+    return {
+      policyName: 'security-agent-read-only',
+      allowed: [],
+      denied: [],
+      defaultDeny: true,
+    };
+  }
+
   if (createdOnPlatform === 'security-remediation') {
     return {
       policyName: 'security-remediation-pr',
@@ -1325,6 +1335,12 @@ export function getCommandGuardPermissions(
 ): Record<string, CommandGuardPermission> {
   const bitbucketReviewPolicy = policy.policyName === 'bitbucket-code-review-read-only';
   const securityRemediationPolicy = policy.policyName === 'security-remediation-pr';
+  if (policy.policyName === 'security-agent-read-only') {
+    return {
+      ...SECURITY_AGENT_READ_ONLY_PERMISSION,
+      read: { ...SECURITY_AGENT_READ_ONLY_PERMISSION.read },
+    };
+  }
   return {
     edit: securityRemediationPolicy
       ? // The edit tool writes any path without a shell command, and git reads

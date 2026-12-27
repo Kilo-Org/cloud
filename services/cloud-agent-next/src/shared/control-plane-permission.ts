@@ -21,6 +21,35 @@ export const CONTROL_PLANE_SANDBOX_PERMISSION = {
   cron_delete: 'deny',
 } as const;
 
+/**
+ * Security Agent analysis sessions inspect a repository and return an
+ * assessment. They keep source reads and repository search tools while every
+ * mutating, network, process-spawning, and dotenv-reading capability stays off.
+ */
+export const SECURITY_AGENT_READ_ONLY_PERMISSION = {
+  external_directory: 'deny',
+  read: { '*': 'allow', '*.env': 'deny', '*.env.*': 'deny' },
+  edit: 'deny',
+  glob: 'allow',
+  grep: 'allow',
+  list: 'allow',
+  bash: 'deny',
+  task: 'deny',
+  webfetch: 'deny',
+  websearch: 'deny',
+  codesearch: 'deny',
+  lsp: 'allow',
+  skill: 'allow',
+  todowrite: 'allow',
+  todoread: 'allow',
+  doom_loop: 'allow',
+  suggest: 'deny',
+  cron_create: 'deny',
+  cron_list: 'deny',
+  cron_delete: 'deny',
+  question: 'deny',
+} as const;
+
 export const NATIVE_WAKEUP_DENIALS = { schedule_wakeup: 'deny', cancel_wakeup: 'deny' } as const;
 
 /**

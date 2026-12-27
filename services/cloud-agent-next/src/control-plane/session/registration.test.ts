@@ -10,8 +10,9 @@ import {
   controlPlaneRegistrationRouteSpecSchema,
   controlPlaneRouteSpecSchema,
 } from '../../shared/control-plane-protocol.js';
-import { matchesKiloPermissionPattern } from '../../shared/profile-permission-policy.js';
+import { SECURITY_AGENT_READ_ONLY_PERMISSION } from '../../shared/control-plane-permission.js';
 import { buildGitHubReviewBashRules } from '../../shared/github-review-bash-rules.js';
+import { matchesKiloPermissionPattern } from '../../shared/profile-permission-policy.js';
 import { encryptWithPublicKey } from '../../utils/encryption.js';
 import { getSessionWorkspacePath, getWorktreeWorkspacePath } from '../../workspace.js';
 import { parseSessionAttachMcpServers } from '../../mcp-config.js';
@@ -438,7 +439,7 @@ describe('migrated origin permissions', () => {
     }
   );
 
-  it.each(['slack', 'github', 'linear', 'discord', 'security-agent', 'webhook', 'scheduled'])(
+  it.each(['slack', 'github', 'linear', 'discord', 'webhook', 'scheduled'])(
     'preserves non-interactive question denial for %s',
     createdOnPlatform => {
       const input = metadata();
@@ -448,6 +449,35 @@ describe('migrated origin permissions', () => {
       expect(spec.runtimeIsolation).toBe('per-session');
     }
   );
+
+  it('enforces the security-agent read-only policy and narrows profile agents', () => {
+    const input = metadata({ profile: { runtimeAgents: [unrestrictedAgent] } });
+    input.identity.createdOnPlatform = 'security-agent';
+    const { spec } = buildControlPlaneSessionRegistration(input, selection);
+
+    expect(spec.permission).toEqual({
+      ...SECURITY_AGENT_READ_ONLY_PERMISSION,
+      read: { ...SECURITY_AGENT_READ_ONLY_PERMISSION.read },
+    });
+    expect(spec.permission).toMatchObject({
+      edit: 'deny',
+      bash: 'deny',
+      task: 'deny',
+      webfetch: 'deny',
+      websearch: 'deny',
+      codesearch: 'deny',
+      external_directory: 'deny',
+      question: 'deny',
+      read: { '*': 'allow', '*.env': 'deny', '*.env.*': 'deny' },
+    });
+    expect(spec.runtimeAgents?.[0]?.config.permission).toBeUndefined();
+    expect(spec.env).toMatchObject({
+      CI: 'true',
+      GIT_TERMINAL_PROMPT: '0',
+      GH_PROMPT_DISABLED: '1',
+    });
+    expect(spec.runtimeIsolation).toBe('per-session');
+  });
 
   it('keeps interactive web permissions unchanged', () => {
     const input = metadata();

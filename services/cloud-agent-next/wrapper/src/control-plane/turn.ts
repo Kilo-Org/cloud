@@ -325,16 +325,20 @@ type AutomaticPermissionReply =
 
 /**
  * The wrapper's answer to a permission, or undefined when a person must answer.
- * Code review and security remediation reject every permission. Other sessions
- * approve ordinary permissions. A CLI-enforced human approval waits for a person
- * only on an interactive origin; an unattended session rejects it so the turn
- * does not wait for an answer that never comes.
+ * Code review, security agent, and security remediation reject every permission.
+ * Other sessions approve ordinary permissions. A CLI-enforced human approval
+ * waits for a person only on an interactive origin; an unattended session
+ * rejects it so the turn does not wait for an answer that never comes.
  */
 function automaticPermissionReply(
   createdOnPlatform: string | undefined,
   properties: Record<string, unknown>
 ): AutomaticPermissionReply | undefined {
-  if (createdOnPlatform !== 'code-review' && createdOnPlatform !== 'security-remediation') {
+  if (
+    createdOnPlatform !== 'code-review' &&
+    createdOnPlatform !== 'security-agent' &&
+    createdOnPlatform !== 'security-remediation'
+  ) {
     const metadata = properties.metadata;
     const requiresHuman =
       isRecord(metadata) && (metadata.skillShell === true || metadata.sandboxEscalation === true);

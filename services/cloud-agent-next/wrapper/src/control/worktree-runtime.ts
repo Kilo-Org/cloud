@@ -9,6 +9,7 @@ import {
 import {
   CONTROL_PLANE_SANDBOX_PERMISSION,
   NATIVE_WAKEUP_DENIALS,
+  SECURITY_AGENT_READ_ONLY_PERMISSION,
 } from '../../../src/shared/control-plane-permission.js';
 import type {
   ControlPlaneRouteSpec,
@@ -161,6 +162,9 @@ export function buildWorktreeKiloEnvironment(
     permission: {
       ...CONTROL_PLANE_SANDBOX_PERMISSION,
       ...runtimeConfig?.permission,
+      ...(runtimeConfig?.createdOnPlatform === 'security-agent'
+        ? SECURITY_AGENT_READ_ONLY_PERMISSION
+        : {}),
       ...NATIVE_WAKEUP_DENIALS,
     },
     provider: {

@@ -236,3 +236,53 @@ describe('buildWorktreeKiloEnvironment model context limits', () => {
     expect(configOf(withEmptyLimits).provider.kilo.models).toBeUndefined();
   });
 });
+
+describe('buildWorktreeKiloEnvironment security-agent permissions', () => {
+  it('keeps the read-only permission floor when the runtime permission is omitted or wider', () => {
+    const wider = {
+      external_directory: 'allow',
+      read: { '*': 'allow', '*.env': 'allow', '*.env.*': 'allow' },
+      edit: 'allow',
+      bash: 'allow',
+      task: 'allow',
+      webfetch: 'allow',
+      websearch: 'allow',
+      codesearch: 'allow',
+      question: 'allow',
+    } as const;
+
+    for (const permission of [undefined, wider]) {
+      const env = buildWorktreeKiloEnvironment(
+        '/workspace/a',
+        '/home/worktree-a',
+        kilo(),
+        {},
+        {},
+        undefined,
+        { createdOnPlatform: 'security-agent', permission }
+      );
+
+      for (const key of ['KILO_CONFIG_CONTENT', 'OPENCODE_CONFIG_CONTENT']) {
+        const config = JSON.parse(env[key]);
+        expect(config.permission).toMatchObject({
+          external_directory: 'deny',
+          read: { '*': 'allow', '*.env': 'deny', '*.env.*': 'deny' },
+          edit: 'deny',
+          bash: 'deny',
+          task: 'deny',
+          webfetch: 'deny',
+          websearch: 'deny',
+          codesearch: 'deny',
+          question: 'deny',
+          glob: 'allow',
+          grep: 'allow',
+          list: 'allow',
+          lsp: 'allow',
+          schedule_wakeup: 'deny',
+          cancel_wakeup: 'deny',
+        });
+      }
+      expect(env.KILOCODE_TOKEN).toBe('opaque-token');
+    }
+  });
+});

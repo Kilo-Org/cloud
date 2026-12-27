@@ -1,6 +1,9 @@
 import { spawnSync } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
-import { CONTROL_PLANE_SANDBOX_PERMISSION } from '../shared/control-plane-permission.js';
+import {
+  CONTROL_PLANE_SANDBOX_PERMISSION,
+  SECURITY_AGENT_READ_ONLY_PERMISSION,
+} from '../shared/control-plane-permission.js';
 import { buildGitHubReviewBashRules } from '../shared/github-review-bash-rules.js';
 import {
   BITBUCKET_REVIEW_ENV_KEYS,
@@ -1495,5 +1498,36 @@ describe('command guard permission payload budget', () => {
     });
     expect(result.error).toBeUndefined();
     expect(result.status).toBe(0);
+  });
+});
+
+describe('security-agent read-only command guard policy', () => {
+  it('records the read-only permission map for security-agent sessions', () => {
+    const policy = getCommandGuardPolicy('security-agent');
+    if (!policy) throw new Error('Expected security-agent command guard policy');
+
+    expect(policy.policyName).toBe('security-agent-read-only');
+    expect(buildCommandGuardBashPermissions(policy)).toEqual({ '*': 'deny' });
+    expect(getCommandGuardPermissions(policy, '/workspace/app')).toEqual({
+      ...SECURITY_AGENT_READ_ONLY_PERMISSION,
+      read: { ...SECURITY_AGENT_READ_ONLY_PERMISSION.read },
+    });
+
+    const permissions = getCommandGuardPermissions(policy, '/workspace/app');
+    expect(permissions).toMatchObject({
+      external_directory: 'deny',
+      edit: 'deny',
+      bash: 'deny',
+      task: 'deny',
+      webfetch: 'deny',
+      websearch: 'deny',
+      codesearch: 'deny',
+      question: 'deny',
+      read: { '*': 'allow', '*.env': 'deny', '*.env.*': 'deny' },
+      glob: 'allow',
+      grep: 'allow',
+      list: 'allow',
+      lsp: 'allow',
+    });
   });
 });

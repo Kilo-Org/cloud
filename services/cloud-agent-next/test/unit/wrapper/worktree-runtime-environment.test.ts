@@ -84,4 +84,49 @@ describe('cloud runtime feature configuration', () => {
     expect(webEnv.KILO_DISABLE_PROJECT_CONFIG).toBeUndefined();
     expect(webEnv.KILO_DISABLE_EXTERNAL_SKILLS).toBeUndefined();
   });
+
+  it('keeps the security-agent read-only permission floor over a wider runtime map', () => {
+    const env = buildWorktreeKiloEnvironment(
+      identity.directory,
+      '/runtime-home',
+      auth,
+      {},
+      {},
+      undefined,
+      {
+        createdOnPlatform: 'security-agent',
+        permission: {
+          external_directory: 'allow',
+          read: { '*': 'allow', '*.env': 'allow', '*.env.*': 'allow' },
+          edit: 'allow',
+          bash: 'allow',
+          task: 'allow',
+          webfetch: 'allow',
+          websearch: 'allow',
+          codesearch: 'allow',
+          question: 'allow',
+        },
+      }
+    );
+
+    for (const key of ['KILO_CONFIG_CONTENT', 'OPENCODE_CONFIG_CONTENT']) {
+      expect(JSON.parse(env[key])).toMatchObject({
+        permission: {
+          external_directory: 'deny',
+          read: { '*': 'allow', '*.env': 'deny', '*.env.*': 'deny' },
+          edit: 'deny',
+          bash: 'deny',
+          task: 'deny',
+          webfetch: 'deny',
+          websearch: 'deny',
+          codesearch: 'deny',
+          question: 'deny',
+          glob: 'allow',
+          grep: 'allow',
+          list: 'allow',
+          lsp: 'allow',
+        },
+      });
+    }
+  });
 });

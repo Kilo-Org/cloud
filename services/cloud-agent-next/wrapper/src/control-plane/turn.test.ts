@@ -4417,7 +4417,7 @@ describe('automatic permissions', () => {
   );
 
   it.each(
-    ['slack', 'github', 'security-agent', 'webhook', 'scheduled', undefined].flatMap(origin =>
+    ['slack', 'github', 'webhook', 'scheduled', undefined].flatMap(origin =>
       ['skillShell', 'sandboxEscalation'].map(flag => [origin, flag] as const)
     )
   )(
@@ -4515,7 +4515,7 @@ describe('automatic permissions', () => {
   });
 
   it.each(
-    ['code-review', 'security-remediation'].flatMap(origin =>
+    ['code-review', 'security-agent', 'security-remediation'].flatMap(origin =>
       [KILO_SESSION, 'ses_child'].map(id => [origin, id])
     )
   )(
@@ -4597,6 +4597,7 @@ describe('automatic permissions', () => {
 
   it.each([
     ['code-review', {}, 'Code-review permission rejection failed'],
+    ['security-agent', {}, 'Security-agent permission rejection failed'],
     ['security-remediation', {}, 'Security-remediation permission rejection failed'],
     ['webhook', { skillShell: true }, 'Webhook permission rejection failed'],
   ] as const)(

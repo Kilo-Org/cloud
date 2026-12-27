@@ -1,5 +1,9 @@
 import { fileURLToPath } from 'node:url';
-import { STS_ISSUERS } from '@kilocode/sts-contracts';
+import {
+  INTERNAL_AUTH_ANALYTICS_BINDING,
+  INTERNAL_AUTH_ANALYTICS_DATASET,
+  STS_ISSUERS,
+} from '@kilocode/sts-contracts';
 import { LLM_USAGE_WRITE_PATH } from '@kilocode/usage-contracts';
 import { KILO_WEB_ORIGIN } from '@kilocode/worker-utils';
 import { describe, expect, it } from 'vitest';
@@ -30,6 +34,9 @@ describe('usage-ingest wrangler.jsonc ingress', () => {
       logs: { enabled: true, invocation_logs: false },
       traces: { enabled: false },
     });
+    expect(production.analytics_engine_datasets).toEqual([
+      { binding: INTERNAL_AUTH_ANALYTICS_BINDING, dataset: INTERNAL_AUTH_ANALYTICS_DATASET },
+    ]);
   });
 
   it('refuses an undeclared staging environment instead of rendering production', () => {

@@ -5,6 +5,9 @@ import {
 } from './internal-read-proxy';
 import internalReadProxyCliContract from './internal-read-proxy-cli';
 
+/** The Analytics Engine binding that writers attach to the internal-auth counter dataset. */
+export const INTERNAL_AUTH_ANALYTICS_BINDING = 'INTERNAL_AUTH_COUNTER';
+
 /** The internal-auth counter dataset written by workers and relayed to Axiom by o11y. */
 export const INTERNAL_AUTH_ANALYTICS_DATASET = 'kilo_internal_auth';
 

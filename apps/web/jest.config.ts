@@ -143,6 +143,8 @@ export default useBlacksmithTestSelection
             'apps/web/src/app/globals.css',
             'apps/web/public/.well-known/**',
             'apps/web/public/site.webmanifest',
+            'apps/web/next.config.mjs',
+            'apps/web/src/app/api/internal/sts-canary/**',
             'apps/web/src/tests/setup/**',
             'apps/web/.env',
             'apps/web/.env.test',

@@ -3851,6 +3851,27 @@
       "processingBlocked": "پردازش متوقف شده است",
       "processingNeedsReview": "پردازش نیاز به بررسی دارد",
       "retryHint": "دوباره برای بارگذاری وضعیت Kilo Pass تلاش می‌کند."
+    },
+    "browserControl": {
+      "title": "کنترل مرورگر",
+      "description": "آنچه کلاینت Kilo هر عضو وقتی یک عامل مرورگر را کنترل می‌کند اعمال می‌کند. مبدأهای فهرست‌شده در اینجا برای خواندن، انجام اقدامات و پیمایش کردن بدون پرسیدن از عضو مجاز هستند.",
+      "permissionDenied": "فقط مالکان و مدیران سازمان می‌توانند کنترل مرورگر را تغییر دهند. $t(organization.boundary.accessDeniedDescription)",
+      "loadError": "بارگیری کنترل مرورگر ناموفق بود",
+      "policyLabel": "خودکارسازی مرورگر",
+      "options": {
+        "allowLabel": "اجازه استفاده از ابزارهای مرورگر",
+        "playwrightOnlyLabel": "فقط مرورگر داخلی",
+        "allowDescription": "اعضا از طریق افزونه مرورگر Kilo بین مرورگر داخلی و مرورگر خودشان انتخاب می‌کنند.",
+        "playwrightOnlyDescription": "اعضا می‌توانند مرورگر داخلی را کنترل کنند، اما مرورگرهای خودشان از طریق افزونه مرورگر Kilo رد می‌شوند.",
+        "offDescription": "ابزارهای مرورگر از کلاینت Kilo هر عضو حذف می‌شوند."
+      },
+      "allowedOriginsLabel": "مبدأهای مجاز",
+      "allowedOriginsHint": "هر مبدأ در یک خط، بدون مسیر یا کوئری. برای اعمال فهرست بر هر عضو ذخیره کنید.",
+      "allowedOriginsPlaceholder": "https://example.com https://app.example.com:8443",
+      "invalidOrigins": "مبدأ http یا https نیست: {{entries}}",
+      "tooManyOrigins": "می‌توان حداکثر {{max}} مبدأ را مجاز کرد.",
+      "unreadableTitle": "تنظیم ذخیره‌شده دسترسی مرورگر نامعتبر است",
+      "unreadableBody": "هر کلاینت Kilo دسترسی مرورگر این سازمان را تا زمان ذخیره یک مقدار معتبر به‌صورت خاموش اعمال می‌کند. یک تنظیم را در زیر انتخاب و ذخیره کنید تا اصلاح شود."
     }
   },
   "authErrors": {

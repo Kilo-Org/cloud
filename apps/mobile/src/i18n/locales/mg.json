@@ -3851,6 +3851,27 @@
       "processingBlocked": "Voasakana ny fikirakirana",
       "processingNeedsReview": "Mila dinihina ny fikirakirana",
       "retryHint": "Manandrana maka indray ny satan'ny Kilo Pass."
+    },
+    "browserControl": {
+      "title": "Fanaraha-maso ny mpitety tranonkala",
+      "description": "Izay ampiharina amin'ny Kilo client an'ny mpikambana tsirairay rehefa mampiasa mpitety tranonkala ny agent iray. Omena fahazoana mamaky, manao hetsika ary mivezivezy tsy manontany ny mpikambana ireo fiaviana voatanisa eto.",
+      "permissionDenied": "Ny tompon'ny fikambanana sy ny mpitantana ihany no afaka manova ny fanaraha-maso ny mpitety tranonkala. $t(organization.boundary.accessDeniedDescription)",
+      "loadError": "Tsy afaka nampidinina ny fanaraha-maso ny mpitety tranonkala",
+      "policyLabel": "Fanatanterahana mandeha ho azy amin'ny mpitety tranonkala",
+      "options": {
+        "allowLabel": "Avelao ny fitaovana mpitety tranonkala",
+        "playwrightOnlyLabel": "Ilay mpitety tranonkala tafiditra ihany",
+        "allowDescription": "Misafidy eo amin'ny mpitety tranonkala tafiditra sy ny mpitety tranonkalany manokana amin'ny alalan'ny fanitarana ny mpitety tranonkala Kilo ireo mpikambana.",
+        "playwrightOnlyDescription": "Afaka mampiasa ny mpitety tranonkala tafiditra ireo mpikambana, fa lavina ny mpitety tranonkalany manokana amin'ny alalan'ny fanitarana ny mpitety tranonkala Kilo.",
+        "offDescription": "Esorina amin'ny Kilo client an'ny mpikambana tsirairay ny fitaovana mpitety tranonkala."
+      },
+      "allowedOriginsLabel": "Fiaviana nahazo alalana",
+      "allowedOriginsHint": "Fiaviana iray isaky ny andalana, tsy misy lalana na fangatahana. Tehirizo mba hampiharana ny lisitra amin'ny mpikambana tsirairay.",
+      "allowedOriginsPlaceholder": "https://example.com https://app.example.com:8443",
+      "invalidOrigins": "Fiaviana http na https tsy mety: {{entries}}",
+      "tooManyOrigins": "Fiaviana {{max}} farafahabetsiny no azo atao.",
+      "unreadableTitle": "Tsy manankery ny safidy voatahiry momba ny fidirana amin'ny mpitety tranonkala",
+      "unreadableBody": "Ampiharin'ny Kilo client rehetra ho Off ny fidirana amin'ny mpitety tranonkala ho an'ity fikambanana ity mandra-pahatongan'ny sanda manankery voatahiry. Safidio ny safidy etsy ambany ary tehirizo mba hanamboarana izany."
     }
   },
   "authErrors": {

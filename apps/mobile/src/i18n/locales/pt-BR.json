@@ -3983,6 +3983,27 @@
       "processingNeedsReview": "O processamento precisa de revisão",
       "retryHint": "Tenta novamente carregar o status do Kilo Pass.",
       "paidSeat_many": "{{displayCount}} licenças pagas"
+    },
+    "browserControl": {
+      "title": "Controle do navegador",
+      "description": "O que o cliente Kilo de cada membro aplica quando um agente controla um navegador. As origens listadas aqui são permitidas para leitura, ação e navegação sem pedir ao membro.",
+      "permissionDenied": "Somente proprietários e administradores da organização podem alterar o controle do navegador. $t(organization.boundary.accessDeniedDescription)",
+      "loadError": "Não foi possível carregar o controle do navegador",
+      "policyLabel": "Automação do navegador",
+      "options": {
+        "allowLabel": "Permitir ferramentas do navegador",
+        "playwrightOnlyLabel": "Somente o navegador incluído",
+        "allowDescription": "Os membros escolhem entre o navegador incluído e seu próprio navegador por meio da extensão de navegador do Kilo.",
+        "playwrightOnlyDescription": "Os membros podem controlar o navegador incluído, mas o acesso aos próprios navegadores por meio da extensão de navegador do Kilo é recusado.",
+        "offDescription": "As ferramentas do navegador são removidas do cliente Kilo de cada membro."
+      },
+      "allowedOriginsLabel": "Origens permitidas",
+      "allowedOriginsHint": "Uma origem por linha, sem caminho ou consulta. Salve para aplicar a lista a cada membro.",
+      "allowedOriginsPlaceholder": "https://example.com https://app.example.com:8443",
+      "invalidOrigins": "Não é uma origem http ou https: {{entries}}",
+      "tooManyOrigins": "No máximo {{max}} origens podem ser permitidas.",
+      "unreadableTitle": "A configuração de acesso ao navegador armazenada é inválida",
+      "unreadableBody": "Cada cliente Kilo aplica o acesso ao navegador desta organização como Desativado até que um valor válido seja salvo. Escolha uma configuração abaixo e salve para corrigi-la."
     }
   },
   "feedback": {

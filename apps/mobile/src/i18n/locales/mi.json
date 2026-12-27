@@ -3851,6 +3851,27 @@
       "processingBlocked": "Kua āraitia te tukatuka",
       "processingNeedsReview": "Me arotake te tukatuka",
       "retryHint": "Ka whakamātau anō ki te uta i te tūnga Kilo Pass."
+    },
+    "browserControl": {
+      "title": "Mana pūtirotiro",
+      "description": "Te mea ka whakamana ia kiritaki Kilo o ia mema ina whakahaere tētahi māngai i te pūtirotiro. Ka whakaaetia ngā takenga kua rārangihia ki konei mō te pānui, te mahi, me te whakatere me te kore e pātai ki te mema.",
+      "permissionDenied": "Mā ngā rangatira me ngā kaiwhakahaere o tētahi rōpū anake e whakarerekē te mana pūtirotiro. $t(organization.boundary.accessDeniedDescription)",
+      "loadError": "Kāore i taea te uta i te mana pūtirotiro",
+      "policyLabel": "Whakahaere aunoa i te pūtirotiro",
+      "options": {
+        "allowLabel": "Whakaaetia ngā taputapu pūtirotiro",
+        "playwrightOnlyLabel": "Pūtirotiro whakauru anake",
+        "allowDescription": "Ka kōwhiri ngā mema i waenganui i te pūtirotiro whakauru me tā rātou pūtirotiro ake mā te toronga pūtirotiro Kilo.",
+        "playwrightOnlyDescription": "Ka taea e ngā mema te whakahaere i te pūtirotiro whakauru, engari ka whakahēhia ngā pūtirotiro ake a ngā mema mā te toronga pūtirotiro Kilo.",
+        "offDescription": "Ka tangohia ngā taputapu pūtirotiro mai i te kiritaki Kilo o ia mema."
+      },
+      "allowedOriginsLabel": "Ngā takenga kua whakaaetia",
+      "allowedOriginsHint": "Kotahi takenga mō ia rārangi, kāore he ara, kāore he pātai. Tiaki hei tono i te rārangi ki ia mema.",
+      "allowedOriginsPlaceholder": "https://example.com https://app.example.com:8443",
+      "invalidOrigins": "Ehara i te takenga http, https rānei: {{entries}}",
+      "tooManyOrigins": "Ka whakaaetia te {{max}} takenga i te nui rawa.",
+      "unreadableTitle": "Kāore i te tika te tautuhinga uru pūtirotiro kua tiakina",
+      "unreadableBody": "Ka whakamana ia kiritaki Kilo i te uru pūtirotiro o tēnei rōpū hei Weto tae noa ki te wā ka tiakina ai tētahi uara tika. Kōwhiria tētahi tautuhinga i raro iho me te tiaki hei whakatika i taua tautuhinga."
     }
   },
   "authErrors": {

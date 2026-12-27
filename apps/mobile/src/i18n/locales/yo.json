@@ -3794,6 +3794,27 @@
       "processingNeedsReview": "Ìmúṣẹ nílò àyẹ̀wò",
       "retryHint": "Ó tún gbìyànjú láti gbé ipò Kilo Pass wọlé.",
       "paidSeat_one": "ààyè {{displayCount}} tí a san owó rẹ̀"
+    },
+    "browserControl": {
+      "title": "Ìṣàkóso brausa",
+      "description": "Ohun tí app Kilo ti gbogbo ọmọ ẹgbẹ́ máa lò nígbà tí aṣojú bá ń ṣiṣẹ́ brausa. A ti fún àwọn orísun tí a ṣàkójọ níbí ní ìyọ̀nda láti ka, láti ṣe, àti láti ṣàwárí láì béèrè lọ́wọ́ ọmọ ẹgbẹ́.",
+      "permissionDenied": "Ẹni tó ni àjọ àti àwọn alákòóso nìkan ló lè yí ìṣàkóso brausa padà. $t(organization.boundary.accessDeniedDescription)",
+      "loadError": "Kò lè gbé ìṣàkóso brausa dìde",
+      "policyLabel": "Ìṣiṣẹ́ brausa láìsí ìfọwọ́kàn ènìyàn",
+      "options": {
+        "allowLabel": "Gbà láàyè fún àwọn irinṣẹ́ brausa",
+        "playwrightOnlyLabel": "Brausa tí a fi kún nìkan",
+        "allowDescription": "Àwọn ọmọ ẹgbẹ́ máa yan láárín brausa tí a fi kún àti brausa tiwọn nípasẹ̀ extension brausa Kilo.",
+        "playwrightOnlyDescription": "Àwọn ọmọ ẹgbẹ́ lè ṣiṣẹ́ brausa tí a fi kún, ṣùgbọ́n a kọ̀ láti gbà àwọn brausa tiwọn nípasẹ̀ extension brausa Kilo.",
+        "offDescription": "A ti yọ àwọn irinṣẹ́ brausa kúrò nínú app Kilo ti gbogbo ọmọ ẹgbẹ́."
+      },
+      "allowedOriginsLabel": "Àwọn orísun tí a gbà láàyè",
+      "allowedOriginsHint": "Orísun kan ní ìlà kan, láìsí ọ̀nà tàbí ìbéèrè. Fi pamọ́ láti lò àkójọ náà sí gbogbo ọmọ ẹgbẹ́.",
+      "allowedOriginsPlaceholder": "https://example.com https://app.example.com:8443",
+      "invalidOrigins": "Kìí ṣe orísun http tàbí https: {{entries}}",
+      "tooManyOrigins": "A lè gbà láàyè sí orísun {{max}} nìkan ní ọ̀pọ̀lọpọ̀ jùlọ.",
+      "unreadableTitle": "Ìṣètò tí a fi pamọ́ fún ìfọwọ́sì sí brausa kò péye",
+      "unreadableBody": "Gbogbo app Kilo máa ṣiṣẹ́ gẹ́gẹ́ bí Off fún ìfọwọ́sì sí brausa ti àjọ yìí títí tí a bá fi iye tí ó péye pamọ́. Yan ìṣètò kan ní ìsàlẹ̀, kí o sì fi pamọ́ láti tún un ṣe."
     }
   },
   "authErrors": {

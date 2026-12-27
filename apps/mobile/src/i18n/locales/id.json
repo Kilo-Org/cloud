@@ -3783,6 +3783,27 @@
       "processingNeedsReview": "Pemrosesan perlu ditinjau",
       "retryHint": "Mencoba memuat ulang status Kilo Pass.",
       "paidSeat_one": "{{displayCount}} lisensi berbayar"
+    },
+    "browserControl": {
+      "title": "Kontrol browser",
+      "description": "Apa yang diterapkan klien Kilo setiap anggota saat agen mengoperasikan browser. Origin yang tercantum di sini diberikan izin untuk membaca, bertindak, dan menavigasi tanpa meminta persetujuan anggota.",
+      "permissionDenied": "Hanya pemilik dan admin organisasi yang dapat mengubah kontrol browser. $t(organization.boundary.accessDeniedDescription)",
+      "loadError": "Kontrol browser tidak dapat dimuat",
+      "policyLabel": "Otomatisasi browser",
+      "options": {
+        "allowLabel": "Izinkan alat browser",
+        "playwrightOnlyLabel": "Hanya browser bawaan",
+        "allowDescription": "Anggota memilih antara browser bawaan dan browser mereka sendiri melalui ekstensi browser Kilo.",
+        "playwrightOnlyDescription": "Anggota dapat mengoperasikan browser bawaan, tetapi browser mereka sendiri melalui ekstensi browser Kilo ditolak.",
+        "offDescription": "Alat browser dihapus dari klien Kilo setiap anggota."
+      },
+      "allowedOriginsLabel": "Origin yang diizinkan",
+      "allowedOriginsHint": "Satu origin per baris, tanpa path atau query. Simpan untuk menerapkan daftar ke setiap anggota.",
+      "allowedOriginsPlaceholder": "https://example.com https://app.example.com:8443",
+      "invalidOrigins": "Bukan origin http atau https: {{entries}}",
+      "tooManyOrigins": "Maksimal {{max}} origin dapat diizinkan.",
+      "unreadableTitle": "Pengaturan akses browser yang tersimpan tidak valid",
+      "unreadableBody": "Setiap klien Kilo menerapkan akses browser organisasi ini sebagai Nonaktif hingga nilai yang valid disimpan. Pilih pengaturan di bawah dan simpan untuk memperbaikinya."
     }
   },
   "feedback": {

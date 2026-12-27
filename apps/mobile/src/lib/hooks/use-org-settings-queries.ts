@@ -166,3 +166,51 @@ export function useSaveOrgGatewaySettings(organizationId: string | null, canMana
     })
   );
 }
+
+/**
+ * Saves the organization's browser automation policy. The write is an
+ * organizationAdmin procedure, so a refusal lands on a reader the screen
+ * already gated by role; this hook owns the shared toast and refreshes the
+ * membership, organization list, and audit log reads.
+ */
+export function useUpdateOrgBrowserControl(
+  organizationId: string | null,
+  canManageBilling = false
+) {
+  const trpc = useTRPC();
+  const queryClient = useQueryClient();
+  return useMutation(
+    trpc.organizations.settings.updateBrowserControl.mutationOptions({
+      networkMode: 'always',
+      onSuccess: async (result, input) => {
+        const targetOrganizationId = organizationId ?? input.organizationId;
+        queryClient.setQueryData(
+          trpc.organizations.withMembers.queryKey({ organizationId: targetOrganizationId }),
+          organization =>
+            organization
+              ? {
+                  ...organization,
+                  settings: {
+                    ...organization.settings,
+                    browserControl: result.browserControl,
+                    browserAllowedOrigins: result.browserAllowedOrigins,
+                  },
+                }
+              : organization
+        );
+        await Promise.all([
+          queryClient.invalidateQueries({
+            queryKey: trpc.organizations.withMembers.queryKey({
+              organizationId: targetOrganizationId,
+            }),
+          }),
+          queryClient.invalidateQueries({ queryKey: trpc.organizations.list.queryKey() }),
+          reconcileFirstPage(queryClient, orgAuditLogQueryKey(targetOrganizationId)),
+        ]);
+      },
+      onError: error => {
+        toast.error(organizationErrorMessage(error, canManageBilling, 'absent'));
+      },
+    })
+  );
+}

@@ -3779,6 +3779,27 @@
       "processingNeedsReview": "处理情况需要审核",
       "retryHint": "重新加载 Kilo Pass 状态。",
       "paidSeat_one": "{{displayCount}} 个已付费席位"
+    },
+    "browserControl": {
+      "title": "浏览器控制",
+      "description": "每位成员的 Kilo 客户端在智能体操作浏览器时所应用的设置。此处列出的来源被授权用于读取、执行操作和导航，无需征求成员同意。",
+      "permissionDenied": "只有组织所有者和管理员可以更改浏览器控制。 $t(organization.boundary.accessDeniedDescription)",
+      "loadError": "浏览器控制加载失败",
+      "policyLabel": "浏览器自动化",
+      "options": {
+        "allowLabel": "允许使用浏览器工具",
+        "playwrightOnlyLabel": "仅内置浏览器",
+        "allowDescription": "成员可通过 Kilo 浏览器扩展在内置浏览器和自己的浏览器之间选择。",
+        "playwrightOnlyDescription": "成员可以操作内置浏览器，但通过 Kilo 浏览器扩展使用自己的浏览器将被拒绝。",
+        "offDescription": "浏览器工具已从每位成员的 Kilo 客户端中移除。"
+      },
+      "allowedOriginsLabel": "允许的来源",
+      "allowedOriginsHint": "每行一个来源，不带路径或查询参数。保存后将该列表应用到每位成员。",
+      "allowedOriginsPlaceholder": "https://example.com https://app.example.com:8443",
+      "invalidOrigins": "不是 http 或 https 来源：{{entries}}",
+      "tooManyOrigins": "最多允许 {{max}} 个来源。",
+      "unreadableTitle": "已存储的浏览器访问设置无效",
+      "unreadableBody": "在保存有效值之前，所有 Kilo 客户端都会强制将此组织的浏览器访问设为关闭状态。请在下方选择一项设置并保存以修复。"
     }
   },
   "feedback": {

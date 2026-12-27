@@ -3851,6 +3851,27 @@
       "processingBlocked": "پروسس بند شوی",
       "processingNeedsReview": "پروسس بیاکتنې ته اړتیا لري",
       "retryHint": "د Kilo Pass د حالت د بارولو بیا هڅه کوي."
+    },
+    "browserControl": {
+      "title": "د براوزر کنټرول",
+      "description": "هغه څه چې د هر غړي د Kilo کلایېنټ یې پلي کوي کله چې یو ایجنټ براوزر چلوي. دلته لیست شوي سرچینې د غړي له پوښتنې پرته د لوستلو، عمل کولو او ګرځېدو لپاره ورکړل شوې دي.",
+      "permissionDenied": "یوازې د سازمان مالکان او مدیران کولی شي د براوزر کنټرول بدل کړي. $t(organization.boundary.accessDeniedDescription)",
+      "loadError": "د براوزر کنټرول بار نشو",
+      "policyLabel": "د براوزر اتومات کول",
+      "options": {
+        "allowLabel": "د براوزر وسایلو ته اجازه ورکول",
+        "playwrightOnlyLabel": "یوازې شامل براوزر",
+        "allowDescription": "غړي د Kilo د براوزر ایکسټېنشن له لارې د شامل براوزر او خپل براوزر ترمنځ غوره کوي.",
+        "playwrightOnlyDescription": "غړي کولی شي شامل براوزر چلوي، مګر د Kilo د براوزر ایکسټېنشن له لارې یې خپل براوزرونه ردیږي.",
+        "offDescription": "د براوزر وسایل د هر غړي له Kilo کلایېنټ څخه لرې کیږي."
+      },
+      "allowedOriginsLabel": "اجازه لرونکې سرچینې",
+      "allowedOriginsHint": "په هره کرښه کې یوه سرچینه، پرته له لارې یا پوښتنې. لیست هر غړي ته پلي کولو لپاره خوندي کړئ.",
+      "allowedOriginsPlaceholder": "https://example.com https://app.example.com:8443",
+      "invalidOrigins": "دا http یا https سرچینه نه ده: {{entries}}",
+      "tooManyOrigins": "ډېر تر ډېره {{max}} سرچینو ته اجازه ورکول کېږي.",
+      "unreadableTitle": "خوندي شوی د براوزر لاسرسي تنظیم ناسم دی",
+      "unreadableBody": "هر Kilo کلایېنټ د دې سازمان لپاره د براوزر لاسرسی پر Off حالت پلي کوي، تر څو چې یو سم ارزښت خوندي شي. لاندې یو تنظیم غوره کړئ او د ترمیم لپاره یې خوندي کړئ."
     }
   },
   "authErrors": {

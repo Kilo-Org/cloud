@@ -4123,6 +4123,27 @@
       "paidSeat_two": "مقعدان مدفوعان",
       "paidSeat_few": "{{displayCount}} مقاعد مدفوعة",
       "paidSeat_many": "{{displayCount}} مقعدًا مدفوعًا"
+    },
+    "browserControl": {
+      "title": "التحكم في المتصفح",
+      "description": "ما يطبقه عميل Kilo لدى كل عضو عندما يتحكم وكيل في متصفح. المصادر المدرجة هنا ممنوحة للقراءة، وتنفيذ الإجراءات، والتنقل دون سؤال العضو.",
+      "permissionDenied": "يمكن فقط لمالكي المؤسسة ومشرفيها تغيير التحكم في المتصفح. $t(organization.boundary.accessDeniedDescription)",
+      "loadError": "تعذر تحميل التحكم في المتصفح",
+      "policyLabel": "أتمتة المتصفح",
+      "options": {
+        "allowLabel": "السماح بأدوات المتصفح",
+        "playwrightOnlyLabel": "المتصفح المدمج فقط",
+        "allowDescription": "يختار الأعضاء بين المتصفح المدمج ومتصفحهم الخاص عبر إضافة متصفح Kilo.",
+        "playwrightOnlyDescription": "يمكن للأعضاء التحكم في المتصفح المدمج، لكن يتم رفض متصفحاتهم الخاصة عبر إضافة متصفح Kilo.",
+        "offDescription": "تتم إزالة أدوات المتصفح من عميل Kilo لدى كل عضو."
+      },
+      "allowedOriginsLabel": "المصادر المسموحة",
+      "allowedOriginsHint": "مصدر واحد في كل سطر، دون مسار أو استعلام. احفظ لتطبيق القائمة على كل عضو.",
+      "allowedOriginsPlaceholder": "https://example.com https://app.example.com:8443",
+      "invalidOrigins": "ليس مصدر http أو https: {{entries}}",
+      "tooManyOrigins": "يمكن السماح بما يصل إلى {{max}} مصادر كحد أقصى.",
+      "unreadableTitle": "إعداد الوصول إلى المتصفح المخزن غير صالح",
+      "unreadableBody": "يطبق كل عميل Kilo وضع الإيقاف على وصول هذه المؤسسة إلى المتصفح حتى يتم حفظ قيمة صالحة. اختر إعدادًا أدناه واحفظه لإصلاحه."
     }
   },
   "feedback": {

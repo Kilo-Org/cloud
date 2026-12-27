@@ -4061,6 +4061,27 @@
       "paidSeat_two": "{{displayCount}} shuíochán íoctha",
       "paidSeat_few": "{{displayCount}} shuíochán íoctha",
       "paidSeat_many": "{{displayCount}} suíochán íoctha"
+    },
+    "browserControl": {
+      "title": "Rialú brabhsálaí",
+      "description": "Cad a chuireann cliant Kilo gach ball i bhfeidhm nuair a thiomáineann gníomhaire brabhsálaí. Tugtar cead do na bunúis a liostaítear anseo chun léamh, gníomhú agus nascleanúint a dhéanamh gan ceist a chur ar an mball.",
+      "permissionDenied": "Ní féidir ach le húinéir agus riarthóir eagraíochta rialú brabhsálaí a athrú. $t(organization.boundary.accessDeniedDescription)",
+      "loadError": "Níorbh fhéidir an rialú brabhsálaí a luchtú",
+      "policyLabel": "Uathoibriú brabhsálaí",
+      "options": {
+        "allowLabel": "Ceadaigh uirlisí brabhsálaí",
+        "playwrightOnlyLabel": "An brabhsálaí cuimsithe amháin",
+        "allowDescription": "Roghnaíonn baill idir an brabhsálaí cuimsithe agus a mbrabhsálaí féin trí shíneadh brabhsálaí Kilo.",
+        "playwrightOnlyDescription": "Is féidir le baill an brabhsálaí cuimsithe a thiomáint, ach diúltaítear úsáid a bhaint as a mbrabhsálaí féin trí shíneadh brabhsálaí Kilo.",
+        "offDescription": "Baintear uirlisí brabhsálaí as cliant Kilo gach ball."
+      },
+      "allowedOriginsLabel": "Bunúis ceadaithe",
+      "allowedOriginsHint": "Bunús amháin in aghaidh na líne, gan cosán ná fiosrúchán. Sábháil chun an liosta a chur i bhfeidhm do gach ball.",
+      "allowedOriginsPlaceholder": "https://example.com https://app.example.com:8443",
+      "invalidOrigins": "Ní bunús http ná https é: {{entries}}",
+      "tooManyOrigins": "Ní féidir níos mó ná {{max}} bunús a cheadú.",
+      "unreadableTitle": "Tá socrú stóráilte um rochtain ar bhrabhsálaí neamhbhailí",
+      "unreadableBody": "Cuireann gach cliant Kilo rochtain brabhsálaí na heagraíochta seo i bhfeidhm mar As go dtí go sábhálfar luach bailí. Roghnaigh socrú thíos agus sábháil chun é a dheisiú."
     }
   },
   "authErrors": {

@@ -3921,6 +3921,27 @@
       "processingNeedsReview": "Cal revisar el processament",
       "retryHint": "Torna a provar de carregar l'estat de Kilo Pass.",
       "paidSeat_many": "{{displayCount}} llicències de pagament"
+    },
+    "browserControl": {
+      "title": "Control del navegador",
+      "description": "Què aplica el client Kilo de cada membre quan un agent controla un navegador. Els orígens indicats aquí es permeten per llegir, actuar i navegar sense demanar-ho al membre.",
+      "permissionDenied": "Només els propietaris i administradors de l'organització poden canviar el control del navegador. $t(organization.boundary.accessDeniedDescription)",
+      "loadError": "No s'ha pogut carregar el control del navegador",
+      "policyLabel": "Automatització del navegador",
+      "options": {
+        "allowLabel": "Permetre les eines del navegador",
+        "playwrightOnlyLabel": "Només el navegador inclòs",
+        "allowDescription": "Els membres trien entre el navegador inclòs i el seu propi navegador mitjançant l'extensió del navegador Kilo.",
+        "playwrightOnlyDescription": "Els membres poden controlar el navegador inclòs, però els seus propis navegadors mitjançant l'extensió del navegador Kilo es rebutgen.",
+        "offDescription": "Les eines del navegador s'eliminen del client Kilo de cada membre."
+      },
+      "allowedOriginsLabel": "Orígens permesos",
+      "allowedOriginsHint": "Un origen per línia, sense ruta ni consulta. Desa per aplicar la llista a cada membre.",
+      "allowedOriginsPlaceholder": "https://example.com https://app.example.com:8443",
+      "invalidOrigins": "No és un origen http o https: {{entries}}",
+      "tooManyOrigins": "Es poden permetre com a màxim {{max}} orígens.",
+      "unreadableTitle": "La configuració d'accés al navegador desada no és vàlida",
+      "unreadableBody": "Cada client Kilo imposa l'accés al navegador d'aquesta organització com a desactivat fins que es desi un valor vàlid. Tria una configuració a continuació i desa-la per reparar-la."
     }
   },
   "authErrors": {

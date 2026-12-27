@@ -3921,6 +3921,27 @@
       "processingNeedsReview": "Apstrāde jāpārbauda",
       "retryHint": "Atkārtoti mēģina ielādēt Kilo Pass statusu.",
       "paidSeat_zero": "{{displayCount}} apmaksātu vietu"
+    },
+    "browserControl": {
+      "title": "Pārlūkprogrammas vadība",
+      "description": "Ko katra dalībnieka Kilo klients piemēro, kad aģents vada pārlūkprogrammu. Šeit norādītajām izcelsmēm tiek piešķirta atļauja lasīt, darboties un pārvietoties, neprasot dalībniekam.",
+      "permissionDenied": "Tikai organizācijas īpašnieki un administratori var mainīt pārlūkprogrammas vadību. $t(organization.boundary.accessDeniedDescription)",
+      "loadError": "Pārlūkprogrammas vadību nevarēja ielādēt",
+      "policyLabel": "Pārlūkprogrammas automatizācija",
+      "options": {
+        "allowLabel": "Atļaut pārlūkprogrammas rīkus",
+        "playwrightOnlyLabel": "Tikai iebūvētā pārlūkprogramma",
+        "allowDescription": "Dalībnieki izvēlas starp iebūvēto pārlūkprogrammu un savu pārlūkprogrammu, izmantojot Kilo pārlūkprogrammas paplašinājumu.",
+        "playwrightOnlyDescription": "Dalībnieki var vadīt iebūvēto pārlūkprogrammu, bet viņu pašu pārlūkprogrammas caur Kilo pārlūkprogrammas paplašinājumu tiek noraidītas.",
+        "offDescription": "Pārlūkprogrammas rīki tiek noņemti no katra dalībnieka Kilo klienta."
+      },
+      "allowedOriginsLabel": "Atļautās izcelsmes",
+      "allowedOriginsHint": "Viena izcelsme vienā rindā, bez ceļa vai vaicājuma. Saglabājiet, lai sarakstu piemērotu katram dalībniekam.",
+      "allowedOriginsPlaceholder": "https://example.com https://app.example.com:8443",
+      "invalidOrigins": "Nav http vai https izcelsme: {{entries}}",
+      "tooManyOrigins": "Var atļaut ne vairāk kā {{max}} izcelsmes.",
+      "unreadableTitle": "Saglabātais pārlūkprogrammas piekļuves iestatījums ir nederīgs",
+      "unreadableBody": "Katrs Kilo klients piemēro šīs organizācijas pārlūkprogrammas piekļuvi kā izslēgtu, līdz tiek saglabāta derīga vērtība. Izvēlieties iestatījumu zemāk un saglabājiet, lai to labotu."
     }
   },
   "authErrors": {

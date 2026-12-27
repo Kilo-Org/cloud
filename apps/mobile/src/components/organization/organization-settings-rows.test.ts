@@ -13,6 +13,7 @@ import { i18n } from '@/i18n';
 // native icon package, and the icons are not what this suite asserts.
 vi.mock('@/components/ui/icons', () => ({
   Cpu: 'Cpu',
+  Globe: 'Globe',
   KeyRound: 'KeyRound',
   LineChart: 'LineChart',
   Lock: 'Lock',
@@ -97,6 +98,7 @@ describe('visibleInAppSettingsRows', () => {
       'requestLogs',
       'providersAndModels',
       'guardrails',
+      'browserControl',
       'byok',
     ]);
     expect(inAppAreas({ role: 'admin' })).toEqual([
@@ -106,6 +108,7 @@ describe('visibleInAppSettingsRows', () => {
       'requestLogs',
       'providersAndModels',
       'guardrails',
+      'browserControl',
       'byok',
     ]);
     // A billing manager reaches Model Access, but audit logs stay owner-only
@@ -118,6 +121,14 @@ describe('visibleInAppSettingsRows', () => {
       'providersAndModels',
       'byok',
     ]);
+  });
+
+  it('gates browser control to organization owners and admins', () => {
+    expect(inAppAreas({ role: 'owner' })).toContain('browserControl');
+    expect(inAppAreas({ role: 'admin' })).toContain('browserControl');
+    for (const role of ['billing_manager', 'member', undefined] as const) {
+      expect(inAppAreas({ role })).not.toContain('browserControl');
+    }
   });
 
   it('hides guardrails until the organization enables Kilo Encrypt', () => {
@@ -136,6 +147,7 @@ describe('visibleInAppSettingsRows', () => {
       'customModes',
       'usageDetails',
       'requestLogs',
+      'browserControl',
       'byok',
     ]);
   });
@@ -167,6 +179,10 @@ describe('visibleInAppSettingsRows', () => {
     expect(byArea.get('guardrails')?.href).toBe(
       '/(app)/(tabs)/(3_profile)/organization/guardrails'
     );
+    expect(byArea.get('browserControl')?.href).toBe(
+      '/(app)/(tabs)/(3_profile)/organization/browser-control'
+    );
+    expect(byArea.get('browserControl')?.icon).toBe('Globe');
     expect(byArea.get('byok')?.href).toEqual({
       pathname: '/(app)/(tabs)/(3_profile)/provider-keys',
       params: { org: 'org_1' },

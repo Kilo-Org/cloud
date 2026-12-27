@@ -3851,6 +3851,27 @@
       "processingBlocked": "Töötlemine blokeeritud",
       "processingNeedsReview": "Töötlemine vajab ülevaatamist",
       "retryHint": "Proovib Kilo Passi oleku laadimist uuesti."
+    },
+    "browserControl": {
+      "title": "Brauseri juhtimine",
+      "description": "Mida iga liikme Kilo klient rakendab, kui agent brauserit juhib. Siin loetletud päritolud on lubatud lugemiseks, toimimiseks ja navigeerimiseks ilma liikmelt küsimata.",
+      "permissionDenied": "Ainult organisatsiooni omanikud ja administraatorid saavad brauseri juhtimist muuta. $t(organization.boundary.accessDeniedDescription)",
+      "loadError": "Brauseri juhtimist ei õnnestunud laadida",
+      "policyLabel": "Brauseri automatiseerimine",
+      "options": {
+        "allowLabel": "Luba brauseri tööriistad",
+        "playwrightOnlyLabel": "Ainult sisseehitatud brauser",
+        "allowDescription": "Liikmed valivad sisseehitatud brauseri ja oma brauseri vahel Kilo brauserilaiendi kaudu.",
+        "playwrightOnlyDescription": "Liikmed saavad juhtida sisseehitatud brauserit, kuid nende oma brauserid Kilo brauserilaiendi kaudu lükatakse tagasi.",
+        "offDescription": "Brauseri tööriistad eemaldatakse iga liikme Kilo klientist."
+      },
+      "allowedOriginsLabel": "Lubatud päritolud",
+      "allowedOriginsHint": "Üks päritolu rea kohta, ilma teeta ja päringuta. Salvesta, et rakendada loendit iga liikme suhtes.",
+      "allowedOriginsPlaceholder": "https://example.com https://app.example.com:8443",
+      "invalidOrigins": "Ei ole http- ega https-päritolu: {{entries}}",
+      "tooManyOrigins": "Lubada saab kõige rohkem {{max}} päritolu.",
+      "unreadableTitle": "Salvestatud brauseri juurdepääsu säte on kehtetu",
+      "unreadableBody": "Iga Kilo klient jõustab selle organisatsiooni brauseri juurdepääsu olekuna „Väljas“, kuni kehtiv väärtus salvestatakse. Vali allpool säte ja salvesta see parandamiseks."
     }
   },
   "authErrors": {

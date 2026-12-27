@@ -3851,6 +3851,27 @@
       "processingBlocked": "Përpunimi i bllokuar",
       "processingNeedsReview": "Përpunimi kërkon shqyrtim",
       "retryHint": "Riprovon ngarkimin e statusit të Kilo Pass."
+    },
+    "browserControl": {
+      "title": "Kontrolli i shfletuesit",
+      "description": "Çfarë zbaton klienti Kilo i çdo anëtari kur një agjent drejton një shfletues. Origjinat e listuara këtu lejohen për lexim, veprim dhe lundrim pa pyetur anëtarin.",
+      "permissionDenied": "Vetëm pronarët dhe administratorët e organizatës mund ta ndryshojnë kontrollin e shfletuesit. $t(organization.boundary.accessDeniedDescription)",
+      "loadError": "Kontrolli i shfletuesit nuk mund të ngarkohej",
+      "policyLabel": "Automatizimi i shfletuesit",
+      "options": {
+        "allowLabel": "Lejo mjetet e shfletuesit",
+        "playwrightOnlyLabel": "Vetëm shfletuesi i paketuar",
+        "allowDescription": "Anëtarët zgjedhin midis shfletuesit të paketuar dhe shfletuesit të tyre përmes shtesës së shfletuesit Kilo.",
+        "playwrightOnlyDescription": "Anëtarët mund ta drejtojnë shfletuesin e paketuar, por shfletuesit e tyre përmes shtesës së shfletuesit Kilo refuzohen.",
+        "offDescription": "Mjetet e shfletuesit hiqen nga klienti Kilo i çdo anëtari."
+      },
+      "allowedOriginsLabel": "Origjinat e lejuara",
+      "allowedOriginsHint": "Një origjinë për rresht, pa shteg ose query. Ruaj për ta zbatuar listën te çdo anëtar.",
+      "allowedOriginsPlaceholder": "https://example.com https://app.example.com:8443",
+      "invalidOrigins": "Jo një origjinë http ose https: {{entries}}",
+      "tooManyOrigins": "Mund të lejohen më së shumti {{max}} origjina.",
+      "unreadableTitle": "Cilësimi i ruajtur i aksesit në shfletues është i pavlefshëm",
+      "unreadableBody": "Çdo klient Kilo e zbaton aksesin në shfletues të kësaj organizate si të çaktivizuar derisa të ruhet një vlerë e vlefshme. Zgjidh një cilësim më poshtë dhe ruaj për ta riparuar."
     }
   },
   "authErrors": {

@@ -3843,6 +3843,27 @@
       "processingBlocked": "İşleme engellendi",
       "processingNeedsReview": "İşlemin incelenmesi gerekiyor",
       "retryHint": "Kilo Pass durumunu yüklemeyi tekrar dener."
+    },
+    "browserControl": {
+      "title": "Tarayıcı kontrolü",
+      "description": "Bir agent tarayıcıyı kontrol ettiğinde her üyenin Kilo istemcisinin uyguladığı kontrol. Burada listelenen kökenler için üyeye sorulmadan okuma, işlem yapma ve gezinme izni verilir.",
+      "permissionDenied": "Tarayıcı kontrolünü yalnızca kuruluş sahipleri ve yöneticileri değiştirebilir. $t(organization.boundary.accessDeniedDescription)",
+      "loadError": "Tarayıcı kontrolü yüklenemedi",
+      "policyLabel": "Tarayıcı otomasyonu",
+      "options": {
+        "allowLabel": "Tarayıcı araçlarına izin ver",
+        "playwrightOnlyLabel": "Yalnızca birlikte gelen tarayıcı",
+        "allowDescription": "Üyeler, birlikte gelen tarayıcı ile Kilo tarayıcı uzantısı aracılığıyla kendi tarayıcıları arasında seçim yapar.",
+        "playwrightOnlyDescription": "Üyeler birlikte gelen tarayıcıyı kontrol edebilir, ancak Kilo tarayıcı uzantısı aracılığıyla kendi tarayıcıları reddedilir.",
+        "offDescription": "Tarayıcı araçları her üyenin Kilo istemcisinden kaldırılır."
+      },
+      "allowedOriginsLabel": "İzin verilen kökenler",
+      "allowedOriginsHint": "Satır başına bir köken, yol veya sorgu olmadan. Listeyi her üyeye uygulamak için kaydedin.",
+      "allowedOriginsPlaceholder": "https://example.com https://app.example.com:8443",
+      "invalidOrigins": "Bir http veya https kökeni değil: {{entries}}",
+      "tooManyOrigins": "En fazla {{max}} kökene izin verilebilir.",
+      "unreadableTitle": "Kaydedilen tarayıcı erişimi ayarı geçersiz",
+      "unreadableBody": "Geçerli bir değer kaydedilene kadar her Kilo istemcisi bu kuruluşun tarayıcı erişimini Kapalı olarak uygular. Düzeltmek için aşağıda bir ayar seçin ve kaydedin."
     }
   },
   "feedback": {

@@ -3851,6 +3851,27 @@
       "processingBlocked": "ሂደቱ ታግዷል",
       "processingNeedsReview": "ሂደቱ ግምገማ ይፈልጋል",
       "retryHint": "የKilo Pass ሁኔታን ለመጫን እንደገና ይሞክራል።"
+    },
+    "browserControl": {
+      "title": "የአሳሽ ቁጥጥር",
+      "description": "ወኪሉ አሳሽን ሲያንቀሳቅስ እያንዳንዱ አባል የKilo ደንበኛው የሚከተለው ነገር። እዚህ የተዘረዘሩ መነሻዎች አባሉን ሳይጠይቅ ለማንበብ፣ እርምጃ ለመውሰድ እና ለመንቀሳቀስ ተፈቅዶላቸዋል።",
+      "permissionDenied": "የአሳሽ ቁጥጥርን መቀየር የሚችሉት የድርጅቱ ባለቤቶች እና አስተዳዳሪዎች ብቻ ናቸው። $t(organization.boundary.accessDeniedDescription)",
+      "loadError": "የአሳሽ ቁጥጥር መጫን አልተቻለም",
+      "policyLabel": "የአሳሽ ራስ-ሰርነት",
+      "options": {
+        "allowLabel": "የአሳሽ መሳሪያዎችን ፍቀድ",
+        "playwrightOnlyLabel": "የተካተተ አሳሽ ብቻ",
+        "allowDescription": "አባላት በKilo የአሳሽ ቅጥያ በኩል በተካተተው አሳሽ እና በራሳቸው አሳሽ መካከል ይመርጣሉ።",
+        "playwrightOnlyDescription": "አባላት የተካተተውን አሳሽ ማንቀሳቀስ ይችላሉ፣ ነገር ግን በKilo የአሳሽ ቅጥያ የሚገኙ የራሳቸው አሳሾች ውድቅ ይደረጋሉ።",
+        "offDescription": "የአሳሽ መሳሪያዎች ከእያንዳንዱ አባል የKilo ደንበኛ ይወገዳሉ።"
+      },
+      "allowedOriginsLabel": "የተፈቀዱ መነሻዎች",
+      "allowedOriginsHint": "በአንድ መስመር አንድ መነሻ፣ ያለ መንገድ ወይም ጥያቄ። ዝርዝሩን ለእያንዳንዱ አባል ተግባራዊ ለማድረግ አስቀምጥ።",
+      "allowedOriginsPlaceholder": "https://example.com https://app.example.com:8443",
+      "invalidOrigins": "የhttp ወይም https መነሻ አይደለም: {{entries}}",
+      "tooManyOrigins": "ከፍተኛው {{max}} መነሻዎች ብቻ ሊፈቀዱ ይችላሉ።",
+      "unreadableTitle": "የተቀመጠው የአሳሽ መዳረሻ ቅንብር ትክክል አይደለም",
+      "unreadableBody": "ትክክለኛ እሴት እስኪቀመጥ ድረስ እያንዳንዱ የKilo ደንበኛ ለዚህ ድርጅት የአሳሽ መዳረሻ ጠፍቷል ብሎ ይጠቀማል። እሱን ለመጠገን ከዚህ በታች ያለውን ቅንብር ምረጥ እና አስቀምጥ።"
     }
   },
   "authErrors": {

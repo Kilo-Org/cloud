@@ -3851,6 +3851,27 @@
       "processingBlocked": "A feldolgozás blokkolva",
       "processingNeedsReview": "A feldolgozás felülvizsgálatot igényel",
       "retryHint": "Újra megpróbálja betölteni a Kilo Pass állapotát."
+    },
+    "browserControl": {
+      "title": "Böngészővezérlés",
+      "description": "Azt szabályozza, hogy minden tag Kilo-kliense mit alkalmaz, amikor egy ügynök böngészőt vezérel. Az itt felsorolt források engedélyezettek az olvasáshoz, a műveletek végrehajtásához és a navigációhoz a tag megkérdezése nélkül.",
+      "permissionDenied": "A böngészővezérlést csak a szervezet tulajdonosai és adminisztrátorai módosíthatják. $t(organization.boundary.accessDeniedDescription)",
+      "loadError": "A böngészővezérlés nem töltődött be",
+      "policyLabel": "Böngészőautomatizálás",
+      "options": {
+        "allowLabel": "Böngészőeszközök engedélyezése",
+        "playwrightOnlyLabel": "Csak a beépített böngésző",
+        "allowDescription": "A tagok a Kilo böngészőbővítményén keresztül választhatnak a beépített böngésző és a saját böngészőjük között.",
+        "playwrightOnlyDescription": "A tagok vezérelhetik a beépített böngészőt, a Kilo böngészőbővítményen keresztül elérhető saját böngészőiket azonban a rendszer megtagadja.",
+        "offDescription": "A böngészőeszközök minden tag Kilo-klienséből eltávolításra kerülnek."
+      },
+      "allowedOriginsLabel": "Engedélyezett források",
+      "allowedOriginsHint": "Soronként egy forrás, útvonal vagy lekérdezés nélkül. Mentse el a lista minden tagra való alkalmazásához.",
+      "allowedOriginsPlaceholder": "https://example.com https://app.example.com:8443",
+      "invalidOrigins": "Nem http- vagy https-forrás: {{entries}}",
+      "tooManyOrigins": "Legfeljebb {{max}} forrás engedélyezhető.",
+      "unreadableTitle": "A tárolt böngésző-hozzáférési beállítás érvénytelen",
+      "unreadableBody": "Minden Kilo-kliens ennek a szervezetnek a böngésző-hozzáférését kikapcsolva alkalmazza, amíg érvényes értéket nem mentenek. Válasszon egy beállítást alább, és mentse el a javításhoz."
     }
   },
   "authErrors": {

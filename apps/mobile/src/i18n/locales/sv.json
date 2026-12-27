@@ -3851,6 +3851,27 @@
       "processingBlocked": "Bearbetningen blockerad",
       "processingNeedsReview": "Bearbetningen kräver granskning",
       "retryHint": "Försöker läsa in Kilo Pass-status igen."
+    },
+    "browserControl": {
+      "title": "Webbläsarkontroll",
+      "description": "Vad varje medlems Kilo-klient tillämpar när en agent styr en webbläsare. Ursprungen som listas här beviljas för läsning, agerande och navigering utan att fråga medlemmen.",
+      "permissionDenied": "Endast organisationsägare och administratörer kan ändra webbläsarkontrollen. $t(organization.boundary.accessDeniedDescription)",
+      "loadError": "Webbläsarkontrollen kunde inte läsas in",
+      "policyLabel": "Webbläsarautomatisering",
+      "options": {
+        "allowLabel": "Tillåt webbläsarverktyg",
+        "playwrightOnlyLabel": "Endast inbyggd webbläsare",
+        "allowDescription": "Medlemmar väljer mellan den inbyggda webbläsaren och sin egen webbläsare via Kilos webbläsartillägg.",
+        "playwrightOnlyDescription": "Medlemmar kan styra den inbyggda webbläsaren, men deras egna webbläsare via Kilos webbläsartillägg avvisas.",
+        "offDescription": "Webbläsarverktyg tas bort från varje medlems Kilo-klient."
+      },
+      "allowedOriginsLabel": "Tillåtna ursprung",
+      "allowedOriginsHint": "Ett ursprung per rad, utan sökväg eller frågesträng. Spara för att tillämpa listan på varje medlem.",
+      "allowedOriginsPlaceholder": "https://example.com https://app.example.com:8443",
+      "invalidOrigins": "Inte ett http- eller https-ursprung: {{entries}}",
+      "tooManyOrigins": "Högst {{max}} ursprung kan tillåtas.",
+      "unreadableTitle": "Den lagrade inställningen för webbläsaråtkomst är ogiltig",
+      "unreadableBody": "Varje Kilo-klient behandlar den här organisationens webbläsaråtkomst som Av tills ett giltigt värde har sparats. Välj en inställning nedan och spara för att åtgärda den."
     }
   },
   "authErrors": {

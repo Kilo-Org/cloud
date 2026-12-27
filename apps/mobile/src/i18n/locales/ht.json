@@ -3851,6 +3851,27 @@
       "processingBlocked": "Tretman bloke",
       "processingNeedsReview": "Tretman an bezwen verifikasyon",
       "retryHint": "Eseye chaje estati Kilo Pass la ankò."
+    },
+    "browserControl": {
+      "title": "Kontwòl navigatè",
+      "description": "Sa kliyan Kilo chak manm aplike lè yon ajan kontwole yon navigatè. Orijin yo ki nan lis la isit la otorize pou lekti, aksyon, epi navigasyon san yo pa mande manm lan.",
+      "permissionDenied": "Se sèlman pwopriyetè òganizasyon yo ak administratè yo ki ka chanje kontwòl navigatè a. $t(organization.boundary.accessDeniedDescription)",
+      "loadError": "Kontwòl navigatè a pa t ka chaje",
+      "policyLabel": "Otomatizasyon navigatè",
+      "options": {
+        "allowLabel": "Pèmèt zouti navigatè yo",
+        "playwrightOnlyLabel": "Navigatè entegre a sèlman",
+        "allowDescription": "Manm yo chwazi ant navigatè entegre a ak pwòp navigatè yo atravè ekstansyon navigatè Kilo a.",
+        "playwrightOnlyDescription": "Manm yo ka kontwole navigatè entegre a, men yo refize aksè a pwòp navigatè yo atravè ekstansyon navigatè Kilo a.",
+        "offDescription": "Yo retire zouti navigatè yo nan kliyan Kilo chak manm."
+      },
+      "allowedOriginsLabel": "Orijin otorize yo",
+      "allowedOriginsHint": "Yon orijin pa liy, san chemen oswa demann rechèch. Anrejistre pou aplike lis la pou chak manm.",
+      "allowedOriginsPlaceholder": "https://example.com https://app.example.com:8443",
+      "invalidOrigins": "Se pa yon orijin http oswa https: {{entries}}",
+      "tooManyOrigins": "Se {{max}} orijin maksimòm ki ka otorize.",
+      "unreadableTitle": "Paramèt aksè navigatè ki anrejistre a invalide",
+      "unreadableBody": "Chak kliyan Kilo aplike aksè navigatè òganizasyon sa a kòm Off jis yo anrejistre yon valè valab. Chwazi yon paramèt anba a epi anrejistre pou repare li."
     }
   },
   "authErrors": {

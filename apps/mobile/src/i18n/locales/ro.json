@@ -3921,6 +3921,27 @@
       "processingNeedsReview": "Procesarea necesită verificare",
       "retryHint": "Reîncearcă încărcarea stării Kilo Pass.",
       "paidSeat_few": "{{displayCount}} locuri plătite"
+    },
+    "browserControl": {
+      "title": "Control browser",
+      "description": "Ce aplică clientul Kilo al fiecărui membru atunci când un agent controlează un browser. Originile enumerate aici sunt autorizate pentru citire, acționare și navigare fără a cere acordul membrului.",
+      "permissionDenied": "Doar proprietarii și administratorii organizației pot modifica controlul browserului. $t(organization.boundary.accessDeniedDescription)",
+      "loadError": "Controlul browserului nu s-a putut încărca",
+      "policyLabel": "Automatizare browser",
+      "options": {
+        "allowLabel": "Permiteți instrumentele de browser",
+        "playwrightOnlyLabel": "Doar browserul integrat",
+        "allowDescription": "Membrii aleg între browserul integrat și propriul browser prin extensia de browser Kilo.",
+        "playwrightOnlyDescription": "Membrii pot controla browserul integrat, dar propriile browsere prin extensia de browser Kilo sunt refuzate.",
+        "offDescription": "Instrumentele de browser sunt eliminate din clientul Kilo al fiecărui membru."
+      },
+      "allowedOriginsLabel": "Origini permise",
+      "allowedOriginsHint": "O origine pe linie, fără cale sau parametru de interogare. Salvați pentru a aplica lista fiecărui membru.",
+      "allowedOriginsPlaceholder": "https://example.com https://app.example.com:8443",
+      "invalidOrigins": "Nu este o origine http sau https: {{entries}}",
+      "tooManyOrigins": "Pot fi permise cel mult {{max}} origini.",
+      "unreadableTitle": "Setarea stocată pentru accesul la browser este invalidă",
+      "unreadableBody": "Fiecare client Kilo aplică accesul la browser al acestei organizații ca Dezactivat până când este salvată o valoare validă. Alegeți o setare mai jos și salvați pentru a o repara."
     }
   },
   "authErrors": {

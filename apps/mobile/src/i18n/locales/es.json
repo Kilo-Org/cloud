@@ -3913,6 +3913,27 @@
       "processingNeedsReview": "El procesamiento requiere revisión",
       "retryHint": "Reintenta la carga del estado de Kilo Pass.",
       "paidSeat_many": "{{displayCount}} licencias pagadas"
+    },
+    "browserControl": {
+      "title": "Control del navegador",
+      "description": "Lo que aplica el cliente de Kilo de cada miembro cuando un agente controla el navegador. Los orígenes enumerados aquí se conceden para leer, actuar y navegar sin preguntar al miembro.",
+      "permissionDenied": "Solo los propietarios y administradores de la organización pueden cambiar el control del navegador. $t(organization.boundary.accessDeniedDescription)",
+      "loadError": "No se pudo cargar el control del navegador",
+      "policyLabel": "Automatización del navegador",
+      "options": {
+        "allowLabel": "Permitir herramientas del navegador",
+        "playwrightOnlyLabel": "Solo el navegador integrado",
+        "allowDescription": "Los miembros eligen entre el navegador integrado y su propio navegador a través de la extensión de navegador de Kilo.",
+        "playwrightOnlyDescription": "Los miembros pueden controlar el navegador integrado, pero sus propios navegadores a través de la extensión de navegador de Kilo son rechazados.",
+        "offDescription": "Las herramientas del navegador se eliminan del cliente de Kilo de cada miembro."
+      },
+      "allowedOriginsLabel": "Orígenes permitidos",
+      "allowedOriginsHint": "Un origen por línea, sin ruta ni cadena de consulta. Guarda para aplicar la lista a cada miembro.",
+      "allowedOriginsPlaceholder": "https://example.com https://app.example.com:8443",
+      "invalidOrigins": "No es un origen http o https: {{entries}}",
+      "tooManyOrigins": "Se pueden permitir como máximo {{max}} orígenes.",
+      "unreadableTitle": "El ajuste de acceso al navegador guardado no es válido",
+      "unreadableBody": "Cada cliente de Kilo aplica el acceso al navegador de esta organización como desactivado hasta que se guarde un valor válido. Elige un ajuste a continuación y guarda para corregirlo."
     }
   },
   "feedback": {

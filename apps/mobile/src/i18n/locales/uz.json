@@ -3851,6 +3851,27 @@
       "processingBlocked": "Qayta ishlash bloklandi",
       "processingNeedsReview": "Qayta ishlash jarayonini tekshirish kerak",
       "retryHint": "Kilo Pass holatini qayta yuklaydi."
+    },
+    "browserControl": {
+      "title": "Brauzer boshqaruvi",
+      "description": "Agent brauzerni boshqarganda har bir a'zoning Kilo klienti qo'llaydigan sozlama. Bu yerda ko'rsatilgan originlarga a'zodan so'ramasdan o'qish, harakat qilish va navigatsiya qilish uchun ruxsat beriladi.",
+      "permissionDenied": "Brauzer boshqaruvini faqat tashkilot egalari va administratorlari o'zgartirishi mumkin. $t(organization.boundary.accessDeniedDescription)",
+      "loadError": "Brauzer boshqaruvi yuklanmadi",
+      "policyLabel": "Brauzer avtomatlashtirish",
+      "options": {
+        "allowLabel": "Brauzer vositalariga ruxsat berish",
+        "playwrightOnlyLabel": "Faqat o'rnatilgan brauzer",
+        "allowDescription": "A'zolar Kilo brauzer kengaytmasi orqali o'rnatilgan brauzer va o'z brauzerlari orasidan tanlashi mumkin.",
+        "playwrightOnlyDescription": "A'zolar o'rnatilgan brauzerni boshqarishi mumkin, lekin Kilo brauzer kengaytmasi orqali ularning o'z brauzerlaridan foydalanish rad etiladi.",
+        "offDescription": "Brauzer vositalari har bir a'zoning Kilo klientidan olib tashlanadi."
+      },
+      "allowedOriginsLabel": "Ruxsat etilgan originlar",
+      "allowedOriginsHint": "Har qatorda bitta origin, path yoki query bo'lmasligi kerak. Ro'yxatni har bir a'zoga qo'llash uchun saqlang.",
+      "allowedOriginsPlaceholder": "https://example.com https://app.example.com:8443",
+      "invalidOrigins": "http yoki https origin emas: {{entries}}",
+      "tooManyOrigins": "Ko'pi bilan {{max}} ta originga ruxsat berilishi mumkin.",
+      "unreadableTitle": "Saqlangan brauzer kirish sozlamasi yaroqsiz",
+      "unreadableBody": "Yaroqli qiymat saqlanmaguncha har bir Kilo klienti ushbu tashkilotning brauzer kirishini o'chirilgan sifatida qo'llaydi. Uni tuzatish uchun quyidagi sozlamalardan birini tanlang va saqlang."
     }
   },
   "authErrors": {

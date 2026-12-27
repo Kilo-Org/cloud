@@ -3851,6 +3851,27 @@
       "processingBlocked": "Adeemsi uggurameera",
       "processingNeedsReview": "Adeemsi sakatta'uu barbaada",
       "retryHint": "Haala Kilo Pass fe'uuf deebi'ee yaala."
+    },
+    "browserControl": {
+      "title": "Too'annoo biraawuzaraa",
+      "description": "Yeroo ejeentiin biraawuzaraa deemsisu Kilaayintii Kilo miseensota hundaaf kan hojii irra oolchuudha. Maddawwan asitti tarreeffaman miseensa osoo hin gaafatiin dubbisuuf, hojjechuuf fi naanna'uuf hayyamamaniiru.",
+      "permissionDenied": "Too'annoo biraawuzaraa kan jijjiiruu danda'an abbaa dhaabbataa fi bulchaa dhaabbataa qofa. $t(organization.boundary.accessDeniedDescription)",
+      "loadError": "Too'annoo biraawuzaraa fe'amuu hin dandeenye",
+      "policyLabel": "Biraawuzaraa ofumaan deemsisuu",
+      "options": {
+        "allowLabel": "Meeshaalee biraawuzaraa hayyami",
+        "playwrightOnlyLabel": "Biraawuzaraa keessaa qofa",
+        "allowDescription": "Miseensonni karaa extension biraawuzaraa Kilo biraawuzaraa keessaa fi biraawuzaraa isaanii gidduutti filachuu danda'u.",
+        "playwrightOnlyDescription": "Miseensonni biraawuzaraa keessaa deemsisuu danda'u, garuu biraawuzaroonni isaanii karaa extension biraawuzaraa Kilo ni didamu.",
+        "offDescription": "Meeshaaleen biraawuzaraa Kilaayintii Kilo miseensota hundaarraa ni haqamu."
+      },
+      "allowedOriginsLabel": "Maddawwan hayyamaman",
+      "allowedOriginsHint": "Madda tokko tokko sarara tokko irratti, daandii ykn kuweerii malee. Tarreeffama kana miseensota hundaatti hojii irra oolchuuf kuusi.",
+      "allowedOriginsPlaceholder": "https://example.com https://app.example.com:8443",
+      "invalidOrigins": "Maddi http ykn https miti: {{entries}}",
+      "tooManyOrigins": "Hamma {{max}} maddawwan qofa hayyamamuu danda'u.",
+      "unreadableTitle": "Qindaa'inni seensa biraawuzaraa kuusame sirrii miti",
+      "unreadableBody": "Kilaayintii Kilo hundi gatii sirrii kuusamutti seensa biraawuzaraa dhaabbata kanaa akka Off ta'e ni hojii irra oolchu. Qindaa'ina gaditti jiru filachuun kuusuun isa ni sirreessa."
     }
   },
   "authErrors": {

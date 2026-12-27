@@ -3843,6 +3843,27 @@
       "processingBlocked": "प्रोसेसिंग अवरुद्ध",
       "processingNeedsReview": "प्रोसेसिंग की समीक्षा आवश्यक है",
       "retryHint": "Kilo Pass की स्थिति फिर से लोड करने की कोशिश करता है।"
+    },
+    "browserControl": {
+      "title": "ब्राउज़र नियंत्रण",
+      "description": "जब कोई एजेंट ब्राउज़र चलाता है तो हर सदस्य का Kilo क्लाइंट क्या लागू करता है। यहाँ सूचीबद्ध ओरिजिन को सदस्य से पूछे बिना पढ़ने, कार्रवाई करने और नेविगेट करने की अनुमति दी गई है।",
+      "permissionDenied": "सिर्फ़ संगठन के मालिक और एडमिन ही ब्राउज़र नियंत्रण बदल सकते हैं। $t(organization.boundary.accessDeniedDescription)",
+      "loadError": "ब्राउज़र नियंत्रण लोड नहीं हो सका",
+      "policyLabel": "ब्राउज़र स्वचालन",
+      "options": {
+        "allowLabel": "ब्राउज़र टूल की अनुमति दें",
+        "playwrightOnlyLabel": "केवल बंडल ब्राउज़र",
+        "allowDescription": "सदस्य Kilo ब्राउज़र एक्सटेंशन के ज़रिए बंडल ब्राउज़र और अपने ब्राउज़र के बीच चुन सकते हैं।",
+        "playwrightOnlyDescription": "सदस्य बंडल ब्राउज़र चला सकते हैं, लेकिन Kilo ब्राउज़र एक्सटेंशन के ज़रिए उनके अपने ब्राउज़र अस्वीकार कर दिए जाते हैं।",
+        "offDescription": "हर सदस्य के Kilo क्लाइंट से ब्राउज़र टूल हटा दिए जाते हैं।"
+      },
+      "allowedOriginsLabel": "अनुमत ओरिजिन",
+      "allowedOriginsHint": "प्रति पंक्ति एक ओरिजिन, बिना पाथ या क्वेरी के। हर सदस्य पर सूची लागू करने के लिए सहेजें।",
+      "allowedOriginsPlaceholder": "https://example.com https://app.example.com:8443",
+      "invalidOrigins": "http या https ओरिजिन नहीं है: {{entries}}",
+      "tooManyOrigins": "अधिकतम {{max}} ओरिजिन की अनुमति दी जा सकती है।",
+      "unreadableTitle": "सहेजी गई ब्राउज़र पहुँच सेटिंग अमान्य है",
+      "unreadableBody": "मान्य मान सहेजे जाने तक हर Kilo क्लाइंट इस संगठन के लिए ब्राउज़र पहुँच बंद रखता है। इसे ठीक करने के लिए नीचे कोई सेटिंग चुनकर सहेजें।"
     }
   },
   "feedback": {

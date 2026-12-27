@@ -3851,6 +3851,27 @@
       "processingBlocked": "Ukucutshungulwa kuvinjiwe",
       "processingNeedsReview": "Ukucutshungulwa kudinga ukuhlolwa",
       "retryHint": "Iphinda izame ukulayisha isimo se-Kilo Pass."
+    },
+    "browserControl": {
+      "title": "Ukulawulwa kwesiphequluli",
+      "description": "Lokho iklayenti ngalinye le-Kilo lelungu elikusebenzisayo lapho i-ejenti isebenzisa isiphequluli. Izimvelaphi ezifakwe lapha zinikezwa ukufunda, ukwenza, nokuzulazula ngaphandle kokubuza ilungu.",
+      "permissionDenied": "Ngumnikazi wenhlangano noma umlawuli kuphela ongashintsha ukulawulwa kwesiphequluli. $t(organization.boundary.accessDeniedDescription)",
+      "loadError": "Ukulawulwa kwesiphequluli kwehlulekile ukulayisha",
+      "policyLabel": "Ukuzenzakalela kwesiphequluli",
+      "options": {
+        "allowLabel": "Vumela amathuluzi esiphequluli",
+        "playwrightOnlyLabel": "Isiphequluli esifakiwe kuphela",
+        "allowDescription": "Amalungu akhetha phakathi kwesiphequluli esifakiwe nesiphequluli sabo ngokusebenzisa isandiso sesiphequluli se-Kilo.",
+        "playwrightOnlyDescription": "Amalungu angasebenzisa isiphequluli esifakiwe, kodwa iziphequluli zabo ngokusebenzisa isandiso sesiphequluli se-Kilo ziyenqatshwa.",
+        "offDescription": "Amathuluzi esiphequluli asuswa kuklayenti ngalinye le-Kilo lelungu."
+      },
+      "allowedOriginsLabel": "Izimvelaphi ezivunyelwe",
+      "allowedOriginsHint": "Imvelaphi eyodwa ngomugqa ngamunye, ngaphandle kwendlela noma umbuzo. Londoloza ukuze usebenzise uhlu kuwo wonke amalungu.",
+      "allowedOriginsPlaceholder": "https://example.com https://app.example.com:8443",
+      "invalidOrigins": "Akuyona imvelaphi ye-http noma ye-https: {{entries}}",
+      "tooManyOrigins": "Kungavunyelwa izimvelaphi ezingafika ku-{{max}} kuphela.",
+      "unreadableTitle": "Isilungiselelo esigciniwe sokufinyelela kwesiphequluli asivumelekile",
+      "unreadableBody": "Ukufinyelela kwesiphequluli kwale nhlangano kubekwa njengo-Off kuwo wonke amaklayenti e-Kilo kuze kulondolozwe inani elivumelekile. Khetha isilungiselelo ngezansi bese usilondoloza ukuze usilungise."
     }
   },
   "authErrors": {

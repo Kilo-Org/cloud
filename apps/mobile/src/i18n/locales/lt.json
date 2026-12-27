@@ -3991,6 +3991,27 @@
       "retryHint": "Bando iš naujo įkelti Kilo Pass būseną.",
       "paidSeat_few": "{{displayCount}} apmokėtos vietos",
       "paidSeat_many": "{{displayCount}} apmokėtos vietos"
+    },
+    "browserControl": {
+      "title": "Naršyklės valdymas",
+      "description": "Ką kiekvieno nario Kilo klientas taiko, kai agentas valdo naršyklę. Čia nurodyti šaltiniai leidžiami skaitymui, veiksmams atlikti ir naršymui, neklausiant nario.",
+      "permissionDenied": "Naršyklės valdymą gali keisti tik organizacijos savininkai ir administratoriai. $t(organization.boundary.accessDeniedDescription)",
+      "loadError": "Naršyklės valdymo nepavyko įkelti",
+      "policyLabel": "Naršyklės automatizavimas",
+      "options": {
+        "allowLabel": "Leisti naršyklės įrankius",
+        "playwrightOnlyLabel": "Tik integruota naršyklė",
+        "allowDescription": "Nariai renkasi tarp integruotos naršyklės ir savo naršyklės per Kilo naršyklės plėtinį.",
+        "playwrightOnlyDescription": "Nariai gali valdyti integruotą naršyklę, tačiau jų pačių naršyklės per Kilo naršyklės plėtinį yra atmetamos.",
+        "offDescription": "Naršyklės įrankiai pašalinami iš kiekvieno nario Kilo kliento."
+      },
+      "allowedOriginsLabel": "Leidžiami šaltiniai",
+      "allowedOriginsHint": "Po vieną šaltinį eilutėje, be kelio ar užklausos. Išsaugokite, kad pritaikytumėte sąrašą kiekvienam nariui.",
+      "allowedOriginsPlaceholder": "https://example.com https://app.example.com:8443",
+      "invalidOrigins": "Tai nėra http arba https šaltinis: {{entries}}",
+      "tooManyOrigins": "Leidžiama ne daugiau kaip {{max}} šaltinių.",
+      "unreadableTitle": "Išsaugotas naršyklės prieigos nustatymas yra netinkamas",
+      "unreadableBody": "Kiekvienas Kilo klientas taiko šios organizacijos naršyklės prieigą kaip išjungtą, kol bus išsaugota tinkama reikšmė. Pasirinkite nustatymą žemiau ir išsaugokite, kad jį pataisytumėte."
     }
   },
   "authErrors": {

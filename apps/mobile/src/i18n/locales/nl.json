@@ -3843,6 +3843,27 @@
       "processingBlocked": "Verwerking geblokkeerd",
       "processingNeedsReview": "Verwerking moet worden beoordeeld",
       "retryHint": "Probeert de Kilo Pass-status opnieuw te laden."
+    },
+    "browserControl": {
+      "title": "Browserbesturing",
+      "description": "Wat de Kilo-client van elk lid toepast wanneer een agent een browser aanstuurt. Oorsprongen die hier zijn vermeld, worden toegestaan voor lezen, handelen en navigeren zonder het lid te vragen.",
+      "permissionDenied": "Alleen eigenaren en beheerders van de organisatie kunnen browserbesturing wijzigen. $t(organization.boundary.accessDeniedDescription)",
+      "loadError": "Browserbesturing kon niet worden geladen",
+      "policyLabel": "Browserautomatisering",
+      "options": {
+        "allowLabel": "Browsertools toestaan",
+        "playwrightOnlyLabel": "Alleen gebundelde browser",
+        "allowDescription": "Leden kiezen tussen de gebundelde browser en hun eigen browser via de Kilo-browserextensie.",
+        "playwrightOnlyDescription": "Leden kunnen de gebundelde browser aansturen, maar hun eigen browsers via de Kilo-browserextensie worden geweigerd.",
+        "offDescription": "Browsertools worden verwijderd uit de Kilo-client van elk lid."
+      },
+      "allowedOriginsLabel": "Toegestane oorsprongen",
+      "allowedOriginsHint": "Eén oorsprong per regel, zonder pad of query. Sla op om de lijst toe te passen op elk lid.",
+      "allowedOriginsPlaceholder": "https://example.com https://app.example.com:8443",
+      "invalidOrigins": "Geen http- of https-oorsprong: {{entries}}",
+      "tooManyOrigins": "Er kunnen maximaal {{max}} oorsprongen worden toegestaan.",
+      "unreadableTitle": "Opgeslagen instelling voor browsertoegang is ongeldig",
+      "unreadableBody": "Elke Kilo-client handhaaft de browsertoegang van deze organisatie als Uit totdat een geldige waarde is opgeslagen. Kies hieronder een instelling en sla op om deze te herstellen."
     }
   },
   "feedback": {

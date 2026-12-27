@@ -3843,6 +3843,27 @@
       "processingBlocked": "Không thể tiếp tục xử lý",
       "processingNeedsReview": "Cần kiểm tra quá trình xử lý",
       "retryHint": "Thử tải lại trạng thái Kilo Pass."
+    },
+    "browserControl": {
+      "title": "Kiểm soát trình duyệt",
+      "description": "Những gì ứng dụng Kilo của mọi thành viên áp dụng khi tác nhân điều khiển trình duyệt. Các nguồn gốc được liệt kê ở đây được cấp quyền đọc, thao tác và điều hướng mà không cần hỏi thành viên.",
+      "permissionDenied": "Chỉ chủ sở hữu tổ chức và quản trị viên mới có thể thay đổi kiểm soát trình duyệt. $t(organization.boundary.accessDeniedDescription)",
+      "loadError": "Không thể tải kiểm soát trình duyệt",
+      "policyLabel": "Tự động hóa trình duyệt",
+      "options": {
+        "allowLabel": "Cho phép công cụ trình duyệt",
+        "playwrightOnlyLabel": "Chỉ trình duyệt đi kèm",
+        "allowDescription": "Thành viên chọn giữa trình duyệt đi kèm và trình duyệt của riêng họ thông qua tiện ích mở rộng trình duyệt Kilo.",
+        "playwrightOnlyDescription": "Thành viên có thể điều khiển trình duyệt đi kèm, nhưng trình duyệt của riêng họ thông qua tiện ích mở rộng trình duyệt Kilo sẽ bị từ chối.",
+        "offDescription": "Công cụ trình duyệt bị loại bỏ khỏi ứng dụng Kilo của mọi thành viên."
+      },
+      "allowedOriginsLabel": "Nguồn gốc được phép",
+      "allowedOriginsHint": "Mỗi dòng một nguồn gốc, không có đường dẫn hoặc truy vấn. Lưu để áp dụng danh sách cho mọi thành viên.",
+      "allowedOriginsPlaceholder": "https://example.com https://app.example.com:8443",
+      "invalidOrigins": "Không phải là nguồn gốc http hoặc https: {{entries}}",
+      "tooManyOrigins": "Chỉ có thể cho phép tối đa {{max}} nguồn gốc.",
+      "unreadableTitle": "Cài đặt quyền truy cập trình duyệt đã lưu không hợp lệ",
+      "unreadableBody": "Mọi ứng dụng Kilo đều áp dụng quyền truy cập trình duyệt của tổ chức này là Tắt cho đến khi một giá trị hợp lệ được lưu. Chọn một cài đặt bên dưới và lưu để sửa."
     }
   },
   "feedback": {

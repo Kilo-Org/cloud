@@ -3851,6 +3851,27 @@
       "processingBlocked": "Uchakataji umezuiliwa",
       "processingNeedsReview": "Uchakataji unahitaji ukaguzi",
       "retryHint": "Hujaribu tena kupakia hali ya Kilo Pass."
+    },
+    "browserControl": {
+      "title": "Udhibiti wa kivinjari",
+      "description": "Kile ambacho Kilo client ya kila mwanachama hutumia wakati wakala anaendesha kivinjari. Vyanzo vilivyoorodheshwa hapa huruhusiwa kusoma, kutenda, na kusogeza bila kumuuliza mwanachama.",
+      "permissionDenied": "Ni wamiliki na wasimamizi wa shirika pekee wanaoweza kubadilisha udhibiti wa kivinjari. $t(organization.boundary.accessDeniedDescription)",
+      "loadError": "Udhibiti wa kivinjari haukuweza kupakiwa",
+      "policyLabel": "Uendeshaji kiotomatiki wa kivinjari",
+      "options": {
+        "allowLabel": "Ruhusu zana za kivinjari",
+        "playwrightOnlyLabel": "Kivinjari kilichojumuishwa pekee",
+        "allowDescription": "Wanachama huchagua kati ya kivinjari kilichojumuishwa na kivinjari chao wenyewe kupitia kiendelezi cha kivinjari cha Kilo.",
+        "playwrightOnlyDescription": "Wanachama wanaweza kuendesha kivinjari kilichojumuishwa, lakini vivinjari vyao wenyewe kupitia kiendelezi cha kivinjari cha Kilo hukataliwa.",
+        "offDescription": "Zana za kivinjari huondolewa kutoka kwa Kilo client ya kila mwanachama."
+      },
+      "allowedOriginsLabel": "Vyanzo vilivyoruhusiwa",
+      "allowedOriginsHint": "Chanzo kimoja kwa mstari, bila njia au query. Hifadhi ili kutumia orodha kwa kila mwanachama.",
+      "allowedOriginsPlaceholder": "https://example.com https://app.example.com:8443",
+      "invalidOrigins": "Sio chanzo cha http au https: {{entries}}",
+      "tooManyOrigins": "Kiasi cha juu kinachoruhusiwa ni vyanzo {{max}}.",
+      "unreadableTitle": "Mipangilio ya ufikiaji wa kivinjari iliyohifadhiwa si sahihi",
+      "unreadableBody": "Kila Kilo client hutekeleza ufikiaji wa kivinjari wa shirika hili kama Imezimwa hadi thamani sahihi ihifadhiwe. Chagua mipangilio hapa chini na uhifadhi ili kurekebisha."
     }
   },
   "authErrors": {

@@ -3913,6 +3913,27 @@
       "processingNeedsReview": "Traitement à examiner",
       "retryHint": "Relance le chargement du statut de Kilo Pass.",
       "paidSeat_many": "{{displayCount}} licences payées"
+    },
+    "browserControl": {
+      "title": "Contrôle du navigateur",
+      "description": "Ce que le client Kilo de chaque membre applique lorsqu'un agent pilote un navigateur. Les origines indiquées ici sont autorisées pour la lecture, l'interaction et la navigation sans demander l'autorisation au membre.",
+      "permissionDenied": "Seuls les propriétaires et les administrateurs de l'organisation peuvent modifier le contrôle du navigateur. $t(organization.boundary.accessDeniedDescription)",
+      "loadError": "Impossible de charger le contrôle du navigateur",
+      "policyLabel": "Automatisation du navigateur",
+      "options": {
+        "allowLabel": "Autoriser les outils du navigateur",
+        "playwrightOnlyLabel": "Navigateur intégré uniquement",
+        "allowDescription": "Les membres choisissent entre le navigateur intégré et leur propre navigateur via l'extension de navigateur Kilo.",
+        "playwrightOnlyDescription": "Les membres peuvent piloter le navigateur intégré, mais leurs propres navigateurs via l'extension de navigateur Kilo sont refusés.",
+        "offDescription": "Les outils du navigateur sont retirés du client Kilo de chaque membre."
+      },
+      "allowedOriginsLabel": "Origines autorisées",
+      "allowedOriginsHint": "Une origine par ligne, sans chemin ni paramètres de requête. Enregistrez pour appliquer la liste à chaque membre.",
+      "allowedOriginsPlaceholder": "https://example.com https://app.example.com:8443",
+      "invalidOrigins": "Origine http ou https invalide : {{entries}}",
+      "tooManyOrigins": "Au maximum {{max}} origines peuvent être autorisées.",
+      "unreadableTitle": "Le paramètre d'accès au navigateur enregistré est invalide",
+      "unreadableBody": "Chaque client Kilo applique l'accès au navigateur de cette organisation comme Désactivé jusqu'à ce qu'une valeur valide soit enregistrée. Choisissez un paramètre ci-dessous et enregistrez pour le corriger."
     }
   },
   "feedback": {

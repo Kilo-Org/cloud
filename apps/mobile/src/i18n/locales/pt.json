@@ -3991,6 +3991,27 @@
       "processingNeedsReview": "O processamento requer revisão",
       "retryHint": "Volta a tentar carregar o estado do Kilo Pass.",
       "paidSeat_many": "{{displayCount}} lugares pagos"
+    },
+    "browserControl": {
+      "title": "Controlo do navegador",
+      "description": "O que o cliente Kilo de cada membro aplica quando um agente controla um navegador. As origens listadas aqui são permitidas para leitura, ação e navegação sem pedir ao membro.",
+      "permissionDenied": "Só os proprietários e administradores da organização podem alterar o controlo do navegador. $t(organization.boundary.accessDeniedDescription)",
+      "loadError": "Não foi possível carregar o controlo do navegador",
+      "policyLabel": "Automatização do navegador",
+      "options": {
+        "allowLabel": "Permitir ferramentas do navegador",
+        "playwrightOnlyLabel": "Apenas navegador incorporado",
+        "allowDescription": "Os membros escolhem entre o navegador incorporado e o seu próprio navegador através da extensão de navegador do Kilo.",
+        "playwrightOnlyDescription": "Os membros podem controlar o navegador incorporado, mas os seus próprios navegadores através da extensão de navegador do Kilo são recusados.",
+        "offDescription": "As ferramentas do navegador são removidas do cliente Kilo de cada membro."
+      },
+      "allowedOriginsLabel": "Origens permitidas",
+      "allowedOriginsHint": "Uma origem por linha, sem caminho nem consulta. Guarde para aplicar a lista a cada membro.",
+      "allowedOriginsPlaceholder": "https://example.com https://app.example.com:8443",
+      "invalidOrigins": "Não é uma origem http ou https: {{entries}}",
+      "tooManyOrigins": "No máximo {{max}} origens podem ser permitidas.",
+      "unreadableTitle": "A configuração de acesso ao navegador guardada é inválida",
+      "unreadableBody": "Cada cliente Kilo aplica o acesso ao navegador desta organização como Desativado até que um valor válido seja guardado. Escolha uma configuração abaixo e guarde para a reparar."
     }
   },
   "authErrors": {

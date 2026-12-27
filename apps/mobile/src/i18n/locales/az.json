@@ -3851,6 +3851,27 @@
       "processingBlocked": "Emal bloklanıb",
       "processingNeedsReview": "Emalı yoxlamaq lazımdır",
       "retryHint": "Kilo Pass statusunun yüklənməsinə yenidən cəhd edir."
+    },
+    "browserControl": {
+      "title": "Brauzer nəzarəti",
+      "description": "Agent brauzeri idarə edərkən hər üzvün Kilo müştərisinin tətbiq etdiyi qayda. Burada qeyd olunan mənbələrə üzvdən soruşulmadan oxumaq, hərəkət etmək və naviqasiya etmək üçün icazə verilir.",
+      "permissionDenied": "Brauzer nəzarətini yalnız təşkilat sahibləri və inzibatçıları dəyişə bilər. $t(organization.boundary.accessDeniedDescription)",
+      "loadError": "Brauzer nəzarəti yüklənə bilmədi",
+      "policyLabel": "Brauzer avtomatlaşdırması",
+      "options": {
+        "allowLabel": "Brauzer alətlərinə icazə ver",
+        "playwrightOnlyLabel": "Yalnız daxili brauzer",
+        "allowDescription": "Üzvlər Kilo brauzer genişləndirməsi vasitəsilə daxili brauzerlə öz brauzerləri arasında seçim edirlər.",
+        "playwrightOnlyDescription": "Üzvlər daxili brauzeri idarə edə bilərlər, lakin Kilo brauzer genişləndirməsi vasitəsilə öz brauzerlərinə icazə verilmir.",
+        "offDescription": "Brauzer alətləri hər üzvün Kilo müştərisindən silinir."
+      },
+      "allowedOriginsLabel": "İcazə verilən mənbələr",
+      "allowedOriginsHint": "Hər sətirdə bir mənbə olmalı, yol və sorğu olmamalıdır. Siyahını hər üzvə tətbiq etmək üçün yadda saxlayın.",
+      "allowedOriginsPlaceholder": "https://example.com, https://app.example.com:8443",
+      "invalidOrigins": "http və ya https mənbəsi deyil: {{entries}}",
+      "tooManyOrigins": "Ən çoxu {{max}} mənbəyə icazə verilə bilər.",
+      "unreadableTitle": "Yadda saxlanılan brauzer giriş ayarı etibarsızdır",
+      "unreadableBody": "Etibarlı dəyər yadda saxlanılana qədər hər Kilo müştərisi bu təşkilatın brauzer girişini Off kimi tətbiq edir. Onu düzəltmək üçün aşağıda bir ayar seçin və yadda saxlayın."
     }
   },
   "authErrors": {

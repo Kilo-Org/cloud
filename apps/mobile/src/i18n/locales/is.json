@@ -3851,6 +3851,27 @@
       "processingBlocked": "Vinnsla stöðvuð",
       "processingNeedsReview": "Vinnsla þarfnast yfirferðar",
       "retryHint": "Reynir aftur að hlaða stöðu Kilo Pass."
+    },
+    "browserControl": {
+      "title": "Vafrastýring",
+      "description": "Hvað Kilo-forrit hvers meðlims notar þegar umboðsmaður stýrir vafra. Upprunar sem eru skráðir hér eru leyfðir til lesturs, aðgerða og siglingar án þess að spyrja meðliminn.",
+      "permissionDenied": "Aðeins eigendur og stjórnendur félags geta breytt vafrastýringu. $t(organization.boundary.accessDeniedDescription)",
+      "loadError": "Ekki tókst að hlaða vafrastýringu",
+      "policyLabel": "Sjálfvirkni vafra",
+      "options": {
+        "allowLabel": "Leyfa vafratól",
+        "playwrightOnlyLabel": "Aðeins innbyggði vafrinn",
+        "allowDescription": "Meðlimir geta valið innbyggða vafrann eða eiginn vafra í gegnum Kilo vafraviðbótina.",
+        "playwrightOnlyDescription": "Meðlimir geta stýrt innbyggðum vafra, en eigin vafrar þeirra í gegnum Kilo vafraviðbótina eru hafnaðir.",
+        "offDescription": "Vafratól eru fjarlægð úr Kilo-forriti hvers meðlims."
+      },
+      "allowedOriginsLabel": "Leyfðir upprunar",
+      "allowedOriginsHint": "Einn uppruni á línu, án slóðar eða fyrirspurnar. Vistaðu til að beita listanum á hvern meðlim.",
+      "allowedOriginsPlaceholder": "https://example.com https://app.example.com:8443",
+      "invalidOrigins": "Ekki http- eða https-uppruni: {{entries}}",
+      "tooManyOrigins": "Hægt er að leyfa að hámarki {{max}} uppruna.",
+      "unreadableTitle": "Geymd stilling fyrir vafraaðgang er ógild",
+      "unreadableBody": "Hvert Kilo-forrit framfylgir vafraaðgangi þessa félags sem Slökkt þar til gilt gildi er vistað. Veldu stillingu hér að neðan og vistaðu til að laga hana."
     }
   },
   "authErrors": {

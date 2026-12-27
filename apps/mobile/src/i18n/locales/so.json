@@ -3851,6 +3851,27 @@
       "processingBlocked": "Habayntu waa la xannibay",
       "processingNeedsReview": "Habayntu waxay u baahan tahay dib-u-eegis",
       "retryHint": "Wuxuu mar kale isku dayaa inuu soo shubo xaaladda Kilo Pass."
+    },
+    "browserControl": {
+      "title": "Xakamaynta browserka",
+      "description": "Marka wakiilku browser wado, waxa uu adeegsado macmiilka Kilo ee xubin kasta. Asalada halkan lagu liis gareeyay waxaa loo oggolaaday akhrinta, falinta, iyo socodka iyadoon xubinka la weydiin.",
+      "permissionDenied": "Kaliya milkiilayaasha ururka iyo maamulayaasha ayaa beddeli kara xakamaynta browserka. $t(organization.boundary.accessDeniedDescription)",
+      "loadError": "Xakamaynta browserka lama soo rarin",
+      "policyLabel": "Otomaatigaynta browserka",
+      "options": {
+        "allowLabel": "Oggolow qalabka browserka",
+        "playwrightOnlyLabel": "Browserka ku dhex jira oo keliya",
+        "allowDescription": "Xubnuhu waxay ka dooranayaan browserka ku dhex jira iyo browserkooda iyaga oo adeegsanaya kordhinta browserka ee Kilo.",
+        "playwrightOnlyDescription": "Xubnuhu waxay wadi karaan browserka ku dhex jira, laakiin browserkooda marka ay adeegsadaan kordhinta browserka ee Kilo waa la diidaa.",
+        "offDescription": "Qalabka browserka waxaa laga saaraa macmiilka Kilo ee xubin kasta."
+      },
+      "allowedOriginsLabel": "Asalada la oggol yahay",
+      "allowedOriginsHint": "Hal asal khadkiiba, iyadoon jid ama query jirin. Kaydi si liiska loogu dabaqo xubin kasta.",
+      "allowedOriginsPlaceholder": "https://example.com https://app.example.com:8443",
+      "invalidOrigins": "Ma aha asal http ama https: {{entries}}",
+      "tooManyOrigins": "Ugu badnaan {{max}} asal ayaa la oggolaan karaa.",
+      "unreadableTitle": "Dejinta gelitaanka browserka ee la kaydiyay ma sax aha",
+      "unreadableBody": "Macmiilka Kilo kasta wuxuu gelitaanka browserka ee ururkan u fuliyaa sidii Off ilaa qiime sax ah la kaydiyo. Dooro dejin hoos ah oo kaydi si loo hagaajiyo."
     }
   },
   "authErrors": {

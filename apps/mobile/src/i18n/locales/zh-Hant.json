@@ -3780,6 +3780,27 @@
       "processingBlocked": "處理受阻",
       "processingNeedsReview": "處理程序待審查",
       "retryHint": "重新載入 Kilo Pass 狀態。"
+    },
+    "browserControl": {
+      "title": "瀏覽器控制",
+      "description": "當代理程式操作瀏覽器時，每位成員的 Kilo 用戶端皆會套用此處的設定。此處列出的來源無需詢問成員即可進行讀取、操作和導覽。",
+      "permissionDenied": "只有組織擁有者和管理員可以變更瀏覽器控制。 $t(organization.boundary.accessDeniedDescription)",
+      "loadError": "瀏覽器控制無法載入",
+      "policyLabel": "瀏覽器自動化",
+      "options": {
+        "allowLabel": "允許使用瀏覽器工具",
+        "playwrightOnlyLabel": "僅限隨附瀏覽器",
+        "allowDescription": "成員可透過 Kilo 瀏覽器擴充功能，在隨附瀏覽器與自有瀏覽器之間選擇。",
+        "playwrightOnlyDescription": "成員可以操作隨附瀏覽器，但透過 Kilo 瀏覽器擴充功能使用的自有瀏覽器將遭到拒絕。",
+        "offDescription": "瀏覽器工具會從每位成員的 Kilo 用戶端中移除。"
+      },
+      "allowedOriginsLabel": "允許的來源",
+      "allowedOriginsHint": "每行一個來源，不可包含路徑或查詢參數。儲存後即會將清單套用至每位成員。",
+      "allowedOriginsPlaceholder": "https://example.com https://app.example.com:8443",
+      "invalidOrigins": "不是 http 或 https 來源：{{entries}}",
+      "tooManyOrigins": "最多只能允許 {{max}} 個來源。",
+      "unreadableTitle": "已儲存的瀏覽器存取設定無效",
+      "unreadableBody": "在儲存有效值之前，每個 Kilo 用戶端都會將此組織的瀏覽器存取強制設為關閉。請在下方選擇一項設定並儲存，以修復此問題。"
     }
   },
   "feedback": {

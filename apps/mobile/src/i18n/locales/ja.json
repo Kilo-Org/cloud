@@ -3780,6 +3780,27 @@
       "processingBlocked": "処理がブロックされています",
       "processingNeedsReview": "処理内容の確認が必要",
       "retryHint": "Kilo Passのステータスの読み込みを再試行します。"
+    },
+    "browserControl": {
+      "title": "ブラウザ制御",
+      "description": "エージェントがブラウザを操作する際に、すべてのメンバーのKiloクライアントに適用される設定です。ここに一覧表示されたオリジンは、メンバーに確認せずに読み取り、操作、ナビゲーションを行うことが許可されます。",
+      "permissionDenied": "ブラウザ制御を変更できるのは、組織のオーナーと管理者のみです。 $t(organization.boundary.accessDeniedDescription)",
+      "loadError": "ブラウザ制御を読み込めませんでした",
+      "policyLabel": "ブラウザの自動化",
+      "options": {
+        "allowLabel": "ブラウザツールを許可",
+        "playwrightOnlyLabel": "同梱ブラウザのみ",
+        "allowDescription": "メンバーは、Kiloブラウザ拡張機能を通じて、同梱ブラウザと自分のブラウザのどちらかを選択できます。",
+        "playwrightOnlyDescription": "メンバーは同梱ブラウザを操作できますが、Kiloブラウザ拡張機能を通じた自分のブラウザは拒否されます。",
+        "offDescription": "ブラウザツールは、すべてのメンバーのKiloクライアントから削除されます。"
+      },
+      "allowedOriginsLabel": "許可されたオリジン",
+      "allowedOriginsHint": "1行に1つのオリジンを指定し、パスやクエリは含めないでください。保存すると、リストがすべてのメンバーに適用されます。",
+      "allowedOriginsPlaceholder": "https://example.com https://app.example.com:8443",
+      "invalidOrigins": "httpまたはhttpsのオリジンではありません: {{entries}}",
+      "tooManyOrigins": "許可できるオリジンは最大{{max}}件までです。",
+      "unreadableTitle": "保存されているブラウザアクセス設定が無効です",
+      "unreadableBody": "有効な値が保存されるまで、すべてのKiloクライアントではこの組織のブラウザアクセスはオフとして適用されます。下の設定を選択して保存し、修復してください。"
     }
   },
   "feedback": {

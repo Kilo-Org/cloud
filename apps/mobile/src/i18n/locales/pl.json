@@ -3983,6 +3983,27 @@
       "retryHint": "Ponawia wczytywanie statusu Kilo Pass.",
       "paidSeat_few": "{{displayCount}} opłacone miejsca",
       "paidSeat_many": "{{displayCount}} opłaconych miejsc"
+    },
+    "browserControl": {
+      "title": "Kontrola przeglądarki",
+      "description": "To, co klient Kilo każdego członka stosuje, gdy agent steruje przeglądarką. Źródła wymienione tutaj są dozwolone do odczytu, wykonywania działań i nawigacji bez pytania członka.",
+      "permissionDenied": "Tylko właściciele i administratorzy organizacji mogą zmieniać kontrolę przeglądarki. $t(organization.boundary.accessDeniedDescription)",
+      "loadError": "Nie udało się załadować kontroli przeglądarki",
+      "policyLabel": "Automatyzacja przeglądarki",
+      "options": {
+        "allowLabel": "Zezwalaj na narzędzia przeglądarki",
+        "playwrightOnlyLabel": "Tylko dołączona przeglądarka",
+        "allowDescription": "Członkowie wybierają między dołączoną przeglądarką a własną przeglądarką za pośrednictwem rozszerzenia przeglądarki Kilo.",
+        "playwrightOnlyDescription": "Członkowie mogą sterować dołączoną przeglądarką, ale ich własne przeglądarki za pośrednictwem rozszerzenia przeglądarki Kilo są odrzucane.",
+        "offDescription": "Narzędzia przeglądarki są usuwane z klienta Kilo każdego członka."
+      },
+      "allowedOriginsLabel": "Dozwolone źródła",
+      "allowedOriginsHint": "Jedno źródło na linię, bez ścieżki ani zapytania. Zapisz, aby zastosować listę do każdego członka.",
+      "allowedOriginsPlaceholder": "https://example.com https://app.example.com:8443",
+      "invalidOrigins": "Nieprawidłowe źródło http lub https: {{entries}}",
+      "tooManyOrigins": "Można zezwolić na co najwyżej {{max}} źródeł.",
+      "unreadableTitle": "Zapisane ustawienie dostępu do przeglądarki jest nieprawidłowe",
+      "unreadableBody": "Każdy klient Kilo wymusza dostęp do przeglądarki tej organizacji jako wyłączony, dopóki nie zostanie zapisana prawidłowa wartość. Wybierz ustawienie poniżej i zapisz, aby je naprawić."
     }
   },
   "feedback": {

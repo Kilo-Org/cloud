@@ -3851,6 +3851,27 @@
       "processingBlocked": "Naharang ang pagproseso",
       "processingNeedsReview": "Kailangang suriin ang pagproseso",
       "retryHint": "Muling sinusubukang i-load ang status ng Kilo Pass."
+    },
+    "browserControl": {
+      "title": "Kontrol sa browser",
+      "description": "Ang inilalapat ng Kilo client ng bawat miyembro kapag kinokontrol ng agent ang browser. Ang mga origin na nakalista dito ay pinapayagan para sa pagbabasa, pagkilos, at pag-navigate nang hindi nagtatanong sa miyembro.",
+      "permissionDenied": "Ang may-ari at admin lang ng organisasyon ang puwedeng baguhin ang kontrol sa browser. $t(organization.boundary.accessDeniedDescription)",
+      "loadError": "Hindi ma-load ang kontrol sa browser",
+      "policyLabel": "Awtomasyon ng browser",
+      "options": {
+        "allowLabel": "Payagan ang mga tool ng browser",
+        "playwrightOnlyLabel": "Kasamang browser lang",
+        "allowDescription": "Pumipili ang mga miyembro sa pagitan ng kasamang browser at ng sarili nilang browser sa pamamagitan ng Kilo browser extension.",
+        "playwrightOnlyDescription": "Puwedeng kontrolin ng mga miyembro ang kasamang browser, ngunit tinatanggihan ang sarili nilang browser sa pamamagitan ng Kilo browser extension.",
+        "offDescription": "Inaalis ang mga tool ng browser mula sa Kilo client ng bawat miyembro."
+      },
+      "allowedOriginsLabel": "Mga pinapayagang origin",
+      "allowedOriginsHint": "Isang origin sa bawat linya, nang walang path o query. I-save upang ilapat ang listahan sa bawat miyembro.",
+      "allowedOriginsPlaceholder": "https://example.com https://app.example.com:8443",
+      "invalidOrigins": "Hindi isang http o https origin: {{entries}}",
+      "tooManyOrigins": "Hanggang {{max}} origin lang ang puwedeng payagan.",
+      "unreadableTitle": "Hindi valid ang naka-save na setting ng access sa browser",
+      "unreadableBody": "Ipinatutupad ng bawat Kilo client ang access ng organisasyong ito sa browser bilang Off hanggang sa ma-save ang valid na value. Pumili ng setting sa ibaba at i-save upang ayusin ito."
     }
   },
   "authErrors": {

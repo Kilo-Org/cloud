@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- One router owns every development fixture link redirect, including the browser control fixture states. */
 import { getShareExtensionKey } from 'expo-share-intent';
 
 import { agentChatPickerFixtureRoute } from '@/lib/agent-chat-picker-fixture';
@@ -391,6 +392,13 @@ export function redirectSystemPath({
       /(?:^|\/)dev\/kilo-pass-fixture\/(active|ended|empty|loading|error)\/?$/.exec(path);
     if (kiloPassFixture) {
       return `/(auth)/kilo-pass-fixture?state=${kiloPassFixture[1]}`;
+    }
+    // Dev-only browser control states (`kiloapp:///dev/browser-control-fixture/<state>`):
+    // each link opens one fixed screen state without a backend.
+    const browserControlFixture =
+      /(?:^|\/)dev\/browser-control-fixture\/(happy|unreadable|loading|error)\/?$/.exec(path);
+    if (browserControlFixture) {
+      return `/(auth)/browser-control-fixture?state=${browserControlFixture[1]}`;
     }
   }
   if (handleAppActionPath({ path, initial })) {

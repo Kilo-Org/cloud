@@ -3851,6 +3851,27 @@
       "processingBlocked": "Behandling blokkert",
       "processingNeedsReview": "Behandlingen må kontrolleres",
       "retryHint": "Prøver å laste inn status for Kilo Pass på nytt."
+    },
+    "browserControl": {
+      "title": "Nettleserkontroll",
+      "description": "Hva som gjelder for Kilo-klienten til hvert medlem når en agent styrer en nettleser. Opprinnelser som er oppført her, tillates for lesing, handling og navigering uten at medlemmet blir spurt.",
+      "permissionDenied": "Bare eiere og administratorer i organisasjonen kan endre nettleserkontroll. $t(organization.boundary.accessDeniedDescription)",
+      "loadError": "Nettleserkontroll kunne ikke lastes inn",
+      "policyLabel": "Nettleserautomatisering",
+      "options": {
+        "allowLabel": "Tillat nettleserverktøy",
+        "playwrightOnlyLabel": "Bare innebygd nettleser",
+        "allowDescription": "Medlemmer kan velge mellom den innebygde nettleseren og sin egen nettleser via Kilo-nettleserutvidelsen.",
+        "playwrightOnlyDescription": "Medlemmer kan styre den innebygde nettleseren, men deres egne nettlesere via Kilo-nettleserutvidelsen avvises.",
+        "offDescription": "Nettleserverktøy fjernes fra Kilo-klienten til hvert medlem."
+      },
+      "allowedOriginsLabel": "Tillatte opprinnelser",
+      "allowedOriginsHint": "Én opprinnelse per linje, uten sti eller spørrestreng. Lagre for å gjøre listen gjeldende for hvert medlem.",
+      "allowedOriginsPlaceholder": "https://example.com https://app.example.com:8443",
+      "invalidOrigins": "Ikke en http- eller https-opprinnelse: {{entries}}",
+      "tooManyOrigins": "Maks {{max}} opprinnelser kan tillates.",
+      "unreadableTitle": "Lagret innstilling for nettlesertilgang er ugyldig",
+      "unreadableBody": "Hver Kilo-klient håndhever nettlesertilgangen for denne organisasjonen som Av til en gyldig verdi er lagret. Velg en innstilling nedenfor og lagre for å reparere den."
     }
   },
   "authErrors": {

@@ -3792,6 +3792,27 @@
       "processingBlocked": "Egbochiri nhazi",
       "processingNeedsReview": "Nhazi chọrọ nyocha",
       "retryHint": "Ọ na-anwa ibudata ọnọdụ Kilo Pass ọzọ."
+    },
+    "browserControl": {
+      "title": "Njikwa brọwza",
+      "description": "Ihe ngwa Kilo nke onye otu ọ bụla na-etinye n'ọrụ mgbe onye nnọchiteanya na-achịkwa brọwza. A na-enye ebe mmalite edepụtara ebe a ikike ịgụ, ime ihe, na ịgagharị n'enweghị ịjụ onye otu.",
+      "permissionDenied": "Naanị ndị nwe òtù na ndị nchịkwa nwere ike ịgbanwe njikwa brọwza. $t(organization.boundary.accessDeniedDescription)",
+      "loadError": "Enweghị ike ịbugharị njikwa brọwza",
+      "policyLabel": "Brọwza akpaghị aka",
+      "options": {
+        "allowLabel": "Kwe ka eji ngwaọrụ brọwza",
+        "playwrightOnlyLabel": "Naanị brọwza etinyere",
+        "allowDescription": "Ndị otu na-ahọrọ n'etiti brọwza etinyere na brọwza nke ha site na mgbakwunye brọwza Kilo.",
+        "playwrightOnlyDescription": "Ndị otu nwere ike ịchịkwa brọwza etinyere, mana a na-ajụ brọwza nke ha site na mgbakwunye brọwza Kilo.",
+        "offDescription": "A na-ewepụ ngwaọrụ brọwza n'ime ngwa Kilo nke onye otu ọ bụla."
+      },
+      "allowedOriginsLabel": "Ebe mmalite a na-ekwe",
+      "allowedOriginsHint": "Otu ebe mmalite n'ahịrị ọ bụla, n'enweghị ụzọ ma ọ bụ ajụjụ. Chekwaa iji tinye ndepụta ahụ n'ọrụ nye onye otu ọ bụla.",
+      "allowedOriginsPlaceholder": "https://example.com https://app.example.com:8443",
+      "invalidOrigins": "Ebe mmalite a abụghị http ma ọ bụ https: {{entries}}",
+      "tooManyOrigins": "A naghị ekwe ihe karịrị ebe mmalite {{max}}.",
+      "unreadableTitle": "Ntọala echekwara maka ohere brọwza adịghị mma",
+      "unreadableBody": "Ngwa Kilo ọ bụla na-amanye ohere brọwza nke òtù a ka ọ bụrụ Gbanyụọ ruo mgbe echekwara uru ziri ezi. Họrọ ntọala dị n'okpuru ma chekwaa ya iji dozie ya."
     }
   },
   "authErrors": {

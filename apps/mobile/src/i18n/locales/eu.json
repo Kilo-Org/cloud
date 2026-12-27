@@ -3851,6 +3851,27 @@
       "processingBlocked": "Prozesamendua blokeatuta",
       "processingNeedsReview": "Prozesamenduak berrikuspena behar du",
       "retryHint": "Kilo Pass-en egoera kargatzen saiatzen da berriro."
+    },
+    "browserControl": {
+      "title": "Arakatzailearen kontrola",
+      "description": "Agente batek arakatzailea gidatzen duenean kide bakoitzaren Kilo bezeroak aplikatzen duena. Hemen zerrendatutako jatorriek kideari galdetu gabe irakurtzeko, ekiteko eta nabigatzeko baimena dute.",
+      "permissionDenied": "Erakundeko jabeek eta administratzaileek soilik alda dezakete arakatzailearen kontrola. $t(organization.boundary.accessDeniedDescription)",
+      "loadError": "Ezin izan da arakatzailearen kontrola kargatu",
+      "policyLabel": "Arakatzailearen automatizazioa",
+      "options": {
+        "allowLabel": "Baimendu arakatzaileko tresnak",
+        "playwrightOnlyLabel": "Barneko arakatzailea soilik",
+        "allowDescription": "Kideek Kilo arakatzailearen hedapenaren bidez barneko arakatzailearen eta bere arakatzailearen artean aukeratzen dute.",
+        "playwrightOnlyDescription": "Kideek barneko arakatzailea gidatu dezakete, baina Kilo arakatzailearen hedapenaren bidezko bere arakatzaileak ukatzen dira.",
+        "offDescription": "Arakatzaileko tresnak kide bakoitzaren Kilo bezeroan kentzen dira."
+      },
+      "allowedOriginsLabel": "Baimendutako jatorriak",
+      "allowedOriginsHint": "Jatorri bat lerro bakoitzeko, biderik eta kontsultarik gabe. Gorde zerrenda kide guztiei aplikatzeko.",
+      "allowedOriginsPlaceholder": "https://example.com https://app.example.com:8443",
+      "invalidOrigins": "Ez da http edo https jatorri bat: {{entries}}",
+      "tooManyOrigins": "Gehienez {{max}} jatorri baimendu daitezke.",
+      "unreadableTitle": "Gordetako arakatzaile-sarbidearen ezarpena baliogabea da",
+      "unreadableBody": "Kilo bezero guztiek erakunde honen arakatzaile-sarbidea Desaktibatuta bezala betearazten dute baliozko bat gorde arte. Aukeratu beheko ezarpen bat eta gorde konpontzeko."
     }
   },
   "authErrors": {

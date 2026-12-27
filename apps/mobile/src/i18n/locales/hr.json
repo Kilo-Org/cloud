@@ -3921,6 +3921,27 @@
       "processingNeedsReview": "Potrebna je provjera obrade",
       "retryHint": "Ponovno pokušava učitati status pretplate Kilo Pass.",
       "paidSeat_few": "{{displayCount}} plaćena mjesta"
+    },
+    "browserControl": {
+      "title": "Kontrola preglednika",
+      "description": "Što primjenjuje Kilo klijent svakog člana kada agent upravlja preglednikom. Ovdje navedena podrijetla odobrena su za čitanje, djelovanje i navigaciju bez pitanja člana.",
+      "permissionDenied": "Samo vlasnici i administratori organizacije mogu promijeniti kontrolu preglednika. $t(organization.boundary.accessDeniedDescription)",
+      "loadError": "Kontrola preglednika nije se mogla učitati",
+      "policyLabel": "Automatizacija preglednika",
+      "options": {
+        "allowLabel": "Dopusti alate preglednika",
+        "playwrightOnlyLabel": "Samo ugrađeni preglednik",
+        "allowDescription": "Članovi biraju između ugrađenog preglednika i vlastitog preglednika putem Kilo proširenja za preglednik.",
+        "playwrightOnlyDescription": "Članovi mogu upravljati ugrađenim preglednikom, ali njihovi vlastiti preglednici putem Kilo proširenja za preglednik bit će odbijeni.",
+        "offDescription": "Alati preglednika uklanjaju se iz Kilo klijenta svakog člana."
+      },
+      "allowedOriginsLabel": "Dopuštena podrijetla",
+      "allowedOriginsHint": "Jedno podrijetlo po retku, bez putanje ili upita. Spremi kako bi se popis primijenio na svakog člana.",
+      "allowedOriginsPlaceholder": "https://example.com https://app.example.com:8443",
+      "invalidOrigins": "Nije http ni https podrijetlo: {{entries}}",
+      "tooManyOrigins": "Može se dopustiti najviše {{max}} podrijetla.",
+      "unreadableTitle": "Pohranjena postavka pristupa pregledniku je nevažeća",
+      "unreadableBody": "Svaki Kilo klijent provodi pristup pregledniku ove organizacije kao Isključeno dok se ne spremi važeća vrijednost. Odaberi postavku u nastavku i spremi je kako bi se popravila."
     }
   },
   "authErrors": {

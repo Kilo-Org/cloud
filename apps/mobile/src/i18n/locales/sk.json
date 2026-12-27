@@ -3991,6 +3991,27 @@
       "retryHint": "Znova skúša načítať stav Kilo Pass.",
       "paidSeat_few": "{{displayCount}} platené miesta",
       "paidSeat_many": "{{displayCount}} plateného miesta"
+    },
+    "browserControl": {
+      "title": "Ovládanie prehliadača",
+      "description": "Čo použije klient Kilo každého člena, keď agent ovláda prehliadač. Pôvody uvedené tu sú povolené na čítanie, vykonávanie akcií a navigáciu bez opýtania člena.",
+      "permissionDenied": "Iba vlastníci a správcovia organizácie môžu zmeniť ovládanie prehliadača. $t(organization.boundary.accessDeniedDescription)",
+      "loadError": "Ovládanie prehliadača sa nepodarilo načítať",
+      "policyLabel": "Automatizácia prehliadača",
+      "options": {
+        "allowLabel": "Povoliť nástroje prehliadača",
+        "playwrightOnlyLabel": "Iba vstavaný prehliadač",
+        "allowDescription": "Členovia si môžu vybrať medzi vstavaným prehliadačom a vlastným prehliadačom prostredníctvom rozšírenia prehliadača Kilo.",
+        "playwrightOnlyDescription": "Členovia môžu ovládať vstavaný prehliadač, ale ich vlastné prehliadače prostredníctvom rozšírenia prehliadača Kilo sú odmietnuté.",
+        "offDescription": "Nástroje prehliadača sú odstránené z klienta Kilo každého člena."
+      },
+      "allowedOriginsLabel": "Povolené pôvody",
+      "allowedOriginsHint": "Jeden pôvod na riadok, bez cesty alebo dotazu. Uložte, ak chcete zoznam použiť pre každého člena.",
+      "allowedOriginsPlaceholder": "https://example.com https://app.example.com:8443",
+      "invalidOrigins": "Nie je to pôvod http alebo https: {{entries}}",
+      "tooManyOrigins": "Povolených môže byť najviac {{max}} pôvodov.",
+      "unreadableTitle": "Uložené nastavenie prístupu k prehliadaču je neplatné",
+      "unreadableBody": "Každý klient Kilo vynucuje prístup tejto organizácie k prehliadaču ako vypnutý, kým sa neuloží platná hodnota. Vyberte nastavenie nižšie a uložením ho opravte."
     }
   },
   "authErrors": {

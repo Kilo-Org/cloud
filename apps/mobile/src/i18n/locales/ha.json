@@ -3851,6 +3851,27 @@
       "processingBlocked": "An toshe sarrafawa",
       "processingNeedsReview": "Ana buƙatar duba yadda ake sarrafawa",
       "retryHint": "Yana sake gwada loda halin Kilo Pass."
+    },
+    "browserControl": {
+      "title": "Kulawar burauza",
+      "description": "Abin da abokin ciniki na Kilo na kowane memba ke amfani da shi lokacin da wakili ke sarrafa burauza. Ana ba da izini ga asalin da aka lissafa a nan don karatu, aiwatarwa, da kewayawa ba tare da tambayar memba ba.",
+      "permissionDenied": "Masu ƙungiya da masu gudanarwa kaɗai ne za su iya canza kulawar burauza. $t(organization.boundary.accessDeniedDescription)",
+      "loadError": "An kasa loda kulawar burauza",
+      "policyLabel": "Sarrafawar burauza ta atomatik",
+      "options": {
+        "allowLabel": "Ba da izini ga kayan aikin burauza",
+        "playwrightOnlyLabel": "Burauzar da aka haɗa kaɗai",
+        "allowDescription": "Membobi suna zaɓa tsakanin burauzar da aka haɗa da burauzarsu ta hanyar ƙarin burauzar Kilo.",
+        "playwrightOnlyDescription": "Membobi za su iya sarrafa burauzar da aka haɗa, amma ana ƙi burauzarsu ta hanyar ƙarin burauzar Kilo.",
+        "offDescription": "An cire kayan aikin burauza daga abokin ciniki na Kilo na kowane memba."
+      },
+      "allowedOriginsLabel": "Asalin da aka yarda da su",
+      "allowedOriginsHint": "Asali ɗaya a kowace layi, ba tare da hanya ko tambaya ba. Ajiye don amfani da jerin ga kowane memba.",
+      "allowedOriginsPlaceholder": "https://example.com https://app.example.com:8443",
+      "invalidOrigins": "Ba asalin http ko https ba: {{entries}}",
+      "tooManyOrigins": "A mafi yawa, ana yarda da asali {{max}} kawai.",
+      "unreadableTitle": "Saitin damar shigar burauza da aka ajiye bai sahihi ba",
+      "unreadableBody": "Kowane abokin ciniki na Kilo yana aiwatar da damar shigar burauzar wannan ƙungiya a matsayin Kashe har sai an ajiye ingantacciyar ƙima. Zaɓi saiti a ƙasa kuma ka ajiye don gyara shi."
     }
   },
   "authErrors": {

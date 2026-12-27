@@ -4061,6 +4061,27 @@
       "paidSeat_two": "{{displayCount}} postijiet imħallsa",
       "paidSeat_few": "{{displayCount}} postijiet imħallsa",
       "paidSeat_many": "{{displayCount}}-il post imħallas"
+    },
+    "browserControl": {
+      "title": "Kontroll tal-browser",
+      "description": "Dak li japplika l-klijent Kilo ta' kull membru meta aġent imexxi browser. L-oriġini elenkati hawn jingħataw għall-qari, l-azzjoni u n-navigazzjoni mingħajr ma jintalab il-membru.",
+      "permissionDenied": "Is-sidien u l-amministraturi tal-organizzazzjoni biss jistgħu jibdlu l-kontroll tal-browser. $t(organization.boundary.accessDeniedDescription)",
+      "loadError": "Il-kontroll tal-browser ma setax jitgħabba",
+      "policyLabel": "Awtomazzjoni tal-browser",
+      "options": {
+        "allowLabel": "Ippermetti l-għodod tal-browser",
+        "playwrightOnlyLabel": "Browser integrat biss",
+        "allowDescription": "Il-membri jagħżlu bejn il-browser integrat u l-browser tagħhom stess permezz tal-estensjoni tal-browser ta' Kilo.",
+        "playwrightOnlyDescription": "Il-membri jistgħu imexxu l-browser integrat, iżda l-browser tagħhom stess permezz tal-estensjoni tal-browser ta' Kilo jiġi miċħud.",
+        "offDescription": "L-għodod tal-browser jitneħħew mill-klijent Kilo ta' kull membru."
+      },
+      "allowedOriginsLabel": "Oriġini permessi",
+      "allowedOriginsHint": "Oriġini waħda għal kull linja, mingħajr path jew query. Salva biex tapplika l-lista għal kull membru.",
+      "allowedOriginsPlaceholder": "https://example.com https://app.example.com:8443",
+      "invalidOrigins": "Mhix oriġini http jew https: {{entries}}",
+      "tooManyOrigins": "Massimu {{max}} oriġini jistgħu jiġu permessi.",
+      "unreadableTitle": "Is-setting tal-aċċess għall-browser maħżun huwa invalidu",
+      "unreadableBody": "Kull klijent Kilo japplika l-aċċess tal-browser ta' din l-organizzazzjoni bħala Off sakemm jiġi salvat valur validu. Agħżel setting hawn taħt u salva biex tirranġah."
     }
   },
   "authErrors": {

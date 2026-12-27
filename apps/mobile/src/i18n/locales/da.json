@@ -3851,6 +3851,27 @@
       "processingBlocked": "Behandling blokeret",
       "processingNeedsReview": "Behandlingen skal gennemgås",
       "retryHint": "Prøver at indlæse status for Kilo Pass igen."
+    },
+    "browserControl": {
+      "title": "Browserstyring",
+      "description": "Hvad hvert medlems Kilo-klient anvender, når en agent styrer en browser. Oprindelser, der er angivet her, gives tilladelse til at læse, handle og navigere uden at spørge medlemmet.",
+      "permissionDenied": "Kun ejere og administratorer i organisationen kan ændre browserstyringen. $t(organization.boundary.accessDeniedDescription)",
+      "loadError": "Browserstyring kunne ikke indlæses",
+      "policyLabel": "Browserautomatisering",
+      "options": {
+        "allowLabel": "Tillad browserværktøjer",
+        "playwrightOnlyLabel": "Kun den indbyggede browser",
+        "allowDescription": "Medlemmer vælger mellem den indbyggede browser og deres egen browser via Kilo-browserudvidelsen.",
+        "playwrightOnlyDescription": "Medlemmer kan styre den indbyggede browser, men deres egne browsere via Kilo-browserudvidelsen afvises.",
+        "offDescription": "Browserværktøjer fjernes fra hvert medlems Kilo-klient."
+      },
+      "allowedOriginsLabel": "Tilladte oprindelser",
+      "allowedOriginsHint": "Én oprindelse pr. linje, uden sti eller forespørgsel. Gem for at anvende listen på hvert medlem.",
+      "allowedOriginsPlaceholder": "https://example.com https://app.example.com:8443",
+      "invalidOrigins": "Ikke en http- eller https-oprindelse: {{entries}}",
+      "tooManyOrigins": "Der kan højst tillades {{max}} oprindelser.",
+      "unreadableTitle": "Den gemte indstilling for browseradgang er ugyldig",
+      "unreadableBody": "Hver Kilo-klient behandler denne organisations browseradgang som værende slået fra, indtil der er gemt en gyldig værdi. Vælg en indstilling nedenfor, og gem for at reparere den."
     }
   },
   "authErrors": {

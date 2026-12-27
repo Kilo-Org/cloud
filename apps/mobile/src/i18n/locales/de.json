@@ -3843,6 +3843,27 @@
       "processingBlocked": "Verarbeitung blockiert",
       "processingNeedsReview": "Verarbeitung muss geprüft werden",
       "retryHint": "Lädt den Status von Kilo Pass erneut."
+    },
+    "browserControl": {
+      "title": "Browsersteuerung",
+      "description": "Was der Kilo-Client jedes Mitglieds anwendet, wenn ein Agent einen Browser steuert. Hier aufgeführte Origins werden für Lesen, Handeln und Navigieren gewährt, ohne das Mitglied zu fragen.",
+      "permissionDenied": "Nur Inhaber und Admins einer Organisation können die Browsersteuerung ändern. $t(organization.boundary.accessDeniedDescription)",
+      "loadError": "Browsersteuerung konnte nicht geladen werden",
+      "policyLabel": "Browserautomatisierung",
+      "options": {
+        "allowLabel": "Browser-Tools erlauben",
+        "playwrightOnlyLabel": "Nur mitgelieferter Browser",
+        "allowDescription": "Mitglieder wählen über die Kilo-Browsererweiterung zwischen dem mitgelieferten Browser und ihrem eigenen Browser.",
+        "playwrightOnlyDescription": "Mitglieder können den mitgelieferten Browser steuern, aber ihre eigenen Browser über die Kilo-Browsererweiterung werden abgelehnt.",
+        "offDescription": "Browser-Tools werden aus dem Kilo-Client jedes Mitglieds entfernt."
+      },
+      "allowedOriginsLabel": "Zulässige Origins",
+      "allowedOriginsHint": "Ein Origin pro Zeile, ohne Pfad oder Query. Speichern, um die Liste auf jedes Mitglied anzuwenden.",
+      "allowedOriginsPlaceholder": "https://example.com https://app.example.com:8443",
+      "invalidOrigins": "Kein http- oder https-Origin: {{entries}}",
+      "tooManyOrigins": "Es können höchstens {{max}} Origins zugelassen werden.",
+      "unreadableTitle": "Gespeicherte Einstellung für Browserzugriff ist ungültig",
+      "unreadableBody": "Jeder Kilo-Client erzwingt den Browserzugriff dieser Organisation als Aus, bis ein gültiger Wert gespeichert wird. Unten eine Einstellung wählen und speichern, um sie zu reparieren."
     }
   },
   "feedback": {

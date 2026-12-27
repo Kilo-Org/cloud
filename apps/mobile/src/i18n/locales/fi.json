@@ -3851,6 +3851,27 @@
       "processingBlocked": "Käsittely estetty",
       "processingNeedsReview": "Käsittely vaatii tarkistusta",
       "retryHint": "Yrittää ladata Kilo Passin tilan uudelleen."
+    },
+    "browserControl": {
+      "title": "Selaimen hallinta",
+      "description": "Mitä jokaisen jäsenen Kilo-asiakasohjelma soveltaa, kun agentti ohjaa selainta. Tässä luetellut alkuperät saavat luvan lukemiseen, toimimiseen ja siirtymiseen ilman jäseneltä kysymistä.",
+      "permissionDenied": "Vain organisaation omistajat ja ylläpitäjät voivat muuttaa selaimen hallintaa. $t(organization.boundary.accessDeniedDescription)",
+      "loadError": "Selaimen hallintaa ei voitu ladata",
+      "policyLabel": "Selaimen automaatio",
+      "options": {
+        "allowLabel": "Salli selaimen työkalut",
+        "playwrightOnlyLabel": "Vain mukana toimitettu selain",
+        "allowDescription": "Jäsenet valitsevat mukana toimitetun selaimen ja oman selaimensa väliltä Kilo-selainlaajennuksen kautta.",
+        "playwrightOnlyDescription": "Jäsenet voivat ohjata mukana toimitettua selainta, mutta Kilo-selainlaajennuksen kautta heidän omat selaimensa torjutaan.",
+        "offDescription": "Selaimen työkalut poistetaan jokaisen jäsenen Kilo-asiakasohjelmasta."
+      },
+      "allowedOriginsLabel": "Sallitut alkuperät",
+      "allowedOriginsHint": "Yksi alkuperä riviä kohden, ilman polkua tai kysymerkkijonoa. Tallenna ottaaksesi luettelon käyttöön kaikilla jäsenillä.",
+      "allowedOriginsPlaceholder": "https://example.com https://app.example.com:8443",
+      "invalidOrigins": "Ei http- tai https-alkuperää: {{entries}}",
+      "tooManyOrigins": "Enintään {{max}} alkuperää voidaan sallia.",
+      "unreadableTitle": "Tallennettu selaimen käyttöoikeusasetus ei ole kelvollinen",
+      "unreadableBody": "Jokainen Kilo-asiakasohjelma pitää tämän organisaation selaimen käyttöoikeuden pois päältä, kunnes kelvollinen arvo tallennetaan. Valitse alla oleva asetus ja tallenna korjataksesi sen."
     }
   },
   "authErrors": {

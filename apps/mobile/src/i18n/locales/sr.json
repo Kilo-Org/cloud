@@ -3921,6 +3921,27 @@
       "processingNeedsReview": "Potrebna je provera obrade",
       "retryHint": "Pokušava ponovo da učita status pretplate Kilo Pass.",
       "paidSeat_few": "{{displayCount}} plaćena mesta"
+    },
+    "browserControl": {
+      "title": "Kontrola pregledača",
+      "description": "Šta Kilo klijent svakog člana primenjuje kada agent upravlja pregledačem. Porekla navedena ovde odobrena su za čitanje, delovanje i navigaciju bez pitanja člana.",
+      "permissionDenied": "Samo vlasnici i administratori organizacije mogu da promene kontrolu pregledača. $t(organization.boundary.accessDeniedDescription)",
+      "loadError": "Kontrola pregledača nije mogla da se učita",
+      "policyLabel": "Automatizacija pregledača",
+      "options": {
+        "allowLabel": "Dozvoli alate pregledača",
+        "playwrightOnlyLabel": "Samo ugrađeni pregledač",
+        "allowDescription": "Članovi biraju između ugrađenog pregledača i sopstvenog pregledača putem Kilo ekstenzije za pregledač.",
+        "playwrightOnlyDescription": "Članovi mogu da upravljaju ugrađenim pregledačem, ali se njihovi sopstveni pregledači putem Kilo ekstenzije za pregledač odbijaju.",
+        "offDescription": "Alati pregledača se uklanjaju iz Kilo klijenta svakog člana."
+      },
+      "allowedOriginsLabel": "Dozvoljena porekla",
+      "allowedOriginsHint": "Jedno poreklo po liniji, bez putanje ili upita. Sačuvajte da biste listu primenili na svakog člana.",
+      "allowedOriginsPlaceholder": "https://example.com https://app.example.com:8443",
+      "invalidOrigins": "Nije http ili https poreklo: {{entries}}",
+      "tooManyOrigins": "Dozvoljeno je najviše {{max}} porekla.",
+      "unreadableTitle": "Sačuvano podešavanje pristupa pregledaču je nevažeće",
+      "unreadableBody": "Svaki Kilo klijent primenjuje pristup pregledača ove organizacije kao Isključeno dok se ne sačuva važeća vrednost. Izaberite podešavanje ispod i sačuvajte da biste ga popravili."
     }
   },
   "authErrors": {

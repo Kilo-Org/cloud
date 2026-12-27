@@ -3991,6 +3991,27 @@
       "retryHint": "Znova poskusi naložiti stanje naročnine Kilo Pass.",
       "paidSeat_two": "{{displayCount}} plačani uporabniški mesti",
       "paidSeat_few": "{{displayCount}} plačana uporabniška mesta"
+    },
+    "browserControl": {
+      "title": "Nadzor brskalnika",
+      "description": "Kaj uporabi odjemalec Kilo vsakega člana, ko agent upravlja brskalnik. Izvori, navedeni tukaj, so odobreni za branje, izvajanje dejanj in navigacijo brez vprašanja člana.",
+      "permissionDenied": "Samo lastniki in skrbniki organizacije lahko spremenijo nadzor brskalnika. $t(organization.boundary.accessDeniedDescription)",
+      "loadError": "Nadzora brskalnika ni bilo mogoče naložiti",
+      "policyLabel": "Avtomatizacija brskalnika",
+      "options": {
+        "allowLabel": "Dovoli orodja brskalnika",
+        "playwrightOnlyLabel": "Samo vgrajen brskalnik",
+        "allowDescription": "Člani izberejo med vgrajenim brskalnikom in svojim brskalnikom prek razširitve za brskalnik Kilo.",
+        "playwrightOnlyDescription": "Člani lahko upravljajo vgrajeni brskalnik, vendar so njihovi lastni brskalniki prek razširitve za brskalnik Kilo zavrnjeni.",
+        "offDescription": "Orodja brskalnika so odstranjena iz odjemalca Kilo vsakega člana."
+      },
+      "allowedOriginsLabel": "Dovoljeni izvori",
+      "allowedOriginsHint": "En izvor na vrstico, brez poti ali poizvedbe. Shranite, da seznam uporabite za vsakega člana.",
+      "allowedOriginsPlaceholder": "https://example.com https://app.example.com:8443",
+      "invalidOrigins": "Ni izvor http ali https: {{entries}}",
+      "tooManyOrigins": "Največ {{max}} izvorov je lahko dovoljenih.",
+      "unreadableTitle": "Shranjena nastavitev dostopa do brskalnika je neveljavna",
+      "unreadableBody": "Vsak odjemalec Kilo uveljavlja dostop do brskalnika te organizacije kot izklopljen, dokler se ne shrani veljavna vrednost. Spodaj izberite nastavitev in jo shranite, da jo popravite."
     }
   },
   "authErrors": {

@@ -3851,6 +3851,27 @@
       "processingBlocked": "Verwerking geblokkeer",
       "processingNeedsReview": "Verwerking vereis hersiening",
       "retryHint": "Probeer weer om die Kilo Pass-status te laai."
+    },
+    "browserControl": {
+      "title": "Blaaierbeheer",
+      "description": "Wat elke lid se Kilo-kliënt toepas wanneer 'n agent 'n blaaier beheer. Oorspronge wat hier gelys word, word toegestaan om te lees, op te tree en te navigeer sonder om die lid te vra.",
+      "permissionDenied": "Slegs organisasie-eienaars en administrateurs kan blaaierbeheer verander. $t(organization.boundary.accessDeniedDescription)",
+      "loadError": "Blaaierbeheer kon nie laai nie",
+      "policyLabel": "Blaaieroutomatisering",
+      "options": {
+        "allowLabel": "Sta blaaiernutsgoed toe",
+        "playwrightOnlyLabel": "Slegs gebundelde blaaier",
+        "allowDescription": "Lede kies tussen die gebundelde blaaier en hul eie blaaier deur die Kilo-blaaieruitbreiding.",
+        "playwrightOnlyDescription": "Lede kan die gebundelde blaaier beheer, maar hul eie blaaiers deur die Kilo-blaaieruitbreiding word geweier.",
+        "offDescription": "Blaaiernutsgoed word uit elke lid se Kilo-kliënt verwyder."
+      },
+      "allowedOriginsLabel": "Toegestane oorspronge",
+      "allowedOriginsHint": "Een oorsprong per reël, sonder 'n pad of navraagstring. Stoor om die lys op elke lid toe te pas.",
+      "allowedOriginsPlaceholder": "https://example.com https://app.example.com:8443",
+      "invalidOrigins": "Nie 'n http- of https-oorsprong nie: {{entries}}",
+      "tooManyOrigins": "Hoogstens {{max}} oorspronge kan toegestaan word.",
+      "unreadableTitle": "Gestoorde blaaiertoegangsinstelling is ongeldig",
+      "unreadableBody": "Elke Kilo-kliënt handhaaf hierdie organisasie se blaaiertoegang as Af totdat 'n geldige waarde gestoor is. Kies 'n instelling hieronder en stoor om dit te herstel."
     }
   },
   "authErrors": {

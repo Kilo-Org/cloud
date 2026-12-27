@@ -3851,6 +3851,27 @@
       "processingBlocked": "Procesamento bloqueado",
       "processingNeedsReview": "Cómpre revisar o procesamento",
       "retryHint": "Volve tentar cargar o estado de Kilo Pass."
+    },
+    "browserControl": {
+      "title": "Control do navegador",
+      "description": "O que aplica o cliente Kilo de cada membro cando un axente controla un navegador. As orixes listadas aquí concédense para ler, actuar e navegar sen preguntarlle ao membro.",
+      "permissionDenied": "Só os propietarios e administradores da organización poden cambiar o control do navegador. $t(organization.boundary.accessDeniedDescription)",
+      "loadError": "Non se puido cargar o control do navegador",
+      "policyLabel": "Automatización do navegador",
+      "options": {
+        "allowLabel": "Permitir ferramentas do navegador",
+        "playwrightOnlyLabel": "Só o navegador incluído",
+        "allowDescription": "Os membros escollen entre o navegador incluído e o seu propio navegador mediante a extensión de navegador de Kilo.",
+        "playwrightOnlyDescription": "Os membros poden controlar o navegador incluído, pero os seus propios navegadores mediante a extensión de navegador de Kilo son rexeitados.",
+        "offDescription": "As ferramentas do navegador elimínanse do cliente Kilo de cada membro."
+      },
+      "allowedOriginsLabel": "Orixes permitidas",
+      "allowedOriginsHint": "Unha orixe por liña, sen ruta nin consulta. Garda para aplicar a lista a cada membro.",
+      "allowedOriginsPlaceholder": "https://example.com https://app.example.com:8443",
+      "invalidOrigins": "Non é unha orixe http ou https: {{entries}}",
+      "tooManyOrigins": "Como máximo pódense permitir {{max}} orixes.",
+      "unreadableTitle": "A configuración almacenada de acceso ao navegador non é válida",
+      "unreadableBody": "Cada cliente Kilo aplica o acceso ao navegador desta organización como desactivado ata que se garde un valor válido. Escolle unha configuración a continuación e gárdaa para reparala."
     }
   },
   "authErrors": {

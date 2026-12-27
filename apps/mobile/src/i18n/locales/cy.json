@@ -4131,6 +4131,27 @@
       "paidSeat_two": "{{displayCount}} sedd daledig",
       "paidSeat_few": "{{displayCount}} sedd daledig",
       "paidSeat_many": "{{displayCount}} sedd daledig"
+    },
+    "browserControl": {
+      "title": "Rheoli porwr",
+      "description": "Yr hyn y mae cleient Kilo pob aelod yn ei gymhwyso pan fydd asiant yn gyrru porwr. Caniateir tarddiadau a restrir yma ar gyfer darllen, gweithredu a llywio heb ofyn i'r aelod.",
+      "permissionDenied": "Dim ond perchenogion a gweinyddwyr sefydliad a all newid rheoli porwr. $t(organization.boundary.accessDeniedDescription)",
+      "loadError": "Methwyd â llwytho rheoli porwr",
+      "policyLabel": "Awtomeiddio porwr",
+      "options": {
+        "allowLabel": "Caniatáu offer porwr",
+        "playwrightOnlyLabel": "Porwr wedi'i fwndelu yn unig",
+        "allowDescription": "Mae aelodau yn dewis rhwng y porwr wedi'i fwndelu a'u porwr eu hunain drwy estyniad porwr Kilo.",
+        "playwrightOnlyDescription": "Gall aelodau yrru'r porwr wedi'i fwndelu, ond gwrthodir eu porwyr eu hunain drwy estyniad porwr Kilo.",
+        "offDescription": "Mae offer porwr yn cael eu tynnu o gleient Kilo pob aelod."
+      },
+      "allowedOriginsLabel": "Tarddiadau a ganiateir",
+      "allowedOriginsHint": "Un tarddiad fesul llinell, heb unrhyw lwybr neu ymholiad. Cadwch i gymhwyso'r rhestr at bob aelod.",
+      "allowedOriginsPlaceholder": "https://example.com https://app.example.com:8443",
+      "invalidOrigins": "Nid tarddiad http neu https: {{entries}}",
+      "tooManyOrigins": "Caniateir ar y mwyaf {{max}} tarddiad.",
+      "unreadableTitle": "Mae'r gosodiad mynediad porwr a gadwyd yn annilys",
+      "unreadableBody": "Mae pob cleient Kilo yn gorfodi mynediad porwr y sefydliad hwn i fod wedi'i ddiffodd nes bod gwerth dilys yn cael ei gadw. Dewiswch osodiad isod a chadwch i'w atgyweirio."
     }
   },
   "authErrors": {

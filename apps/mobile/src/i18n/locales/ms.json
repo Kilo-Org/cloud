@@ -3789,6 +3789,27 @@
       "processingNeedsReview": "Pemprosesan memerlukan semakan",
       "retryHint": "Mencuba untuk memuatkan semula status Kilo Pass.",
       "paidSeat_one": "{{displayCount}} slot pengguna berbayar"
+    },
+    "browserControl": {
+      "title": "Kawalan penyemak imbas",
+      "description": "Apa yang diterapkan oleh klien Kilo setiap ahli apabila ejen mengawal penyemak imbas. Origin yang disenaraikan di sini dibenarkan untuk membaca, bertindak dan menavigasi tanpa meminta izin ahli.",
+      "permissionDenied": "Hanya pemilik dan pentadbir organisasi boleh mengubah kawalan penyemak imbas. $t(organization.boundary.accessDeniedDescription)",
+      "loadError": "Kawalan penyemak imbas gagal dimuatkan",
+      "policyLabel": "Automasi penyemak imbas",
+      "options": {
+        "allowLabel": "Benarkan alat penyemak imbas",
+        "playwrightOnlyLabel": "Penyemak imbas disertakan sahaja",
+        "allowDescription": "Ahli memilih antara penyemak imbas yang disertakan dan penyemak imbas mereka sendiri melalui sambungan penyemak imbas Kilo.",
+        "playwrightOnlyDescription": "Ahli boleh mengawal penyemak imbas yang disertakan, tetapi penyemak imbas mereka sendiri melalui sambungan penyemak imbas Kilo ditolak.",
+        "offDescription": "Alat penyemak imbas dikeluarkan daripada klien Kilo setiap ahli."
+      },
+      "allowedOriginsLabel": "Origin yang dibenarkan",
+      "allowedOriginsHint": "Satu origin setiap baris, tanpa laluan atau kueri. Simpan untuk menerapkan senarai ini kepada setiap ahli.",
+      "allowedOriginsPlaceholder": "https://example.com https://app.example.com:8443",
+      "invalidOrigins": "Bukan origin http atau https: {{entries}}",
+      "tooManyOrigins": "Paling banyak {{max}} origin boleh dibenarkan.",
+      "unreadableTitle": "Tetapan akses penyemak imbas yang disimpan tidak sah",
+      "unreadableBody": "Setiap klien Kilo menguatkuasakan akses penyemak imbas organisasi ini sebagai Off sehingga nilai yang sah disimpan. Pilih tetapan di bawah dan simpan untuk memperbaikinya."
     }
   },
   "authErrors": {

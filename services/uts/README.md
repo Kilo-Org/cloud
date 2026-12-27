@@ -906,9 +906,9 @@ It replaces the web app's `/api/internal/bot-token` and its shared
   `src/bot-token/production-policies.ts` to stay under Cloudflare's 5,120-byte text-binding cap).
   Absent or `[]`: the route answers `404 not_found`. A value that breaks a load rule keeps it off
   and logs `uts.bot_token.misconfigured` with the rules it breaks. The workloads the policies name
-  are the route's whole caller allow-list. Production names 16 policies: the auto-routing benchmark
+  are the route's whole caller allow-list. Production names policies for the auto-routing benchmark
   (four destination scopes, 10 minutes), Bouncer Watch (Gateway inference and its own
-  organization's model catalog, 10 minutes), the ten per-job CI bots (each its
+  organization's model catalog, 10 minutes), the per-job CI bots (each its
   `bot-internal-<slug>` account in the Kilo organization with Gateway inference alone, 10 minutes,
   or the bench workloads' full hour), and four workflow bot policies for the end-to-end runner,
   scanner, fixer and publisher workloads (Gateway inference alone, 15 minutes; the runner and
@@ -942,14 +942,15 @@ It replaces the web app's `/api/internal/bot-token` and its shared
   `{"audience":"kilo-gateway","scope":"kilo-gateway:inference"}`; UTS derives the account and
   organization from the workload's policy. Each such policy must name that workload's exact
   registered `bot-internal-<slug>` account in the Kilo organization and grant no other scope; no
-  other workload may claim a registered CI bot account. A Web administrator provisions all ten
+  other workload may claim a registered CI bot account. Migration `0175` allows the account for
+  `ci-bouncer-review`, the scheduled Bouncer release review. A Web administrator provisions all
   bots, with their per-bot daily spend limits, through `admin.internalBotUsers.provisionCiBots`,
   which creates the Web records and ensures the UTS accounts and memberships through
   `/internal/internal-bot-account`. Provisioning requires admin step-up enabled on Web; this Worker
   always serves the route. After provisioning, verify every bot's UTS result is
   `ensured` (the mutation reports one outcome per bot, and its audit row records a
-  `batch_incomplete` failure unless all ten succeeded) before opening or merging the follow-up
-  that activates their `BOT_TOKEN_POLICIES`: a policy for an unprovisioned bot mints nothing —
+  `batch_incomplete` failure unless all succeeded) before enabling the corresponding jobs.
+  A policy for an unprovisioned bot mints nothing —
   every call is refused `account_inactive` or `membership_denied`. A blocked or removed account
   is not re-created by retrying the request.
 - **Answer.** `200 { access_token, token_type: "Bearer", expires_in, audience, scope }`, no refresh
@@ -2403,7 +2404,7 @@ secrets have no Worker secret (Production sign-in providers).
 | `SANDBOX_V1_ENABLED_IDS` | var | Comma-separated account ids, organization ids or `*` that may mint a `/v1` Sandbox API personal access token; absent or empty keeps `/v1` sandbox credentials off. Production sets the Kilo organization id `9d278969-5453-4ae3-a51f-a8d2274a7b56`. |
 | `UTS_PERSONAL_DOMAIN_SSO_MODE` | var | `observe` (the default) logs personal grants whose primary-email domain requires SSO they do not prove; `enforce` refuses them. Production sets `observe`. |
 | `LOGIN_ROTATION` | var | `on` runs the identity-store login rotation job from the minute cron; absent or `off` keeps it off. Production sets `off` (its `STS_ROTATION` binding and policy are not deployed). |
-| `BOT_TOKEN_POLICIES` | var | JSON array of bot-token policies, or `bundled:production` (production only) for the 16 reviewed policies in `src/bot-token/production-policies.ts`; absent or `[]` makes `/internal/bot-tokens` answer `404 not_found`. Production sets `bundled:production`. |
+| `BOT_TOKEN_POLICIES` | var | JSON array of bot-token policies, or `bundled:production` (production only) for the reviewed policies in `src/bot-token/production-policies.ts`; absent or `[]` makes `/internal/bot-tokens` answer `404 not_found`. Production sets `bundled:production`. |
 | `WORKFLOW_TOKEN_POLICIES` | var | JSON array of workflow token policies (`workload`, `purpose`, `scopes`); absent leaves the workflow token routes closed with 404. Production grants the `web` workload the six `git-forge` scopes. |
 | `DEVICE_USER_CODE_KEY` | runtime secret | 32 random bytes in base64url, the HMAC key of RFC 8628 user codes; unset or malformed, the device grant is not served and every other route works (a malformed value logs `uts.signin.misconfigured` with the name on each device page request). Generate it once and put it in the environment's `/workloads/uts` folder |
 | `SIGNIN_GITHUB_CLIENT_ID`, `SIGNIN_GOOGLE_CLIENT_ID`, `SIGNIN_GITLAB_CLIENT_ID`, `SIGNIN_DISCORD_CLIENT_ID`, `SIGNIN_LINKEDIN_CLIENT_ID` | var | The OAuth client ids of the GitHub, Google, GitLab, Discord and LinkedIn sign-in registrations of the environment. Production sets all five (Production sign-in providers) |

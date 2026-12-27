@@ -1,25 +1,28 @@
 import { createExecutionContext, waitOnExecutionContext } from 'cloudflare:test';
-import { STS_CLOUDFLARE_DEPLOY_TOKEN_HTTP_PATH } from '@kilocode/sts-contracts';
-import { describe, expect, it, vi } from 'vitest';
+import {
+  STS_CLOUDFLARE_DEPLOY_TOKEN_HTTP_PATH,
+  STS_TOKEN_HTTP_PATH,
+} from '@kilocode/sts-contracts';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { resolveWorkloadSecrets, type FolderCopy } from '../../src/bundle/resolve';
 import {
   CLOUDFLARE_DEPLOY_PINS,
   CLOUDFLARE_WORKERS_ROUTES_WRITE_GROUP_ID,
 } from '../../src/constants';
 import { selectDeployTokenScriptTags } from '../../src/deploy-tokens/script-selection';
-import { deployTokenPolicies } from '../../src/dos/DeployTokenDO';
+import { deployGrantFingerprintSource, deployTokenPolicies } from '../../src/dos/DeployTokenDO';
 import { handleRequest } from '../../src/http';
 import { IdentityVerifier } from '../../src/identity/verify';
 import { policyIndex } from '../../src/policy';
 import compiled from '../../src/policy/compiled.generated.json';
-import { loadPolicies, loadPolicyDocuments } from '../../src/policy/load';
+import { loadPolicies, loadPolicyDocuments, policyIdentityDigest } from '../../src/policy/load';
 import {
   bundleFolder,
   policyFileProblems,
   Q71_CLOUDFLARE_DEPLOY_CARVE_OUT,
   type GithubIdentity,
 } from '../../src/policy/schema';
-import { createProvider, providerFetch, signToken } from './support';
+import { createProvider, providerFetch, signToken, type TestProvider } from './support';
 import { env } from './test-env';
 
 const DEPLOY_WORKERS = 'Kilo-Org/cloud/.github/workflows/deploy-workers.yml@refs/heads/main';
@@ -765,8 +768,21 @@ dynamic:
       ttlSeconds: 900,
       maxActive: 2,
       maxPerHour: 12,
-      maxPerRun: 2,
+      maxPerRun: 4,
     });
+  });
+
+  it('keeps live Bouncer tokens covered across the per-run limit increase', async () => {
+    const policy = policyIndex.get('production', 'ci-deploy-bouncer');
+    const grant = policy?.dynamic[0];
+    if (!policy || grant?.grant !== 'cloudflare-deploy') throw new Error('missing deploy grant');
+    const previous = { ...grant, maxPerRun: 2 };
+    expect(await policyIdentityDigest(policy)).toBe(
+      await policyIdentityDigest({ ...policy, dynamic: [previous] })
+    );
+    expect(deployGrantFingerprintSource(grant, ACCOUNT, CLOUDFLARE_DEPLOY_PINS, undefined)).toBe(
+      deployGrantFingerprintSource(previous, ACCOUNT, CLOUDFLARE_DEPLOY_PINS, undefined)
+    );
   });
 
   it('refuses route write for a Custom Domain workload that adds another zone', () => {
@@ -1050,11 +1066,60 @@ describe('Bouncer deployment policy', () => {
     };
   }
 
-  it('refuses plan requests that select the deploy grant or name a Worker', async () => {
-    const github = await createProvider(GITHUB_ISSUER, STS_ISSUER);
-    const token = await signToken(github, bouncerClaims('bouncer-plan'));
+  let github: TestProvider;
+  beforeAll(async () => {
+    github = await createProvider(GITHUB_ISSUER, STS_ISSUER);
+  });
+
+  async function bouncerClient(environment: string) {
+    const token = await signToken(github, bouncerClaims(environment));
     const ctx = createExecutionContext();
+    const post = (path: string, body: unknown) =>
+      handleRequest(
+        new Request(`${STS_ISSUER}${path}`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${token}` },
+          body: JSON.stringify(body),
+        }),
+        {
+          ...env,
+          STS_ENVIRONMENT: 'production',
+          STS_ISSUER,
+          STS_DO_CAPABILITY_KEY: 'test-bouncer-job-capability-key-0123456789',
+        },
+        ctx
+      );
     vi.stubGlobal('fetch', providerFetch([github]).fetch);
+    return { post, ctx };
+  }
+
+  it('gives the alarm only the alert webhook and denies deploy and bot tokens', async () => {
+    const policy = policyIndex.get('production', 'ci-bouncer-alarm');
+    expect(policy).toMatchObject({
+      environments: ['production'],
+      secrets: ['KWF_SLACK_ALERT_WEBHOOK_URL'],
+      dynamic: [],
+      scopes: [],
+    });
+    const { post, ctx } = await bouncerClient('bouncer-alarm');
+    try {
+      const deploy = await post(STS_CLOUDFLARE_DEPLOY_TOKEN_HTTP_PATH, {});
+      expect(deploy.status).toBe(403);
+      expect(await deploy.json()).toEqual({ status: 'denied', reason: 'grant_not_allowed' });
+      const entry = { audience: 'uts', scope: 'uts:bot-token.mint' };
+      const bot = await post(STS_TOKEN_HTTP_PATH, { tokens: [entry] });
+      expect(await bot.json()).toEqual({
+        status: 'ok',
+        tokens: [{ ...entry, status: 'denied', reason: 'audience_not_allowed' }],
+      });
+      await waitOnExecutionContext(ctx);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('refuses plan requests that select the deploy grant or name a Worker', async () => {
+    const { post, ctx } = await bouncerClient('bouncer-plan');
     try {
       for (const [body, status] of [
         [{ permissionSet: 'bouncer-deploy' }, 400],
@@ -1063,20 +1128,7 @@ describe('Bouncer deployment policy', () => {
         [{ script: 'bouncer-watch' }, 403],
         [{ script: 'sts' }, 403],
       ] as const) {
-        const response = await handleRequest(
-          new Request(`${STS_ISSUER}${STS_CLOUDFLARE_DEPLOY_TOKEN_HTTP_PATH}`, {
-            method: 'POST',
-            headers: { authorization: `Bearer ${token}` },
-            body: JSON.stringify(body),
-          }),
-          {
-            ...env,
-            STS_ENVIRONMENT: 'production',
-            STS_ISSUER,
-            STS_DO_CAPABILITY_KEY: 'test-bouncer-plan-capability-key-0123456789',
-          },
-          ctx
-        );
+        const response = await post(STS_CLOUDFLARE_DEPLOY_TOKEN_HTTP_PATH, body);
         expect(response.status).toBe(status);
         expect(await response.json()).toEqual(
           status === 400
@@ -1093,10 +1145,10 @@ describe('Bouncer deployment policy', () => {
   it.each([
     ['production', DEPLOY, ['push', 'schedule']],
     ['bouncer-plan', PLAN, ['schedule']],
+    ['bouncer-alarm', 'ci-bouncer-alarm', ['schedule']],
   ] as const)(
     'admits only the direct protected-main events for %s',
     async (environment, workload, events) => {
-      const github = await createProvider(GITHUB_ISSUER, STS_ISSUER);
       const verifier = new IdentityVerifier({
         policies: policyIndex.all(),
         environment: 'production',
@@ -1113,7 +1165,7 @@ describe('Bouncer deployment policy', () => {
           workload,
         });
       }
-      if (workload === PLAN) {
+      if (workload !== DEPLOY) {
         expect(await verify({ event_name: 'push' })).toMatchObject({ status: 'denied' });
         expect(await verify({ environment: 'production' })).toMatchObject({ status: 'denied' });
       }

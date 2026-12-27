@@ -3123,6 +3123,7 @@ describe('the Gateway CI bot workloads', () => {
       'ci-kilo-bench-smoke',
       'ci-handbook-weekly-digest',
       'ci-handbook-kilo-review',
+      'ci-bouncer-review',
     ]);
     const bench = [
       'ci-kilo-bench-eval',

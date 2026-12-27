@@ -14,6 +14,7 @@ import {
   TokenExchangeResponseSchema,
   UTS_ACCESS_TOKEN_TYPE_URN,
   UTS_BOT_RUNTIME_ISSUE_SCOPE,
+  UTS_EXCHANGED_TOKEN_MAX_LIFETIME_SECONDS,
   UTS_RUNTIME_DELEGATION_ACTOR,
   UtsAccessTokenClaimsSchema,
   type BotRuntimeLink,
@@ -295,7 +296,10 @@ export function botRuntimeDelegations(
       const lifetime =
         tokenIssuedAt === undefined
           ? null
-          : Math.min(300, Math.floor((deadline.getTime() - tokenIssuedAt.getTime()) / 1000));
+          : Math.min(
+              UTS_EXCHANGED_TOKEN_MAX_LIFETIME_SECONDS,
+              Math.floor((deadline.getTime() - tokenIssuedAt.getTime()) / 1000)
+            );
       if (lifetime !== null && lifetime < 1) return { status: 'invalid_grant' };
       const run = <Result>(work: (store: IdentityStore) => Promise<Result>) =>
         withIdentityStore(connection, context, work, {
@@ -605,7 +609,7 @@ export function botRuntimeDelegations(
               : await liveBotRuntimeLease(tx, environment, id, lease.authority, lease.sessionSso);
           if (live === null) return null;
           const lifetime = Math.min(
-            300,
+            UTS_EXCHANGED_TOKEN_MAX_LIFETIME_SECONDS,
             Math.floor((Date.parse(live.deadline) - issuedAt.getTime()) / 1000)
           );
           if (lifetime < 1) return null;

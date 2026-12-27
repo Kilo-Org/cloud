@@ -35,7 +35,10 @@ export type ParsedKiloRun = {
   notFoundModels: string[];
 };
 
-export const THROTTLE_DIAGNOSTIC = /(?:\b429\b|rate.?limit|throttl)/i;
+export const THROTTLE_DIAGNOSTIC = /(?:\b429\b|rate.?limit|throttl|too many requests)/i;
+
+export const PROVIDER_UNAVAILABLE_DIAGNOSTIC =
+  /\b(?:HTTP|status|code)\s*:?\s*5\d\d\b|\b(?:internal server error|bad gateway|service unavailable|gateway timeout|temporarily unavailable|overloaded)\b/i;
 
 type LooseEvent = {
   type?: unknown;

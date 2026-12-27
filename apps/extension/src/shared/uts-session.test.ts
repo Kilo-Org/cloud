@@ -1,5 +1,9 @@
 /* eslint-disable max-lines, vitest/max-expects, vitest/no-conditional-in-test, promise/avoid-new, promise/always-return, promise/no-multiple-resolved, promise/prefer-await-to-then, typescript/prefer-promise-reject-errors -- one suite covers the extension session's commit, refresh and batched per-scope token supply; the fake lock queue needs raw promises */
-import { UTS_REFRESH_TOKEN_PREFIX, encodeBase64Url } from '@kilocode/uts-contracts';
+import {
+  UTS_REFRESH_TOKEN_PREFIX,
+  decodeBase64Url,
+  encodeBase64Url,
+} from '@kilocode/uts-contracts';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import type { TestContext } from 'vitest';
@@ -110,6 +114,157 @@ function tokenResponse(
       ? {}
       : { refresh_token: refreshToken, refresh_token_expires_in: 3600 }),
   });
+}
+
+const dpopProofHeaderSchema = z.object({
+  alg: z.string(),
+  jwk: z.object({
+    crv: z.string(),
+    kty: z.string(),
+    // eslint-disable-next-line id-length -- RFC 7518 JWK member.
+    x: z.string(),
+    // eslint-disable-next-line id-length -- RFC 7518 JWK member.
+    y: z.string(),
+  }),
+  typ: z.string(),
+});
+
+const dpopProofClaimsSchema = z.object({
+  ath: z.string().optional(),
+  htm: z.string(),
+  htu: z.string(),
+  iat: z.number(),
+  jti: z.string(),
+});
+
+function decodeDpopProof(proof: string) {
+  const [encodedHeader = '', encodedClaims = '', encodedSig = ''] = proof.split('.');
+  const header = dpopProofHeaderSchema.parse(
+    JSON.parse(new TextDecoder().decode(decodeBase64Url(encodedHeader)))
+  );
+  const claims = dpopProofClaimsSchema.parse(
+    JSON.parse(new TextDecoder().decode(decodeBase64Url(encodedClaims)))
+  );
+  return { claims, encodedHeader, encodedClaims, encodedSig, header };
+}
+
+async function jwkThumbprint(jwk: {
+  crv: string;
+  kty: string;
+  x: string;
+  y: string;
+}): Promise<string> {
+  const canonical = JSON.stringify({ crv: jwk.crv, kty: jwk.kty, x: jwk.x, y: jwk.y });
+  const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonical));
+  return encodeBase64Url(new Uint8Array(bytes));
+}
+
+function dpopAccessToken(grantId: string, tokenScope: string, jkt: string): string {
+  const now = Math.floor(Date.now() / 1000);
+  const claims = {
+    aud: tokenScope.slice(0, tokenScope.indexOf(':')),
+    client_id: 'kilo-extension',
+    cnf: { jkt },
+    env: 'development',
+    exp: now + 600,
+    iat: now,
+    iss: issuer,
+    jti: crypto.randomUUID(),
+    scope: tokenScope,
+    sid: grantId,
+    sub: subject,
+  };
+  const payload = encodeBase64Url(new TextEncoder().encode(JSON.stringify(claims)));
+  return `header.${payload}.signature`;
+}
+
+function dpopTokenResponse(grantId: string, jkt: string, withRefreshToken: boolean) {
+  const issued = UTS_CHECK_IN_SCOPES.map(tokenScope => {
+    const token = dpopAccessToken(grantId, tokenScope, jkt);
+    return {
+      access_token: token,
+      audience: tokenScope.slice(0, tokenScope.indexOf(':')),
+      expires_in: 600,
+      scope: tokenScope,
+      token_type: 'DPoP' as const,
+    };
+  });
+  const [first] = issued;
+  if (first === undefined) {
+    throw new Error('the extension requests at least one scope');
+  }
+  return {
+    access_token: first.access_token,
+    expires_in: 600,
+    issued_tokens: issued,
+    scope: first.scope,
+    token_type: 'DPoP' as const,
+    ...(withRefreshToken ? { refresh_token: canonical, refresh_token_expires_in: 3600 } : {}),
+  };
+}
+
+interface ProfileRequest {
+  readonly authorization: string | null;
+  readonly proof: string;
+}
+
+function installDpopNetwork(grantId: string): ProfileRequest[] {
+  const profileRequests: ProfileRequest[] = [];
+  const fetcher: typeof fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const path = new URL(request.url).pathname;
+    if (path === '/token') {
+      const body = new URLSearchParams(await request.text());
+      const proofHeader = decodeDpopProof(request.headers.get('DPoP') ?? '').header;
+      const jkt = await jwkThumbprint(proofHeader.jwk);
+      return Response.json(
+        dpopTokenResponse(grantId, jkt, body.get('grant_type') === 'authorization_code')
+      );
+    }
+    if (path === '/api/profile') {
+      profileRequests.push({
+        authorization: request.headers.get('Authorization'),
+        proof: request.headers.get('DPoP') ?? '',
+      });
+      return Response.json({ user: { email: 'synthetic@example.test', id: subject } });
+    }
+    throw new Error('Unexpected request');
+  };
+  vi.stubGlobal('fetch', fetcher);
+  return profileRequests;
+}
+
+async function expectValidProfileProof(requests: readonly ProfileRequest[]): Promise<void> {
+  expect(requests).toHaveLength(1);
+  const [request] = requests;
+  if (request === undefined) {
+    throw new Error('expected a profile request');
+  }
+  expect(request.authorization).toMatch(/^DPoP /);
+  const token = (request.authorization ?? '').slice('DPoP '.length);
+  const { claims, encodedHeader, encodedClaims, encodedSig, header } = decodeDpopProof(
+    request.proof
+  );
+  expect(claims.htm).toBe('GET');
+  expect(claims.htu).toBe(`${new URL(dev.apiBaseUrl).origin}/api/profile`);
+  const expectedAth = encodeBase64Url(
+    new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token)))
+  );
+  expect(claims.ath).toBe(expectedAth);
+  const publicKey = await crypto.subtle.importKey(
+    'jwk',
+    header.jwk,
+    { name: 'ECDSA', namedCurve: header.jwk.crv },
+    false,
+    ['verify']
+  );
+  const verified = await crypto.subtle.verify(
+    { hash: header.alg === 'ES384' ? 'SHA-384' : 'SHA-256', name: 'ECDSA' },
+    publicKey,
+    decodeBase64Url(encodedSig),
+    new TextEncoder().encode(`${encodedHeader}.${encodedClaims}`)
+  );
+  expect(verified).toBe(true);
 }
 
 function installNetwork(revokeStatus = 200) {
@@ -453,6 +608,32 @@ describe('extension account session commitment', () => {
       ['development', pending],
       ['development'],
     ]);
+  });
+
+  it('sends a DPoP profile request when the exchange issues DPoP tokens', async context => {
+    setup(context);
+    const grantId = crypto.randomUUID();
+    const profileRequests = installDpopNetwork(grantId);
+    const signed = await signInUts(dev, identity, new AbortController().signal);
+    expectSignedIn(signed, 'synthetic@example.test');
+    await expectValidProfileProof(profileRequests);
+  });
+
+  it('sends a DPoP profile request when a stored grant refreshes into DPoP tokens', async context => {
+    setup(context);
+    const grantId = crypto.randomUUID();
+    sessions.set('development', {
+      account: { grantId, subject },
+      keys: await generateDeviceKey(),
+      kind: 'active',
+      refreshToken: canonical,
+    });
+    const profileRequests = installDpopNetwork(grantId);
+    expectSignedIn(
+      await checkUtsSession(dev, new AbortController().signal),
+      'synthetic@example.test'
+    );
+    await expectValidProfileProof(profileRequests);
   });
 
   it('stores a signed-in grant in the selected environment only', async context => {

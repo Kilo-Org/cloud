@@ -12,9 +12,11 @@ import {
   authorize,
   generateDeviceKey,
   mintTokens,
+  readProfile,
   revokeGrant,
   targetResources,
 } from './uts-auth-wire';
+import type { AccessTokenType, DeviceKeys } from './uts-auth-wire';
 import type { ExtensionUtsScope } from './uts-scopes';
 import { EXTENSION_ORG_AGENT_SCOPES, EXTENSION_UTS_SCOPE_LIST } from './uts-scopes';
 import type { UtsTarget } from './uts-target';
@@ -80,6 +82,7 @@ function accessToken(
   environment = target.environment,
   override: {
     aud?: string;
+    cnf?: { jkt?: string };
     env?: string;
     iss?: string;
     org?: string;
@@ -131,16 +134,29 @@ function orgTokenBody(target: UtsTarget, organizationId: string) {
   };
 }
 
-function tokenBody(target: UtsTarget, withRefreshToken = false, jwt?: string) {
+function tokenBody(
+  target: UtsTarget,
+  withRefreshToken = false,
+  jwt?: string,
+  options: { jkt?: string; tokenType?: AccessTokenType } = {}
+) {
+  const tokenType: AccessTokenType = options.tokenType ?? 'Bearer';
   const issued = REQUESTED_SCOPES.map((scope, index) => {
     const token =
-      index === 0 && jwt !== undefined ? jwt : accessToken(target, target.environment, {}, scope);
+      index === 0 && jwt !== undefined
+        ? jwt
+        : accessToken(
+            target,
+            target.environment,
+            options.jkt === undefined ? {} : { cnf: { jkt: options.jkt } },
+            scope
+          );
     return {
       access_token: token,
       audience: audienceOf(scope),
       expires_in: 600,
       scope,
-      token_type: 'Bearer' as const,
+      token_type: tokenType,
     };
   });
   const [first] = issued;
@@ -152,7 +168,7 @@ function tokenBody(target: UtsTarget, withRefreshToken = false, jwt?: string) {
     expires_in: 600,
     issued_tokens: issued,
     scope: first.scope,
-    token_type: 'Bearer',
+    token_type: tokenType,
     ...(withRefreshToken ? { refresh_token: canonical, refresh_token_expires_in: 3600 } : {}),
   };
 }
@@ -652,5 +668,185 @@ describe('dpop p-384 upgrade with legacy p-256 compatibility', () => {
     expect(header.jwk.x).toHaveLength(43);
     expect(header.jwk.y).toHaveLength(43);
     expect(verified).toBe(true);
+  });
+});
+const sha256Base64Url = async (text: string) =>
+  encodeBase64Url(
+    new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)))
+  );
+
+async function deviceThumbprint(keys: DeviceKeys): Promise<string> {
+  const jwk = await crypto.subtle.exportKey('jwk', keys.publicKey);
+  return sha256Base64Url(JSON.stringify({ crv: jwk.crv, kty: jwk.kty, x: jwk.x, y: jwk.y }));
+}
+
+const profileProofClaimsSchema = z.object({
+  ath: z.string().optional(),
+  htm: z.string(),
+  htu: z.string(),
+  iat: z.number(),
+  jti: z.string(),
+  nonce: z.string().optional(),
+});
+
+async function captureProfileRequest(
+  target: UtsTarget,
+  keys: DeviceKeys,
+  tokenType?: AccessTokenType
+) {
+  const requests: Request[] = [];
+  vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
+    requests.push(input instanceof Request ? input : new Request(input, init));
+    return Promise.resolve(
+      Response.json({ user: { email: 'synthetic@example.test', id: subject } })
+    );
+  });
+  const token = accessToken(target);
+  await readProfile(
+    target,
+    token,
+    { grantId: crypto.randomUUID(), subject },
+    tokenType === undefined ? undefined : { keys, tokenType }
+  );
+  const request = requests[0];
+  if (request === undefined) {
+    throw new Error('expected a profile request');
+  }
+  return { request, token };
+}
+
+describe('rfc 9449 dpop token type and profile proofs', () => {
+  const refresh: Parameters<typeof mintTokens>[2] = {
+    fields: { grant_type: 'refresh_token', refresh_token: canonical },
+    scopes: REQUESTED_SCOPES,
+  };
+
+  it('preserves DPoP token_type on tokens confirmed by the device key', async () => {
+    const keys = await generateDeviceKey();
+    const jkt = await deviceThumbprint(keys);
+    vi.stubGlobal('fetch', () =>
+      Promise.resolve(
+        Response.json(tokenBody(production, false, undefined, { jkt, tokenType: 'DPoP' }))
+      )
+    );
+    const minted = await mintTokens(production, keys, refresh);
+    expect([...minted.tokens.values()].map(token => token.tokenType)).toStrictEqual(
+      REQUESTED_SCOPES.map(() => 'DPoP')
+    );
+  });
+
+  it('preserves Bearer token_type when no confirmation claim is present', async () => {
+    const keys = await generateDeviceKey();
+    vi.stubGlobal('fetch', () => Promise.resolve(Response.json(tokenBody(production))));
+    const minted = await mintTokens(production, keys, refresh);
+    expect([...minted.tokens.values()].map(token => token.tokenType)).toStrictEqual(
+      REQUESTED_SCOPES.map(() => 'Bearer')
+    );
+  });
+
+  it('accepts a DPoP token without a confirmation claim', async () => {
+    const keys = await generateDeviceKey();
+    vi.stubGlobal('fetch', () =>
+      Promise.resolve(Response.json(tokenBody(production, false, undefined, { tokenType: 'DPoP' })))
+    );
+    const minted = await mintTokens(production, keys, refresh);
+    expect([...minted.tokens.values()].map(token => token.tokenType)).toStrictEqual(
+      REQUESTED_SCOPES.map(() => 'DPoP')
+    );
+  });
+
+  it('rejects a DPoP token confirmed by another device key', async () => {
+    const keys = await generateDeviceKey();
+    const jkt = await deviceThumbprint(await generateDeviceKey());
+    vi.stubGlobal('fetch', () =>
+      Promise.resolve(
+        Response.json(tokenBody(production, false, undefined, { jkt, tokenType: 'DPoP' }))
+      )
+    );
+    await expect(mintTokens(production, keys, refresh)).rejects.toMatchObject({
+      reason: 'issuer',
+    });
+  });
+
+  it('rejects a Bearer token that carries a DPoP confirmation claim', async () => {
+    const keys = await generateDeviceKey();
+    const jkt = await deviceThumbprint(keys);
+    vi.stubGlobal('fetch', () =>
+      Promise.resolve(Response.json(tokenBody(production, false, undefined, { jkt })))
+    );
+    await expect(mintTokens(production, keys, refresh)).rejects.toMatchObject({
+      reason: 'issuer',
+    });
+  });
+
+  async function expectDpopProof(
+    target: UtsTarget,
+    keys: DeviceKeys,
+    expected: { alg: 'ES256' | 'ES384'; htu: string }
+  ) {
+    const { request, token } = await captureProfileRequest(target, keys, 'DPoP');
+    expect(request.headers.get('Authorization')).toBe(`DPoP ${token}`);
+    const proof = request.headers.get('DPoP') ?? '';
+    const [encodedHeader = '', encodedClaims = '', encodedSig = ''] = proof.split('.');
+    const rawHeader: unknown = JSON.parse(new TextDecoder().decode(decodeBase64Url(encodedHeader)));
+    expect(rawHeader).not.toHaveProperty('d');
+    const header = dpopHeaderSchema.parse(rawHeader);
+    const claims = profileProofClaimsSchema.parse(
+      JSON.parse(new TextDecoder().decode(decodeBase64Url(encodedClaims)))
+    );
+    expect(header.alg).toBe(expected.alg);
+    expect(header.typ).toBe('dpop+jwt');
+    expect(header.jwk.kty).toBe('EC');
+    const hash = header.jwk.crv === 'P-384' ? 'SHA-384' : 'SHA-256';
+    const verified = await crypto.subtle.verify(
+      { hash, name: 'ECDSA' },
+      keys.publicKey,
+      decodeBase64Url(encodedSig),
+      new TextEncoder().encode(`${encodedHeader}.${encodedClaims}`)
+    );
+    expect(verified).toBe(true);
+    expect(claims.htm).toBe('GET');
+    expect(claims.htu).toBe(expected.htu);
+    expect(claims.ath).toBe(await sha256Base64Url(token));
+    expect(Math.abs(claims.iat - Math.floor(Date.now() / 1000))).toBeLessThan(5);
+    expect(claims.jti).toHaveLength(43);
+    expect(claims.nonce).toBeUndefined();
+  }
+
+  it('sends a verifiable ES384 DPoP profile proof with a query-free htu', async () => {
+    const target = {
+      ...production,
+      apiBaseUrl: `${production.apiBaseUrl}/offset?tenant=synthetic#fragment`,
+    };
+    await expectDpopProof(target, await generateDeviceKey(), {
+      alg: 'ES384',
+      htu: `${new URL(production.apiBaseUrl).origin}/offset`,
+    });
+  });
+
+  it('sends a verifiable ES256 DPoP profile proof for an enrolled p-256 key', async () => {
+    const legacyKeys = await crypto.subtle.generateKey(
+      { name: 'ECDSA', namedCurve: 'P-256' },
+      false,
+      ['sign', 'verify']
+    );
+    await expectDpopProof(production, legacyKeys, {
+      alg: 'ES256',
+      htu: `${new URL(production.apiBaseUrl).origin}/api/profile`,
+    });
+  });
+
+  it('keeps Bearer authorization without a DPoP header for Bearer tokens', async () => {
+    const keys = await generateDeviceKey();
+    const { request, token } = await captureProfileRequest(production, keys, 'Bearer');
+    expect(request.headers.get('Authorization')).toBe(`Bearer ${token}`);
+    expect(request.headers.get('DPoP')).toBeNull();
+  });
+
+  it('keeps Bearer authorization without a DPoP header when the DPoP argument is omitted', async () => {
+    const keys = await generateDeviceKey();
+    const { request, token } = await captureProfileRequest(production, keys);
+    expect(request.headers.get('Authorization')).toBe(`Bearer ${token}`);
+    expect(request.headers.get('DPoP')).toBeNull();
   });
 });

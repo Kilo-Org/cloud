@@ -13,6 +13,7 @@ import {
   decodeBase64Url,
   encodeBase64Url,
 } from '@kilocode/uts-contracts';
+import type { TokenTypeSchema } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import type { ExtensionUtsScope } from './uts-scopes';
 import {
@@ -68,10 +69,13 @@ export interface AccountIdentity {
 }
 export type DeviceKeys = CryptoKeyPair;
 
+export type AccessTokenType = z.infer<typeof TokenTypeSchema>;
+
 /** One minted access token and the instant it expires. */
 export interface AccessToken {
   readonly expiresAt: number;
   readonly token: string;
+  readonly tokenType?: AccessTokenType;
 }
 
 type GrantRequest =
@@ -192,21 +196,27 @@ export async function authorize(
   };
 }
 
-async function tokenProof(
-  target: UtsTarget,
+async function dpopProof(
   keys: DeviceKeys,
-  serverNonce?: string
+  {
+    accessToken,
+    method,
+    serverNonce,
+    url,
+  }: { accessToken?: string; method: string; serverNonce?: string; url: string }
 ): Promise<string> {
   const jwk = await publicJwk(keys);
   const alg = jwk.crv === 'P-384' ? 'ES384' : 'ES256';
   const hash = jwk.crv === 'P-384' ? 'SHA-384' : 'SHA-256';
   const header = encodeJson({ alg, jwk, typ: 'dpop+jwt' });
+  const parsed = new URL(url);
   const claims = encodeJson({
-    htm: 'POST',
-    htu: `${target.issuer}${UTS_TOKEN_PATH}`,
+    htm: method.toUpperCase(),
+    htu: `${parsed.origin}${parsed.pathname}`,
     iat: Math.floor(Date.now() / 1000),
     jti: nonce(),
     ...(serverNonce === undefined ? {} : { nonce: serverNonce }),
+    ...(accessToken === undefined ? {} : { ath: await digest(accessToken) }),
   });
   const payload = `${header}.${claims}`;
   const signature = await crypto.subtle.sign(
@@ -215,6 +225,18 @@ async function tokenProof(
     encoder.encode(payload)
   );
   return `${payload}.${encodeBase64Url(new Uint8Array(signature))}`;
+}
+
+async function tokenProof(
+  target: UtsTarget,
+  keys: DeviceKeys,
+  serverNonce?: string
+): Promise<string> {
+  return dpopProof(keys, {
+    method: 'POST',
+    ...(serverNonce === undefined ? {} : { serverNonce }),
+    url: `${target.issuer}${UTS_TOKEN_PATH}`,
+  });
 }
 
 function post(
@@ -250,12 +272,12 @@ function parseTokenClaims(encoded: string) {
   }
 }
 
-// eslint-disable-next-line max-params -- the token, its scope and the organization it must name are separate inputs
+// eslint-disable-next-line max-params -- the token, its scope and the expected DPoP binding are separate inputs
 function claimsOf(
   target: UtsTarget,
   accessToken: string,
   scope: ExtensionUtsScope,
-  organizationId?: string
+  expected: { dpopJkt: string; organizationId?: string | undefined; tokenType: AccessTokenType }
 ): AccountIdentity & { expiresAt: number } {
   // The token comes directly from the pinned issuer. The API receiver checks its signature.
   const [, encoded] = accessToken.split('.');
@@ -270,14 +292,21 @@ function claimsOf(
     claims.data.client_id !== KILO_EXTENSION_CLIENT_ID ||
     claims.data.aud !== audienceOfScope(scope) ||
     claims.data.scope !== scope ||
-    (organizationId === undefined
+    (expected.organizationId === undefined
       ? claims.data.org !== undefined
-      : claims.data.org !== organizationId) ||
+      : claims.data.org !== expected.organizationId) ||
     claims.data.act !== undefined ||
     claims.data.req !== undefined ||
     claims.data.bot_user !== undefined ||
     claims.data.sid === undefined ||
     claims.data.exp * 1000 <= Date.now()
+  ) {
+    throw new UtsAuthError('issuer');
+  }
+  const confirmedJkt = claims.data.cnf?.jkt;
+  if (
+    confirmedJkt !== undefined &&
+    (expected.tokenType !== 'DPoP' || confirmedJkt !== expected.dpopJkt)
   ) {
     throw new UtsAuthError('issuer');
   }
@@ -374,6 +403,7 @@ export async function mintTokens(
   if (refresh_token !== undefined && refreshToken === undefined) {
     throw new UtsAuthError('issuer');
   }
+  const dpopJkt = await digest(JSON.stringify(await publicJwk(keys)));
   const tokens = new Map<ExtensionUtsScope, AccessToken>();
   let account: MintedTokens['account'] | undefined = undefined;
   try {
@@ -390,8 +420,16 @@ export async function mintTokens(
       if (issued.audience !== audienceOfScope(issued.scope) || tokens.has(issued.scope)) {
         throw new UtsAuthError('issuer');
       }
-      const claims = claimsOf(target, issued.access_token, issued.scope, organizationId);
-      tokens.set(issued.scope, { expiresAt: claims.expiresAt, token: issued.access_token });
+      const claims = claimsOf(target, issued.access_token, issued.scope, {
+        dpopJkt,
+        organizationId,
+        tokenType: issued.token_type,
+      });
+      tokens.set(issued.scope, {
+        expiresAt: claims.expiresAt,
+        token: issued.access_token,
+        tokenType: issued.token_type,
+      });
       // The grant is the same on every token; the profile scope only adds the account's email read.
       account ??= claims;
     }
@@ -409,15 +447,28 @@ export async function mintTokens(
 
 const profileSchema = z.object({ user: z.object({ email: z.email(), id: z.string() }) });
 
+// eslint-disable-next-line max-params -- the token, account and optional DPoP key/type are separate inputs
 export async function readProfile(
   target: UtsTarget,
   token: string,
-  account: AccountIdentity
+  account: AccountIdentity,
+  dpop?: { keys: DeviceKeys; tokenType?: AccessTokenType | undefined }
 ): Promise<string> {
+  const headers =
+    dpop?.tokenType === 'DPoP'
+      ? {
+          Authorization: `DPoP ${token}`,
+          DPoP: await dpopProof(dpop.keys, {
+            accessToken: token,
+            method: 'GET',
+            url: `${target.apiBaseUrl}/api/profile`,
+          }),
+        }
+      : { Authorization: `Bearer ${token}` };
   const response = await fetch(`${target.apiBaseUrl}/api/profile`, {
     cache: 'no-store',
     credentials: 'omit',
-    headers: { Authorization: `Bearer ${token}` },
+    headers,
     redirect: 'error',
     signal: AbortSignal.timeout(15_000),
   });

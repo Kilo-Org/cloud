@@ -266,12 +266,7 @@ describe('the sandbox grant routes', () => {
     }
     expect(bareIssues).toEqual([]);
 
-    for (const outcome of [
-      'account_inactive',
-      'membership_denied',
-      'session_conflict',
-      'subject_reset',
-    ] as const) {
+    for (const outcome of SANDBOX_GRANT_DENIALS) {
       const denied = deps({ issue: { outcome } });
       const response = await handleSandboxRequest(
         request(UTS_SANDBOX_GRANT_PATH, {
@@ -454,13 +449,7 @@ describe('the sandbox grant routes', () => {
   });
 
   it('answer every statement denial as access_denied with a reason of the closed list', async () => {
-    for (const outcome of [
-      'unknown_grant',
-      'grant_ended',
-      'scope_not_granted',
-      'account_inactive',
-      'membership_denied',
-    ] as const) {
+    for (const outcome of SANDBOX_TOKEN_DENIALS) {
       const { value } = deps({ mint: { outcome } });
       const response = await handleSandboxRequest(
         request(UTS_SANDBOX_TOKEN_PATH, {
@@ -542,6 +531,32 @@ describe('the sandbox grant routes', () => {
         )
       )?.status
     ).toBe(500);
+  });
+
+  it('fails closed when the store returns an unrecognized denial outcome', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const issue = await handleSandboxRequest(
+      request(UTS_SANDBOX_GRANT_PATH, {
+        ...body(issueBody),
+        headers: { Authorization: `Bearer cloud-agent-next ${UTS_SANDBOX_GRANT_ISSUE_SCOPE}` },
+      }),
+      UTS_SANDBOX_GRANT_PATH,
+      deps({ issue: { outcome: 'unexpected_outcome' } as unknown as SandboxGrantResult }).value
+    );
+    expect(issue?.status).toBe(500);
+    expect(await issue?.json()).toEqual({ error: 'server_error' });
+
+    const mint = await handleSandboxRequest(
+      request(UTS_SANDBOX_TOKEN_PATH, {
+        ...body({ grant_id: GRANT, scope: PERSONAL }),
+        headers: { Authorization: `Bearer cloud-agent-next ${UTS_SANDBOX_TOKEN_MINT_SCOPE}` },
+      }),
+      UTS_SANDBOX_TOKEN_PATH,
+      deps({ mint: { outcome: 'unexpected_outcome' } as unknown as SandboxTokenResult }).value
+    );
+    expect(mint?.status).toBe(500);
+    expect(await mint?.json()).toEqual({ error: 'server_error' });
+    error.mockRestore();
   });
 
   it('logs a denial without a stack when it refuses a caller', async () => {

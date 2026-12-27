@@ -24,6 +24,7 @@ import { retireCreditBalance } from '@kilocode/web-shared/lib/creditAdjustments'
 import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
 import { getEndedKiloPassStreakFields } from '@/lib/kilo-pass/subscription-accounting';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
+import { invalidateOpenAiChatGptConnectorCache } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/connector-cache';
 import type { CancelAndRefundKiloPassBlockOutcome } from '@/lib/admin/kilo-pass-bulk-cancel';
 
 type Db = typeof defaultDb;
@@ -305,6 +306,7 @@ export async function cancelAndRefundKiloPassForUser({
   const balanceResetAmountUsd = await withWebAuthorityWriter(settleCancellation, { database: db });
 
   if (didBlock) {
+    invalidateOpenAiChatGptConnectorCache(userId);
     await scheduleDeviceSessionRealtimeClose({ kiloUserId: userId });
   }
 

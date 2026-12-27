@@ -631,6 +631,29 @@ export async function clearOpenAiChatGptConnection(
   invalidateOpenAiChatGptConnectionCaches(owner);
 }
 
+/**
+ * Deletes the owner's connection only while it still names `createdBy` as the
+ * person who connected it. Lets a former owner remove their own shared-services
+ * row atomically after losing organization access, without deleting a row a
+ * current owner has since reconnected. Returns whether a row was deleted.
+ */
+export async function clearOpenAiChatGptConnectionIfCreatedBy(
+  owner: OpenAiChatGptOwner,
+  createdBy: string,
+  executor: OpenAiChatGptDatabase = db
+): Promise<boolean> {
+  const rows = await executor
+    .delete(openai_chatgpt_connections)
+    .where(
+      and(openAiChatGptOwnerWhere(owner), eq(openai_chatgpt_connections.created_by, createdBy))
+    )
+    .returning({ id: openai_chatgpt_connections.id });
+  if (rows.length === 0) return false;
+  invalidateOpenAiChatGptConnectionCaches(owner);
+  invalidateOpenAiChatGptConnectorCache(createdBy);
+  return true;
+}
+
 export type SetOpenAiChatGptConnectionEnabledResult = 'updated' | 'no_connection' | 'not_connected';
 
 /**

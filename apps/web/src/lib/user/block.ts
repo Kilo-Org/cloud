@@ -10,6 +10,7 @@ import {
 import { revokeUserSessions } from '@/lib/user/session-revocation';
 import { revokeOpenSupportGrantsForActors } from '@/lib/admin/support-access-revocation';
 import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-session-cache';
+import { invalidateOpenAiChatGptConnectorCache } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/connector-cache';
 import {
   enqueueUserAuthorities,
   revokeInternalReadProxyForSubjects,
@@ -29,7 +30,11 @@ export type BlockUserParams = {
   kiloUserId: string;
   reason: string;
   blockedByKiloUserId?: string | null;
-  /** Run inside an existing transaction; defaults to a new transaction. */
+  /**
+   * Run inside an existing transaction; defaults to a new transaction. A
+   * caller-owned transaction commits later and must call
+   * `invalidateOpenAiChatGptConnectorCache` for the user after commit.
+   */
   dbOrTx?: DrizzleTransaction;
 };
 
@@ -95,6 +100,7 @@ export async function blockUser(params: BlockUserParams): Promise<boolean> {
       })) ?? false;
     if (blocked) {
       for (const sessionId of revokedDeviceSessionIds) invalidateDeviceSession(sessionId);
+      invalidateOpenAiChatGptConnectorCache(params.kiloUserId);
       evictBotInferenceTokens({ subject: params.kiloUserId });
       await scheduleDeviceSessionRealtimeClose({ kiloUserId: params.kiloUserId });
     }
@@ -115,6 +121,7 @@ type BlockUsersParams = {
   blockedByKiloUserId?: string | null;
   /** Share the original timestamp across batches in a single admin operation. */
   blockedAt?: string;
+  /** A caller-owned transaction commits later; the caller invalidates the connector cache after commit. */
   tx?: DrizzleTransaction;
 };
 
@@ -194,6 +201,7 @@ export async function blockUsers(params: BlockUsersParams): Promise<string[]> {
       invalidateDeviceSession(sessionId);
     }
     for (const blockedId of blockedIds) {
+      invalidateOpenAiChatGptConnectorCache(blockedId);
       evictBotInferenceTokens({ subject: blockedId });
     }
   }

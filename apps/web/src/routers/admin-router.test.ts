@@ -42,6 +42,11 @@ import {
 } from '@/lib/user/account-recovery';
 import { hosted_domain_specials } from '@kilocode/web-shared/lib/auth/constants';
 import { createOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
+import {
+  openAiChatGptConnectorCacheGeneration,
+  readOpenAiChatGptConnectorCache,
+  writeOpenAiChatGptConnectorCache,
+} from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/connector-cache';
 
 jest.mock('@/lib/auth/uts-sign-out-everywhere', () => ({
   endUtsBrowserSessionsOf: jest.fn(async () => true),
@@ -330,6 +335,18 @@ describe('admin action audit logging', () => {
     expect(await getAdminActionAudits(admin.id)).toMatchObject([
       { action: 'user.block', target_id: user.id, metadata: { changed: false } },
     ]);
+  });
+
+  test('unblocking a timestamp-only block invalidates the cached connector result', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const user = await insertTestUser({ blocked_at: '2025-01-01T00:00:00.000Z' });
+    writeOpenAiChatGptConnectorCache(user.id, true, openAiChatGptConnectorCacheGeneration());
+    expect(readOpenAiChatGptConnectorCache(user.id)).toBe(true);
+
+    const caller = await createSessionCallerForUser(admin.id);
+    await caller.admin.users.updateBlockStatus({ userId: user.id, blocked_reason: null });
+
+    expect(readOpenAiChatGptConnectorCache(user.id)).toBeNull();
   });
 
   test('bulk unblock records one audit row per unblocked user', async () => {

@@ -15,6 +15,8 @@ import {
   UTS_FEED_HEAD_MAX_SERVED_AGE_MS,
   UTS_FEED_LIST_BODY_LIMIT,
   UTS_FEED_READ_SCOPE,
+  UTS_FEED_RPC_PRODUCTION_VERIFIER_ONLY_CALLERS,
+  UTS_FEED_RPC_READERS,
   UTS_FEED_WIDGET_SCOPE,
   UTS_JWKS_INCOMPLETE_SIGNERS_HEADER,
   UtsBootstrapWireSchema,
@@ -1814,20 +1816,7 @@ async function productionAuth(caller: string, scope: string = UTS_FEED_READ_SCOP
 }
 
 describe('FeedReader entrypoint', () => {
-  const allowed = [
-    'cloud-agent-next',
-    'event-service',
-    'git-token-service',
-    'kilo-ai-attribution',
-    'kilo-chat',
-    'kilo-mcp',
-    'notifications',
-    'session-ingest',
-    'session-sync',
-    'sts',
-    'user-data-export',
-    'internal-read-proxy',
-  ];
+  const allowed = [...UTS_FEED_RPC_READERS, ...UTS_FEED_RPC_PRODUCTION_VERIFIER_ONLY_CALLERS];
 
   it.each([
     ...allowed.map(caller => ({ environment: 'production', caller })),

@@ -9,8 +9,11 @@ import type {
 import {
   FEED_SHARD_COUNT,
   FeedListHashSchema,
-  LATENCY_INGEST_SERVICE_NAME,
   UTS_FEED_READ_SCOPE,
+  UTS_FEED_RPC_PRODUCTION_VERIFIER_ONLY_CALLERS,
+  UTS_FEED_RPC_READERS,
+  UTS_FEED_RPC_VERIFIER_ONLY_CALLERS,
+  UTS_FEED_WIDGET_REVOCATION_CALLERS,
   UTS_FEED_WIDGET_SCOPE,
   WidgetGrantRevocationsSchema,
   WidgetGrantStatusOptionsSchema,
@@ -72,24 +75,10 @@ export async function readerJwks(
 
 // Repository checks tie this prop to the deployed name; it is not a platform attestation.
 export const CallerPropsSchema = z.strictObject({ caller: WorkloadNameSchema });
-const PRODUCTION_READERS: Record<string, true> = {
-  'auto-routing': true,
-  'cloud-agent-next': true,
-  'event-service': true,
-  'git-token-service': true,
-  'kilo-chat': true,
-  [LATENCY_INGEST_SERVICE_NAME]: true,
-  'kilo-mcp': true,
-  notifications: true,
-  'session-ingest': true,
-  'session-sync': true,
-  'user-data-export': true,
-};
+const PRODUCTION_READERS = new Set<string>(UTS_FEED_RPC_READERS);
 
 // Verifier-only callers are limited to `VERIFIER_ONLY_METHODS` (`jwks`, `head`, `list`, `lists`,
-// `bootstrap`) and never reach `widgetRevocations`: `kilo-ai-attribution` and `sts` in every
-// environment, `sts-local` outside production, `internal-read-proxy` in production only, and
-// `internal-read-proxy-local` in development only. They are restricted before non-production
+// `bootstrap`) and never reach `widgetRevocations`. They are restricted before non-production
 // fallback admission.
 const VERIFIER_ONLY_METHODS: Record<string, true> = {
   jwks: true,
@@ -98,21 +87,11 @@ const VERIFIER_ONLY_METHODS: Record<string, true> = {
   lists: true,
   bootstrap: true,
 };
-const VERIFIER_ONLY_CALLERS: Record<string, true> = {
-  'kilo-ai-attribution': true,
-  sts: true,
-  'sts-local': true,
-  'internal-read-proxy': true,
-  'internal-read-proxy-local': true,
-};
-const PRODUCTION_VERIFIER_ONLY_CALLERS: Record<string, true> = {
-  'kilo-ai-attribution': true,
-  sts: true,
-};
-
-// Only the notifications Worker asks for widget-grant revocation status, and every batch reads the
-// primary identity store, so no other production reader may ask.
-const WIDGET_REVOCATION_CALLERS: Record<string, true> = { notifications: true };
+const VERIFIER_ONLY_CALLERS = new Set<string>(UTS_FEED_RPC_VERIFIER_ONLY_CALLERS);
+const PRODUCTION_VERIFIER_ONLY_CALLERS = new Set<string>(
+  UTS_FEED_RPC_PRODUCTION_VERIFIER_ONLY_CALLERS
+);
+const WIDGET_REVOCATION_CALLERS = new Set<string>(UTS_FEED_WIDGET_REVOCATION_CALLERS);
 
 const UNAVAILABLE = { status: 'unavailable', retryAfterSeconds: FEED_RETRY_AFTER_SECONDS } as const;
 
@@ -172,20 +151,20 @@ type ReaderAdmission =
 export class FeedReader extends WorkerEntrypoint<Env> implements FeedReaderBinding {
   /** Whether `caller` may invoke `method` in this environment. */
   #callerAllowed(method: string, caller: string): boolean {
-    if (Object.hasOwn(VERIFIER_ONLY_CALLERS, caller)) {
+    if (VERIFIER_ONLY_CALLERS.has(caller)) {
       const envMatch =
         caller === 'internal-read-proxy'
           ? this.env.UTS_ENVIRONMENT === 'production'
           : caller === 'internal-read-proxy-local'
             ? this.env.UTS_ENVIRONMENT === 'development'
             : this.env.UTS_ENVIRONMENT !== 'production' ||
-              Object.hasOwn(PRODUCTION_VERIFIER_ONLY_CALLERS, caller);
+              PRODUCTION_VERIFIER_ONLY_CALLERS.has(caller);
       return envMatch && Object.hasOwn(VERIFIER_ONLY_METHODS, method);
     }
     return (
       this.env.UTS_ENVIRONMENT !== 'production' ||
-      (Object.hasOwn(PRODUCTION_READERS, caller) &&
-        (method !== 'widgetRevocations' || Object.hasOwn(WIDGET_REVOCATION_CALLERS, caller)))
+      (PRODUCTION_READERS.has(caller) &&
+        (method !== 'widgetRevocations' || WIDGET_REVOCATION_CALLERS.has(caller)))
     );
   }
 

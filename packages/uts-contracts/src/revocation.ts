@@ -19,6 +19,7 @@ import {
 import { z } from 'zod';
 import { type UtsEnvironment } from './environment';
 import { UtsSignerIndexSchema } from './jwks';
+import { LATENCY_INGEST_SERVICE_NAME } from './latency-ingest';
 import { readCapped } from './read-capped';
 
 export {
@@ -79,6 +80,40 @@ export const UTS_FEED_HTTPS_WORKLOADS: Readonly<Record<UtsEnvironment, readonly 
   production: ['web', 'ai-gateway'],
   development: ['web', 'ai-gateway'],
 };
+
+/** The STS workloads admitted to the FeedReader RPC entrypoint in production. */
+export const UTS_FEED_RPC_READERS = [
+  'auto-routing',
+  'cloud-agent-next',
+  'event-service',
+  'git-token-service',
+  'kilo-chat',
+  LATENCY_INGEST_SERVICE_NAME,
+  'kilo-mcp',
+  'notifications',
+  'session-ingest',
+  'session-sync',
+  'user-data-export',
+] as const;
+
+/** The verifier-only FeedReader callers restricted to `VERIFIER_ONLY_METHODS`. */
+export const UTS_FEED_RPC_VERIFIER_ONLY_CALLERS = [
+  'kilo-ai-attribution',
+  'sts',
+  'sts-local',
+  'internal-read-proxy',
+  'internal-read-proxy-local',
+] as const;
+
+/** The verifier-only FeedReader callers admitted in production. */
+export const UTS_FEED_RPC_PRODUCTION_VERIFIER_ONLY_CALLERS = [
+  'kilo-ai-attribution',
+  'sts',
+  'internal-read-proxy',
+] as const;
+
+/** The callers admitted to `widgetRevocations`; every call reads the primary identity store. */
+export const UTS_FEED_WIDGET_REVOCATION_CALLERS = ['notifications'] as const;
 
 /** Whole seconds since the served head's `iat`, on every HTTPS head and bootstrap answer. */
 export const UTS_FEED_HEAD_AGE_HEADER = 'Kilo-Feed-Head-Age';

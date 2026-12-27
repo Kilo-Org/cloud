@@ -1,6 +1,7 @@
 import { SESSION_SYNC_PRODUCTION_ORIGIN } from '@kilocode/sts-contracts';
 import { decodeJwt, SignJWT } from 'jose';
 import { z } from 'zod';
+import { base64urlToBytes, bytesToBase64url } from './base64url';
 import { RUNTIME_CREDENTIAL_PROXY_AUDIENCE } from './internal-service-token-audiences';
 import {
   resolveRuntimeEnvironment,
@@ -88,19 +89,14 @@ export async function signSessionTranscriptToken(
 
 /** The claims header value for one transcript read; the receiver re-validates every field. */
 export function encodeSessionTranscriptClaims(claims: SessionTranscriptClaims): string {
-  const bytes = new TextEncoder().encode(JSON.stringify(claims));
-  let binary = '';
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
+  return bytesToBase64url(new TextEncoder().encode(JSON.stringify(claims)));
 }
 
 /** The untrusted claims header value as unknown JSON, or null when it is not base64url JSON. */
 export function decodeSessionTranscriptClaims(value: string): unknown {
   if (value.length === 0 || value.length > 4096) return null;
   try {
-    const base64 = value.replaceAll('-', '+').replaceAll('_', '/');
-    const binary = atob(base64.padEnd(Math.ceil(base64.length / 4) * 4, '='));
-    const bytes = Uint8Array.from(binary, char => char.charCodeAt(0));
+    const bytes = base64urlToBytes(value);
     return JSON.parse(
       new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes)
     ) as unknown;

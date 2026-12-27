@@ -22,7 +22,7 @@ const recent = sql<string>`now() - ${recentSignInInterval}`;
 const yesterday = sql<string>`now() - ${RATE_ATTESTATION_DAY_WINDOW}`;
 const g = gatePasses;
 
-type TierBCheck = 'recent_sign_in' | 'passkey';
+/* oxfmt-ignore */ export type TierBCheck = Extract<(typeof g.$inferInsert.satisfiedBy)[number], 'recent_sign_in' | 'passkey'>;
 type Action = typeof g.$inferInsert.action;
 
 type TierAInput = {

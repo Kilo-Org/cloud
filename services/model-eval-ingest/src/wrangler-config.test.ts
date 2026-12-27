@@ -1,6 +1,7 @@
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { unstable_readConfig } from 'wrangler';
+import { MODEL_EVAL_INGEST_PRODUCTION_ORIGIN } from '@kilocode/sts-contracts';
 
 // Resolves the effective config Wrangler deploys, inheritance applied, rather than the raw file,
 // so a variable or binding the dev environment silently inherits is caught too.
@@ -15,7 +16,7 @@ describe('model-eval-ingest wrangler.jsonc secrets', () => {
     expect(production.vars).toEqual({
       ENVIRONMENT: 'production',
       STS_ENVIRONMENT: 'production',
-      STS_RESOURCE_ORIGIN: 'https://model-eval-ingest.engineering-e11.workers.dev',
+      STS_RESOURCE_ORIGIN: MODEL_EVAL_INGEST_PRODUCTION_ORIGIN,
     });
     expect(production.services).toEqual([
       { binding: 'BENCH_DASHBOARD', service: 'kilo-bench-dashboard', entrypoint: 'Dashboard' },

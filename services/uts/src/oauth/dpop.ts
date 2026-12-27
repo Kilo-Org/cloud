@@ -1,4 +1,9 @@
-import { TOKEN_CLOCK_SKEW_SECONDS } from '@kilocode/sts-contracts';
+import {
+  Base64Url32Schema,
+  Base64Url48Schema,
+  TOKEN_CLOCK_SKEW_SECONDS,
+  isPublicJwk,
+} from '@kilocode/sts-contracts';
 import { UTS_DPOP_ALGORITHMS } from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
 import { EmbeddedJWK, calculateJwkThumbprint, decodeProtectedHeader, jwtVerify } from 'jose';
@@ -20,17 +25,17 @@ const MAX_PROOF_LENGTH = 4096;
  */
 export const DPOP_REPLAY_LIFETIME_SECONDS = 2 * TOKEN_CLOCK_SKEW_SECONDS + 1;
 
-const Base64Url32 = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
-const Base64Url48 = z.string().regex(/^[A-Za-z0-9_-]{64}$/);
-const PRIVATE_JWK_MEMBERS = ['d', 'p', 'q', 'dp', 'dq', 'qi', 'k', 'oth'];
-
 /** Each proof algorithm requires its own curve and fixed-width public key coordinates. */
 const HeaderSchema = z
   .discriminatedUnion('alg', [
     z.looseObject({
       typ: z.literal(DPOP_TYPE),
       alg: z.literal('EdDSA'),
-      jwk: z.looseObject({ kty: z.literal('OKP'), crv: z.literal('Ed25519'), x: Base64Url32 }),
+      jwk: z.looseObject({
+        kty: z.literal('OKP'),
+        crv: z.literal('Ed25519'),
+        x: Base64Url32Schema,
+      }),
     }),
     z.looseObject({
       typ: z.literal(DPOP_TYPE),
@@ -38,8 +43,8 @@ const HeaderSchema = z
       jwk: z.looseObject({
         kty: z.literal('EC'),
         crv: z.literal('P-256'),
-        x: Base64Url32,
-        y: Base64Url32,
+        x: Base64Url32Schema,
+        y: Base64Url32Schema,
       }),
     }),
     z.looseObject({
@@ -48,12 +53,12 @@ const HeaderSchema = z
       jwk: z.looseObject({
         kty: z.literal('EC'),
         crv: z.literal('P-384'),
-        x: Base64Url48,
-        y: Base64Url48,
+        x: Base64Url48Schema,
+        y: Base64Url48Schema,
       }),
     }),
   ])
-  .refine(({ jwk }) => PRIVATE_JWK_MEMBERS.every(member => !(member in jwk)), 'a private key');
+  .refine(({ jwk }) => isPublicJwk(jwk), 'a private key');
 
 /** RFC 9449 asks for enough entropy and warns against large values; visible ASCII, 16 to 128. */
 const ClaimsSchema = z.looseObject({
@@ -183,5 +188,5 @@ export async function verifyDpopProof(
 
 /** The raw thumbprint a `dpop_jkt` authorization parameter names (RFC 9449, section 10). */
 export function jktOfParameter(value: string): Uint8Array | null {
-  return Base64Url32.safeParse(value).success ? Buffer.from(value, 'base64url') : null;
+  return Base64Url32Schema.safeParse(value).success ? Buffer.from(value, 'base64url') : null;
 }

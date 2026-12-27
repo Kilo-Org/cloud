@@ -1,5 +1,7 @@
 import {
+  Base64Url32Schema,
   TOKEN_CLOCK_SKEW_SECONDS,
+  isPublicJwk,
   isVercelCustomEnvironment,
   isVercelExchangedFunctionToken,
   type CallerDeniedReason,
@@ -86,9 +88,6 @@ function hasUsableRsaModulus(n: string): boolean {
   return false;
 }
 
-const PRIVATE_JWK_MEMBERS = ['d', 'p', 'q', 'dp', 'dq', 'qi', 'oth', 'k'] as const;
-const Base64Url32 = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
-
 const ProviderKeySchema = z
   .looseObject({
     kty: z.string().min(1),
@@ -101,10 +100,7 @@ const ProviderKeySchema = z
     x: z.unknown().optional(),
     y: z.unknown().optional(),
   })
-  .refine(
-    key => PRIVATE_JWK_MEMBERS.every(member => !(member in key)),
-    'JWKS must not contain private or symmetric key material'
-  );
+  .refine(key => isPublicJwk(key), 'JWKS must not contain private or symmetric key material');
 
 function isUsableProviderKey(key: z.infer<typeof ProviderKeySchema>): boolean {
   if (key.use !== undefined && key.use !== 'sig') return false;
@@ -124,9 +120,9 @@ function isUsableProviderKey(key: z.infer<typeof ProviderKeySchema>): boolean {
       (key.alg === undefined || key.alg === 'ES256') &&
       key.crv === 'P-256' &&
       typeof key.x === 'string' &&
-      Base64Url32.safeParse(key.x).success &&
+      Base64Url32Schema.safeParse(key.x).success &&
       typeof key.y === 'string' &&
-      Base64Url32.safeParse(key.y).success
+      Base64Url32Schema.safeParse(key.y).success
     );
   }
   if (key.kty === 'OKP') {
@@ -134,7 +130,7 @@ function isUsableProviderKey(key: z.infer<typeof ProviderKeySchema>): boolean {
       (key.alg === undefined || key.alg === 'EdDSA') &&
       key.crv === 'Ed25519' &&
       typeof key.x === 'string' &&
-      Base64Url32.safeParse(key.x).success
+      Base64Url32Schema.safeParse(key.x).success
     );
   }
   return false;
@@ -198,8 +194,8 @@ const GoogleJwksSchema = z.object({
           kty: z.literal('EC'),
           crv: z.literal('P-256'),
           kid: z.string().min(1),
-          x: Base64Url32,
-          y: Base64Url32,
+          x: Base64Url32Schema,
+          y: Base64Url32Schema,
           alg: z.literal('ES256').optional(),
           use: z.literal('sig').optional(),
           key_ops: z.tuple([z.literal('verify')]).optional(),
@@ -210,7 +206,7 @@ const GoogleJwksSchema = z.object({
           kty: z.literal('OKP'),
           crv: z.literal('Ed25519'),
           kid: z.string().min(1),
-          x: Base64Url32,
+          x: Base64Url32Schema,
           alg: z.literal('EdDSA').optional(),
           use: z.literal('sig').optional(),
           key_ops: z.tuple([z.literal('verify')]).optional(),

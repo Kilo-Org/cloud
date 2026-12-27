@@ -185,8 +185,25 @@ export const FEED_INLINE_LIST_MAX_BYTES = 512 * 1024;
 /** The clock skew allowance for a revocation-feed head issued slightly in the future. */
 export const FEED_MAX_FUTURE_MS = 5_000;
 
+/** Fixed-width base64url coordinate pattern (32 bytes, 43 characters, unpadded). */
+export const BASE64URL_32_PATTERN = /^[A-Za-z0-9_-]{43}$/;
+/** A 32-byte base64url value (unpadded): Ed25519/P-256 coordinate or SHA-256 digest. */
+export const Base64Url32Schema = z.string().regex(BASE64URL_32_PATTERN);
+/** Fixed-width base64url coordinate pattern (48 bytes, 64 characters, unpadded). */
+export const BASE64URL_48_PATTERN = /^[A-Za-z0-9_-]{64}$/;
+/** A 48-byte base64url value (unpadded): P-384 coordinate. */
+export const Base64Url48Schema = z.string().regex(BASE64URL_48_PATTERN);
+
+/** JWK members that carry private or symmetric key material (RFC 7518 sections 6.2.2, 6.3.2, 6.4.1). */
+export const PRIVATE_JWK_MEMBERS = ['d', 'p', 'q', 'dp', 'dq', 'qi', 'k', 'oth'] as const;
+
+/** Whether a JWK carries no private or symmetric key member, own or inherited. */
+export function isPublicJwk(jwk: object): boolean {
+  return PRIVATE_JWK_MEMBERS.every(member => !(member in jwk));
+}
+
 /** A base64url SHA-256 digest (43 characters, unpadded), as list and shard hashes are. */
-export const FeedListHashSchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
+export const FeedListHashSchema = Base64Url32Schema;
 
 /**
  * The canonical field shape of the payload UTS signs: when the feed object signed it, as a JWT

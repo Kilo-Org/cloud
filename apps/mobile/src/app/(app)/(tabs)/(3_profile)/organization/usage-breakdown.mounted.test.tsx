@@ -313,6 +313,38 @@ describe('OrganizationUsageBreakdownRoute stack repair', () => {
     );
   });
 
+  it('preserves the first serialized, URL-encoded scope after filters and before org and stackRebuilt in the rebuilt self href', async () => {
+    const encodedFilters = encodeURIComponent(JSON.stringify({ models: ['acme/model'] }));
+    const encodedScope = encodeURIComponent('org 1&2');
+
+    await mountRoute(
+      {
+        range: '7d',
+        dimension: 'model',
+        filters: encodedFilters,
+        scope: ['org 1&2', 'all-orgs'],
+        org: 'org 1&2',
+      },
+      {
+        routes: [
+          { key: 'tabs', name: '(tabs)' },
+          { key: 'usage', name: 'usage-breakdown' },
+        ],
+        index: 1,
+      }
+    );
+
+    expect(router.push).toHaveBeenCalledTimes(2);
+    expect(router.push).toHaveBeenNthCalledWith(
+      1,
+      '/(app)/(tabs)/(3_profile)/organization?stackRebuilt=1'
+    );
+    expect(router.push).toHaveBeenNthCalledWith(
+      2,
+      `${ORGANIZATION_BREAKDOWN_PATH}?range=7d&dimension=model&filters=%7B%22models%22%3A%5B%22acme%2Fmodel%22%5D%7D&scope=${encodedScope}&org=${encodedScope}&stackRebuilt=1`
+    );
+  });
+
   it('does not repair when the hub is already beneath the focused screen', async () => {
     await mountRoute({ range: '7d', dimension: 'model' });
 
@@ -343,6 +375,37 @@ describe('OrganizationUsageBreakdownRoute query parsing and prop forwarding', ()
           models: ['acme/model'],
           excludedModels: ['acme/old'],
         },
+      },
+    });
+  });
+
+  it('forwards the first repeated scope value as initial.scope', async () => {
+    const result = await mountRoute({
+      scope: ['all-orgs', 'self'],
+    });
+
+    expect(screenProps(result.renderer)).toEqual({
+      organizationIdOverride: undefined,
+      initial: {
+        range: '30d',
+        dimension: 'none',
+        filters: clearUsageFilters(),
+        scope: 'all-orgs',
+      },
+    });
+  });
+
+  it('omits scope from initial when the leading scope value is empty', async () => {
+    const result = await mountRoute({
+      scope: ['', 'all-orgs'],
+    });
+
+    expect(screenProps(result.renderer)).toEqual({
+      organizationIdOverride: undefined,
+      initial: {
+        range: '30d',
+        dimension: 'none',
+        filters: clearUsageFilters(),
       },
     });
   });

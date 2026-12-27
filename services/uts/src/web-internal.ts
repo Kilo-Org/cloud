@@ -11,6 +11,9 @@ import { currentTraceContext, parseTraceContext, traceHeaders } from './trace';
  * refusal; only the fixed step and reason reach a log line, never a token or the request.
  */
 
+/** The default HTTP timeout of a `postWeb` call, also the Web leg of an authority call. */
+export const WEB_POST_DEFAULT_TIMEOUT_MS = 8_000;
+
 /** The mint surface of the `STS` binding the Web calls read. */
 type WebMintBinding = { mintTokens(request: MintRequest, proof: string): Promise<MintResult> };
 
@@ -34,7 +37,7 @@ export type WebPostCall = {
   body: unknown;
   /** Extra request headers; `authorization` and `content-type` are always controlled by `postWeb`. */
   headers?: Record<string, string>;
-  /** Defaults to the authority and sign-in calls' 8 seconds. */
+  /** Defaults to `WEB_POST_DEFAULT_TIMEOUT_MS`. */
   timeoutMs?: number;
   /** The per-workload broker caller proof settings the `mintTokens` call carries. */
   brokerProof: WebBrokerProof;
@@ -97,7 +100,7 @@ export async function postWeb(
           headers,
           redirect: 'manual',
         },
-        call.timeoutMs ?? 8_000
+        call.timeoutMs ?? WEB_POST_DEFAULT_TIMEOUT_MS
       ),
     };
   } catch (error) {

@@ -11,6 +11,9 @@ import {
   resetOrgsDirectoryCache,
   resetSsoAuthorityCache,
 } from '../../src/sso-authority/cache';
+import { AUTHORITY_CALL_DEADLINE_MS } from '../../src/sso-authority/ports';
+import { WEB_POST_DEFAULT_TIMEOUT_MS } from '../../src/web-internal';
+import { WORKER_ATTEMPT_TIMEOUT_MS } from '@kilocode/worker-utils/sts-sender';
 
 /**
  * The per-isolate SSO authority memo (FIX-01): no answer is retained across requests, so a
@@ -42,6 +45,29 @@ beforeEach(() => {
   resetOrgsDirectoryCache();
 });
 afterEach(() => vi.useRealTimers());
+
+describe('authority call deadline', () => {
+  it('derives the deadline from the STS attempt and Web POST timeouts', () => {
+    expect(AUTHORITY_CALL_DEADLINE_MS).toBe(
+      WORKER_ATTEMPT_TIMEOUT_MS + WEB_POST_DEFAULT_TIMEOUT_MS
+    );
+    expect(AUTHORITY_CALL_DEADLINE_MS).toBe(18_000);
+  });
+
+  it('follows the timeout constants instead of a hardcoded literal', async () => {
+    vi.resetModules();
+    vi.doMock('@kilocode/worker-utils/sts-sender', () => ({ WORKER_ATTEMPT_TIMEOUT_MS: 111 }));
+    vi.doMock('../../src/web-internal', () => ({ WEB_POST_DEFAULT_TIMEOUT_MS: 222 }));
+    try {
+      const ports = await import('../../src/sso-authority/ports');
+      expect(ports.AUTHORITY_CALL_DEADLINE_MS).toBe(333);
+    } finally {
+      vi.doUnmock('@kilocode/worker-utils/sts-sender');
+      vi.doUnmock('../../src/web-internal');
+      vi.resetModules();
+    }
+  });
+});
 
 describe('memoizeSsoAuthority', () => {
   it('refuses a first read that failed, and does not cache the failure', async () => {

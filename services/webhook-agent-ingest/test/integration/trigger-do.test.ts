@@ -3411,4 +3411,76 @@ describe('scheduled trigger alarm state', () => {
     expect(after.alarmRetry).toBe(true);
     expect((await stub.getConfig())?.nextScheduledAt).toBeNull();
   });
+
+  it('does not restore a cleared schedule when an in-flight alarm resumes after deactivation', async () => {
+    const stub = await configuredScheduledTrigger('deactivate-during-alarm');
+    const started = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    const sendSpy = vi
+      .spyOn(env.WEBHOOK_DELIVERY_QUEUE, 'send')
+      .mockImplementationOnce(async () => {
+        started.resolve();
+        await gate.promise;
+      });
+    try {
+      await runInDurableObject(stub, async instance => {
+        const alarmPromise = instance.alarm();
+        await started.promise;
+        await instance.updateConfig({ isActive: false });
+        gate.resolve();
+        await alarmPromise;
+      });
+    } finally {
+      gate.resolve();
+      sendSpy.mockRestore();
+    }
+
+    const after = await readStoredSchedule(stub);
+    expect(after.nextScheduledAt).toBeNull();
+    expect(after.alarm).toBeNull();
+    expect(after.alarmRetry).toBeUndefined();
+    const config = await stub.getConfig();
+    expect(config?.isActive).toBe(false);
+    expect(config?.lastScheduledAt).toBeNull();
+  });
+
+  it('keeps a newer reschedule when an in-flight alarm resumes with the old cron', async () => {
+    const stub = await configuredScheduledTrigger('reschedule-during-alarm');
+    const started = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    const sendSpy = vi
+      .spyOn(env.WEBHOOK_DELIVERY_QUEUE, 'send')
+      .mockImplementationOnce(async () => {
+        started.resolve();
+        await gate.promise;
+      });
+    try {
+      const rescheduled = await runInDurableObject(stub, async (instance, state) => {
+        const alarmPromise = instance.alarm();
+        await started.promise;
+        await instance.updateConfig({ cronExpression: '0 4 * * *' });
+        const schedule = {
+          nextScheduledAt: drizzle(state.storage)
+            .select({ nextScheduledAt: triggerConfig.next_scheduled_at })
+            .from(triggerConfig)
+            .get()?.nextScheduledAt,
+          alarm: await state.storage.getAlarm(),
+        };
+        gate.resolve();
+        await alarmPromise;
+        return schedule;
+      });
+
+      if (!rescheduled.nextScheduledAt) throw new Error('Expected a rescheduled occurrence');
+      const rescheduledTime = new Date(rescheduled.nextScheduledAt);
+      expect(rescheduledTime.getUTCHours()).toBe(4);
+      expect(rescheduledTime.getUTCMinutes()).toBe(0);
+      const after = await readStoredSchedule(stub);
+      expect(after).toEqual(rescheduled);
+      expect((await stub.getConfig())?.lastScheduledAt).toBeNull();
+    } finally {
+      gate.resolve();
+      sendSpy.mockRestore();
+    }
+  });
 });

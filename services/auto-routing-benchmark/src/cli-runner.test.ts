@@ -74,7 +74,7 @@ describe('parseContainerRunResponse token usage', () => {
       'candidate/model'
     );
     expect(result).toMatchObject({
-      inputTokens: 11,
+      inputTokens: 33,
       cachedInputTokens: 22,
       outputTokens: 33,
       reasoningTokens: 44,

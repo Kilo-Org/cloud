@@ -1,4 +1,5 @@
 import * as z from 'zod';
+import { isValidTokenCount, normalizeInputTokenUsage } from './token-usage';
 
 /**
  * What the measured turn did with tools. Only events of the run itself count: a continuation
@@ -49,7 +50,7 @@ type LooseEvent = {
     reason?: unknown;
     tokens?: {
       input?: unknown;
-      cache?: { read?: unknown };
+      cache?: { read?: unknown; write?: unknown };
       output?: unknown;
       reasoning?: unknown;
     };
@@ -81,7 +82,7 @@ function isCost(value: unknown): value is number {
 }
 
 function readTokenCount(value: unknown): number | null {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
+  return isValidTokenCount(value) ? value : null;
 }
 
 function readNotFoundModel(evt: LooseEvent): string | null {
@@ -151,12 +152,17 @@ export function parseKiloRunEvents(lines: string[]): ParsedKiloRun {
       const cost = readCost(evt);
       if (cost !== null) costUsd = (costUsd ?? 0) + cost;
       const tokens = evt.part?.tokens;
-      const input = readTokenCount(tokens?.input);
-      const cachedInput = readTokenCount(tokens?.cache?.read);
+      const normalizedInput = normalizeInputTokenUsage({
+        input: readTokenCount(tokens?.input),
+        cacheRead: readTokenCount(tokens?.cache?.read),
+        cacheWrite: readTokenCount(tokens?.cache?.write),
+      });
       const output = readTokenCount(tokens?.output);
       const reasoning = readTokenCount(tokens?.reasoning);
-      if (input !== null) inputTokens = (inputTokens ?? 0) + input;
-      if (cachedInput !== null) cachedInputTokens = (cachedInputTokens ?? 0) + cachedInput;
+      if (normalizedInput.inputTokens !== null)
+        inputTokens = (inputTokens ?? 0) + normalizedInput.inputTokens;
+      if (normalizedInput.cachedInputTokens !== null)
+        cachedInputTokens = (cachedInputTokens ?? 0) + normalizedInput.cachedInputTokens;
       if (output !== null) outputTokens = (outputTokens ?? 0) + output;
       if (reasoning !== null) reasoningTokens = (reasoningTokens ?? 0) + reasoning;
       const reason = evt.part?.reason;

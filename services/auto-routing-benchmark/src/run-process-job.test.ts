@@ -4100,7 +4100,7 @@ describe('processJob — scheduler waits and paid-call safety', () => {
       env.BENCH_DB,
       expect.objectContaining({
         cost_usd: 0.03,
-        input_tokens: 400,
+        input_tokens: 450,
         cached_input_tokens: 50,
         output_tokens: 60,
         reasoning_tokens: 5,

@@ -6,21 +6,39 @@ function sse(type: string, payload: Record<string, unknown>): string {
 }
 
 describe('probe reply parser — usage counts', () => {
-  it.each([-100, 1.5])('takes no usage from an event reporting %s tokens', tokens => {
-    const reply = parseProbeStream(
-      'responses',
-      sse('response.completed', {
-        response: {
-          id: 'resp_1',
-          status: 'completed',
-          output: [],
-          usage: { input_tokens: tokens, output_tokens: 8, cost: 0.001 },
-        },
-      })
-    );
-    expect(reply.inputTokens).toBeNull();
-    expect(reply.outputTokens).toBeNull();
-    expect(reply.costUsd).toBeNull();
+  it.each([-100, 1.5, Number.MAX_SAFE_INTEGER + 2])(
+    'takes no usage from an event reporting %s tokens',
+    tokens => {
+      const reply = parseProbeStream(
+        'responses',
+        sse('response.completed', {
+          response: {
+            id: 'resp_1',
+            status: 'completed',
+            output: [],
+            usage: { input_tokens: tokens, output_tokens: 8, cost: 0.001 },
+          },
+        })
+      );
+      expect(reply.inputTokens).toBeNull();
+      expect(reply.outputTokens).toBeNull();
+      expect(reply.costUsd).toBeNull();
+    }
+  );
+
+  it('counts uncached input plus cache read and cache write as total input', () => {
+    const stream = sse('message_delta', {
+      delta: { stop_reason: 'end_turn' },
+      usage: {
+        input_tokens: 2,
+        cache_read_input_tokens: 30,
+        cache_creation_input_tokens: 40,
+        output_tokens: 5,
+      },
+    });
+    const reply = parseProbeStream('anthropic', stream);
+    expect(reply.inputTokens).toBe(72);
+    expect(reply.cachedInputTokens).toBe(30);
   });
 });
 

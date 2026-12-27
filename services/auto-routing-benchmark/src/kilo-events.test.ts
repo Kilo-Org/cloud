@@ -2,20 +2,20 @@ import { describe, expect, it } from 'vitest';
 import { parseKiloRunEvents } from './kilo-events';
 
 describe('parseKiloRunEvents', () => {
-  it('sums each token category across both step-finish spellings without overlapping categories', () => {
+  it('sums token categories across step-finish spellings with cached reads inside input', () => {
     const result = parseKiloRunEvents([
       JSON.stringify({
         type: 'step_finish',
-        part: { tokens: { input: 10, cache: { read: 30 }, output: 4, reasoning: 8 } },
+        part: { tokens: { input: 10, cache: { read: 30, write: 20 }, output: 4, reasoning: 8 } },
       }),
       JSON.stringify({
         type: 'step-finish',
-        part: { tokens: { input: 5, cache: { read: 0 }, output: 2 } },
+        part: { tokens: { input: 5, cache: { read: 0, write: 0 }, output: 2 } },
       }),
       JSON.stringify({ type: 'text', part: { tokens: { input: 999 } } }),
     ]);
     expect(result).toMatchObject({
-      inputTokens: 15,
+      inputTokens: 65,
       cachedInputTokens: 30,
       outputTokens: 6,
       reasoningTokens: 8,
@@ -33,7 +33,14 @@ describe('parseKiloRunEvents', () => {
       parseKiloRunEvents([
         JSON.stringify({
           type: 'step_finish',
-          part: { tokens: { input: 0, cache: { read: '4' }, output: -1, reasoning: 0.5 } },
+          part: {
+            tokens: {
+              input: 0,
+              cache: { read: '4', write: Number.MAX_SAFE_INTEGER + 2 },
+              output: -1,
+              reasoning: 0.5,
+            },
+          },
         }),
       ])
     ).toMatchObject({
@@ -41,6 +48,17 @@ describe('parseKiloRunEvents', () => {
       cachedInputTokens: null,
       outputTokens: null,
       reasoningTokens: null,
+    });
+    expect(
+      parseKiloRunEvents([
+        JSON.stringify({
+          type: 'step_finish',
+          part: { tokens: { cache: { read: 1.5, write: -2 } } },
+        }),
+      ])
+    ).toMatchObject({
+      inputTokens: null,
+      cachedInputTokens: null,
     });
   });
 

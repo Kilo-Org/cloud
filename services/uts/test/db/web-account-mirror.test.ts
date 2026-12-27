@@ -2002,3 +2002,80 @@ it('migrates an existing non-SSO account to required WorkOS SSO in one snapshot 
   ).toMatchObject({ outcome: 'imported' });
   expect(connectionCalls).toBe(1);
 });
+
+async function insertMirrorAccount(
+  id: string,
+  imported: boolean,
+  version: number | null
+): Promise<void> {
+  await owner.query(
+    `insert into uts.accounts
+       (id, primary_email, imported_at, credential_import_version, status_version, email_version)
+     values ($1, $2, $3, $4, $5, $5)`,
+    [id, `${randomUUID()}@example.com`, imported ? new Date() : null, version, version ?? 0]
+  );
+}
+
+async function attemptMirrorVersion(subject: string, version: number): Promise<string> {
+  const importer = await db.connect('uts_import');
+  try {
+    await importer.query('BEGIN');
+    await importer.query(
+      `insert into uts.web_account_mirrors (subject, source_version, snapshot_hash, deleted)
+       values ($1, $2, $3, false)`,
+      [subject, version, Buffer.alloc(32)]
+    );
+    try {
+      await importer.query('update uts.accounts set credential_import_version = $1 where id = $2', [
+        version,
+        subject,
+      ]);
+    } catch (error) {
+      await importer.query('ROLLBACK');
+      if (error && typeof error === 'object' && 'code' in error && typeof error.code === 'string') {
+        return error.code;
+      }
+      throw error;
+    }
+    await importer.query('COMMIT');
+    return 'updated';
+  } finally {
+    await importer.query('ROLLBACK').catch(() => {});
+    await importer.end();
+  }
+}
+
+it('keeps credential import versions unchanged for accounts that are not imported from Web', async () => {
+  const cases = [
+    { id: `uts_${randomUUID()}`, imported: false, version: null },
+    { id: `bot-internal-${randomUUID()}`, imported: false, version: null },
+    { id: randomUUID(), imported: true, version: null },
+    { id: randomUUID(), imported: false, version: 50 },
+  ];
+  for (const testCase of cases) {
+    await insertMirrorAccount(testCase.id, testCase.imported, testCase.version);
+    const nextVersion = (testCase.version ?? 0) + 100;
+    expect(await attemptMirrorVersion(testCase.id, nextVersion)).toBe('23514');
+    expect(
+      (
+        await owner.query('select credential_import_version from uts.accounts where id = $1', [
+          testCase.id,
+        ])
+      ).rows
+    ).toEqual([
+      {
+        credential_import_version: testCase.version === null ? null : BigInt(testCase.version),
+      },
+    ]);
+  }
+});
+
+it('advances credential import versions for imported Web accounts with a mirror receipt', async () => {
+  const id = randomUUID();
+  await insertMirrorAccount(id, true, 10);
+  expect(await attemptMirrorVersion(id, 11)).toBe('updated');
+  expect(
+    (await owner.query('select credential_import_version from uts.accounts where id = $1', [id]))
+      .rows
+  ).toEqual([{ credential_import_version: 11n }]);
+});

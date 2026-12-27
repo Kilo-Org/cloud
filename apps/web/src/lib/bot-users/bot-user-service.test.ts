@@ -36,10 +36,11 @@ import {
   ensureInternalBotUser,
   getBotUserStatusesForOrgs,
   InternalBotUnusableError,
+  listInternalBotUsersQuery,
 } from './bot-user-service';
 import { internalBotAccountIssue } from './eligibility';
 import { generateBotUserId } from './types';
-import { internalBotUserEmail } from '@kilocode/uts-contracts';
+import { INTERNAL_BOT_USER_ID_PREFIX, internalBotUserEmail } from '@kilocode/uts-contracts';
 
 async function membershipsOf(userId: string) {
   return db
@@ -566,6 +567,15 @@ describe('ensureBotUserForOrg', () => {
       `Cannot use blocked bot user ${botId}`
     );
     expect(await membershipsOf(botId)).toHaveLength(0);
+  });
+});
+
+describe('listInternalBotUsersQuery', () => {
+  it('compiles the literal prefix predicate that matches the partial index', () => {
+    const query = listInternalBotUsersQuery().toSQL();
+
+    expect(query.params).toEqual([]);
+    expect(query.sql).toContain(`"kilocode_users"."id" LIKE '${INTERNAL_BOT_USER_ID_PREFIX}%'`);
   });
 });
 

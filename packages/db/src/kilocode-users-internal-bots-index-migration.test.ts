@@ -16,30 +16,23 @@ import {
 } from './__tests__/migration-test-helpers';
 import * as schema from './schema';
 
+function readInternalBotUserIdPrefix(): string {
+  const source = fs.readFileSync(
+    path.join(__dirname, '../../uts-contracts/src/bot-identities.ts'),
+    'utf-8'
+  );
+  const match = source.match(/export const INTERNAL_BOT_USER_ID_PREFIX = '([^']+)';/);
+  if (!match?.[1]) throw new Error('missing INTERNAL_BOT_USER_ID_PREFIX');
+  return match[1];
+}
+
+const INTERNAL_BOT_USER_ID_PREFIX = readInternalBotUserIdPrefix();
 const MIGRATION_TAG = '0595_kilocode_users_internal_bots_index';
 const INDEX_NAME = 'IDX_kilocode_users_internal_bots';
-const INDEX_WHERE = `"kilocode_users"."id" LIKE 'bot-internal-%'`;
+const INDEX_WHERE = `"kilocode_users"."id" LIKE '${INTERNAL_BOT_USER_ID_PREFIX}%'`;
 const PREVIOUS_TAG = '0594_cli_sessions_user_created_index';
 const PREVIOUS_SNAPSHOT_ID = '00000000-0000-4000-8000-000000000594';
 const SNAPSHOT_ID = '00000000-0000-4000-8000-000000000595';
-
-/**
- * Deterministic structural work model for the internal bot listing. Without
- * the partial index PostgreSQL sequentially scans every user row. With the
- * partial index it probes the index and reads only the matching bot rows.
- */
-function internalBotListingWork(options: {
-  indexed: boolean;
-  totalUsers: number;
-  matchingBots: number;
-}): { scannedRows: number; rowsFetched: number } {
-  const { indexed, totalUsers, matchingBots } = options;
-  const indexProbeRows = indexed ? Math.ceil(Math.log2(totalUsers + 1)) : totalUsers;
-  return {
-    scannedRows: indexed ? indexProbeRows + matchingBots : totalUsers,
-    rowsFetched: matchingBots,
-  };
-}
 
 function readBotUserServiceSource(): string {
   return fs.readFileSync(
@@ -123,16 +116,5 @@ describe('kilocode_users internal bots partial index', () => {
     const source = readBotUserServiceSource();
     expect(source).toContain("LIKE ${sql.raw(`'${INTERNAL_BOT_USER_ID_PREFIX}%'`)}");
     expect(source).not.toMatch(/\blike\s*\(\s*kilocode_users\.id/);
-  });
-
-  it('scans only matching internal bot rows with the partial index', () => {
-    const input = { totalUsers: 200_000, matchingBots: 25 };
-    const before = internalBotListingWork({ ...input, indexed: false });
-    const after = internalBotListingWork({ ...input, indexed: true });
-
-    expect(before).toEqual({ scannedRows: 200_000, rowsFetched: 25 });
-    expect(after.rowsFetched).toBe(25);
-    expect(after.scannedRows).toBe(25 + Math.ceil(Math.log2(200_001)));
-    expect(after.scannedRows).toBeLessThan(before.scannedRows);
   });
 });

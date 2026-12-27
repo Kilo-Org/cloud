@@ -314,7 +314,7 @@ export async function ensureInternalBotUser(input: {
   return { user, created };
 }
 
-export async function listInternalBotUsers() {
+export function listInternalBotUsersQuery() {
   return db
     .select({
       id: kilocode_users.id,
@@ -333,4 +333,8 @@ export async function listInternalBotUsers() {
     )
     .where(sql`${kilocode_users.id} LIKE ${sql.raw(`'${INTERNAL_BOT_USER_ID_PREFIX}%'`)}`)
     .orderBy(kilocode_users.id);
+}
+
+export async function listInternalBotUsers() {
+  return listInternalBotUsersQuery();
 }

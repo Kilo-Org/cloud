@@ -21,6 +21,7 @@ import { getTenantStub } from '../../src/dos/SessionSyncTenantDO';
 import * as eraseOps from '../../src/dos/session-sync/erase';
 import * as sessionOps from '../../src/dos/session-sync/session';
 import type { Meta } from '../../src/dos/session-sync/session';
+import { initialSummaryFields } from '../../src/dos/session-sync/summary';
 import type { Env } from '../../src/env';
 import type { Principal, SessionStatus, Tenant } from '../../src/protocol';
 import { batch, member, newSessionID, personal, sha256, testEnv } from '../helpers';
@@ -47,16 +48,7 @@ afterEach(() => {
 type Fixture = { sessionID: string; cloudAgentSessionId?: string; title: string };
 
 function summaryFields(title: string, updatedAt: number, deletedAt: number | null) {
-  return {
-    title,
-    status: null,
-    statusUpdatedAt: null,
-    updatedAt,
-    lastActivityAt: updatedAt,
-    cloudAgentSessionId: null,
-    createdOnPlatform: null,
-    deletedAt,
-  };
+  return { ...initialSummaryFields(updatedAt, { title }), deletedAt };
 }
 
 async function hosted(

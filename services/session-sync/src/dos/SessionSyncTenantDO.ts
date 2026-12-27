@@ -26,7 +26,12 @@ import {
   type Tenant,
 } from '../protocol';
 import * as erasure from './session-sync/user-erasure';
-import { toSessionSummary, summaryUpsertInputSchema, target } from './session-sync/summary';
+import {
+  toSessionSummary,
+  toSummaryColumns,
+  summaryUpsertInputSchema,
+  target,
+} from './session-sync/summary';
 
 const inputSchema = z.strictObject({
   tenant: tenantSchema,
@@ -199,30 +204,14 @@ export class SessionSyncTenantDO extends DurableObject<Env> {
       return fail('session_deleted', 'The account was deleted');
     const { principal, sessionID, summary } = parsed.data;
     const tenant = principal.tenant;
+    const set = { ...toSummaryColumns(summary), deleted_at: summary.deletedAt };
     const values = {
       target: target(tenant, sessionID),
       tenant_type: tenant.type,
       tenant_id: tenant.id,
       session_id: sessionID,
       created_at: Date.now(),
-      title: summary.title,
-      status: summary.status,
-      status_updated_at: summary.statusUpdatedAt,
-      updated_at: summary.updatedAt,
-      last_activity_at: summary.lastActivityAt,
-      cloud_agent_session_id: summary.cloudAgentSessionId,
-      created_on_platform: summary.createdOnPlatform,
-      deleted_at: summary.deletedAt,
-    };
-    const set = {
-      title: values.title,
-      status: values.status,
-      status_updated_at: values.status_updated_at,
-      updated_at: values.updated_at,
-      last_activity_at: values.last_activity_at,
-      cloud_agent_session_id: values.cloud_agent_session_id,
-      created_on_platform: values.created_on_platform,
-      deleted_at: values.deleted_at,
+      ...set,
     };
     if (values.deleted_at !== null) {
       this.db

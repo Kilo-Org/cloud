@@ -1,6 +1,10 @@
 import { readFileSync } from 'node:fs';
 import { URL, fileURLToPath } from 'node:url';
-import { UTS_LOGOUT_TOKEN_JWT_TYPE } from '@kilocode/uts-contracts';
+import {
+  UTS_LOGOUT_TOKEN_JWT_TYPE,
+  UTS_OPENID_EMAIL_SCOPE,
+  UTS_OPENID_SCOPE,
+} from '@kilocode/uts-contracts';
 import { SignJWT, generateKeyPair } from 'jose';
 import type pg from 'pg';
 import { describe, expect, it } from 'vitest';
@@ -13,6 +17,7 @@ import {
   type BackchannelLogoutOutboxAccess,
   type ClaimedBackchannelLogout,
   backchannelLogoutBackoffSeconds,
+  enqueueBackchannelLogoutsForFamilies,
   isRetryableBackchannelLogoutFailure,
   pruneBackchannelLogoutOutbox,
   settleBackchannelLogout,
@@ -65,6 +70,32 @@ describe('OIDC OP Back-Channel Logout durable outbox sweeper', () => {
     );
     expect(guardSql).toContain(`interval '${BACKCHANNEL_LOGOUT_RETENTION_DAYS} days'`);
     expect(guardSql).toContain(`interval '${BACKCHANNEL_LOGOUT_MAX_AGE_HOURS} hours'`);
+  });
+
+  it('binds the canonical OIDC scope constants when enqueueing backchannel logouts', async () => {
+    const queries: Array<{ text: string; values: unknown[] }> = [];
+    const client = {
+      query: async (
+        input: string | { text: string; values?: unknown[] },
+        maybeValues?: unknown[]
+      ) => {
+        const text = typeof input === 'string' ? input : input.text;
+        const values = maybeValues ?? (typeof input === 'string' ? [] : [...(input.values ?? [])]);
+        queries.push({ text, values });
+        return { rows: [], fields: [], rowCount: 0, command: 'SELECT' };
+      },
+    };
+    const db = createUtsDb(client as unknown as pg.Client);
+
+    await expect(
+      enqueueBackchannelLogoutsForFamilies(db, ['11111111-1111-4111-8111-111111111111'])
+    ).resolves.toBe(0);
+
+    expect(queries).toHaveLength(1);
+    const { text, values } = queries[0];
+    expect(text).not.toContain('uts:openid');
+    expect(values).toContain(UTS_OPENID_SCOPE);
+    expect(values).toContain(UTS_OPENID_EMAIL_SCOPE);
   });
 
   it('classifies retryable vs permanent failures and computes exponential backoff', () => {

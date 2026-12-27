@@ -1,3 +1,4 @@
+import { UTS_OPENID_EMAIL_SCOPE, UTS_OPENID_SCOPE } from '@kilocode/uts-contracts';
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import { auditClientId, writeAuditEvent } from '../audit/write';
 import { type IdentityStore, type UtsDb, type WaitUntil, withIdentityStore } from '../db/client';
@@ -144,7 +145,7 @@ export async function enqueueBackchannelLogoutsForFamilies(
       and(
         sql`${thirdPartyGrantFamilies.id} = ANY(${sql.param(familyIds)}::uuid[])`,
         isNull(thirdPartyGrantFamilies.serviceAccountId),
-        sql`${thirdPartyGrantFamilies.scopes} && ARRAY['uts:openid', 'uts:openid.email']::text[]`,
+        sql`${thirdPartyGrantFamilies.scopes} && ARRAY[${UTS_OPENID_SCOPE}, ${UTS_OPENID_EMAIL_SCOPE}]::text[]`,
         sql`${thirdPartyClients.document} ? 'backchannel_logout_uri'`
       )
     );

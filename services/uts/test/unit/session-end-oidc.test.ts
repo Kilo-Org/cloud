@@ -1,4 +1,4 @@
-import { UTS_ENDPOINTS } from '@kilocode/uts-contracts';
+import { UTS_ENDPOINTS, UTS_OPENID_EMAIL_SCOPE, UTS_OPENID_SCOPE } from '@kilocode/uts-contracts';
 import { getTableName, type SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -311,6 +311,9 @@ describe('session-end OIDC grant revocation decoupled from backchannel_logout_ur
     expect(liveQuery).toBeDefined();
     expect(liveQuery?.joined).toEqual([]);
     expect(liveQuery?.whereSql).not.toContain('backchannel_logout_uri');
+    expect(liveQuery?.whereSql).not.toContain('uts:openid');
+    expect(liveQuery?.params).toContain(UTS_OPENID_SCOPE);
+    expect(liveQuery?.params).toContain(UTS_OPENID_EMAIL_SCOPE);
 
     expect(mocks.revokeThirdPartyFamilies).toHaveBeenCalledTimes(1);
     const revokedMatch = dialect.sqlToQuery(

@@ -2,6 +2,7 @@ import { UTS_FIRST_PARTY_CLIENTS, type UtsEnvironment } from '@kilocode/uts-cont
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { writeAuditEvent } from '../../audit/write';
 import {
+  denyApprovedDeviceCodes,
   endBrowserSessionsOf,
   endDeviceGrantsOf,
   revokeBackchannelOidcFamiliesForSessions,
@@ -15,9 +16,7 @@ import {
   deviceSessions,
   gatePasses,
   refreshGrants,
-  revocations,
   sandboxGrants,
-  sessionIngestRuntimeParents,
   signInMethods,
   signInPendingSignups,
   thirdPartyGrantFamilies,
@@ -29,10 +28,11 @@ import {
   revokeFirstPartyGrants,
   revokeThirdPartyFamilies,
 } from '../../grants/end';
-import { FeedEntriesSchema, grantFeedExpiry } from '../../revocation/entries';
+import { FeedEntriesSchema } from '../../revocation/entries';
 import { feedPublisher } from '../../revocation/publish';
 import { feedEntriesOfTransaction, verifiedFeedEntries } from '../../revocation/store';
 import { lockSubject } from '../../subjects/authority-locks';
+import { endRuntimeLeases } from '../../subjects/revoke-store';
 import { writeSubjectRevocationCutoff } from '../../subjects/revocation-cutoff';
 import type { Window } from '../../windows';
 import { lockAccount } from '../identity-settlement';
@@ -264,31 +264,16 @@ export async function applyBackchannelLogout(
 
       if (revokedBrowsers.length > 0) {
         const browserIds = revokedBrowsers.map(row => row.id);
-        await tx
-          .update(deviceCodes)
-          .set({
-            status: 'denied',
-            deniedAt: now,
-            approvedAt: null,
-            gatePassId: null,
-            authTime: null,
-            amr: null,
-            selectedSsoConnection: null,
-            selectedSsoOrganization: null,
-            selectedSsoActivation: null,
-          })
-          .where(
-            and(
-              eq(deviceCodes.status, 'approved'),
-              inArray(
-                deviceCodes.gatePassId,
-                tx
-                  .select({ id: gatePasses.id })
-                  .from(gatePasses)
-                  .where(inArray(gatePasses.browserSessionId, browserIds))
-              )
-            )
-          );
+        await denyApprovedDeviceCodes(
+          tx,
+          inArray(
+            deviceCodes.gatePassId,
+            tx
+              .select({ id: gatePasses.id })
+              .from(gatePasses)
+              .where(inArray(gatePasses.browserSessionId, browserIds))
+          )
+        );
 
         if (NATIVE_FIRST_PARTY_CLIENT_IDS.length > 0) {
           await tx
@@ -350,41 +335,11 @@ export async function applyBackchannelLogout(
       // `endDeviceGrantsOf` uses `codeScope = 'first_party'` (filtering out `https://` third-party
       // device codes). Deny any remaining approved third-party device codes for this account too,
       // matching the session-logout branch so no approved device code survives user logout.
-      await tx
-        .update(deviceCodes)
-        .set({
-          status: 'denied',
-          deniedAt: now,
-          approvedAt: null,
-          gatePassId: null,
-          authTime: null,
-          amr: null,
-          selectedSsoConnection: null,
-          selectedSsoOrganization: null,
-          selectedSsoActivation: null,
-        })
-        .where(and(eq(deviceCodes.accountId, accountId), eq(deviceCodes.status, 'approved')));
+      await denyApprovedDeviceCodes(tx, eq(deviceCodes.accountId, accountId));
 
-      // End active session-ingest runtime parents and publish each parent's `runtime_lease` entry
-      // so live runtime tokens cannot keep verifying.
-      const endedParents = await tx
-        .update(sessionIngestRuntimeParents)
-        .set({ endedAt: now })
-        .where(
-          and(
-            eq(sessionIngestRuntimeParents.accountId, accountId),
-            isNull(sessionIngestRuntimeParents.endedAt)
-          )
-        )
-        .returning({ id: sessionIngestRuntimeParents.id });
-      if (endedParents.length !== 0) {
-        await tx.execute(sql`
-          INSERT INTO ${revocations} (kind, subject_id, feed_expires_at)
-          SELECT 'runtime_lease'::uts.revocation_kind, id, ${grantFeedExpiry}
-          FROM unnest(${sql.param(endedParents.map(row => row.id))}::text[]) AS ids(id)
-          ON CONFLICT (kind, subject_id) DO NOTHING
-        `);
-      }
+      // End active session-ingest runtime parents and runtime delegations and publish each lease's
+      // `runtime_lease` entry so live runtime tokens cannot keep verifying.
+      await endRuntimeLeases(tx, accountId);
 
       // Ending an active sandbox grant fires `sandbox_grants_feed_end`, which publishes its
       // `sandbox_grant` feed entry and closes runtime-handle minting and verification.

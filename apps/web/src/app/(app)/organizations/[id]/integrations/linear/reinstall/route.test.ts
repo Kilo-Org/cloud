@@ -29,17 +29,12 @@ const mockedEnsureMemberOrganizationAccess = jest.mocked(ensureMemberOrganizatio
 const mockedRequireActiveSubscriptionOrTrial = jest.mocked(requireActiveSubscriptionOrTrial);
 
 const USER_ID = '00000000-0000-4000-8000-000000000001';
-const ORG_ID = 'org-linear-123';
+const ORG_ID = '11111111-1111-4111-8111-111111111111';
 
-function makeRequest() {
-  return new NextRequest(
-    `https://example.test/organizations/${ORG_ID}/integrations/linear/reinstall`
-  );
-}
-
-async function callReinstall() {
+async function callReinstall(id = ORG_ID) {
   const { GET } = await import('./route');
-  return GET(makeRequest(), { params: Promise.resolve({ id: ORG_ID }) });
+  const path = `/organizations/${encodeURIComponent(id)}/integrations/linear/reinstall`;
+  return GET(new NextRequest(`https://example.test${path}`), { params: Promise.resolve({ id }) });
 }
 
 function enforceRole(role: OrganizationRole) {
@@ -64,6 +59,34 @@ describe('GET /organizations/[id]/integrations/linear/reinstall', () => {
       daysRemaining: 30,
     });
     mockAssertOrganizationSso.mockResolvedValue(undefined);
+  });
+
+  test.each(['../..//evil.example', '../evil.example', 'x'])(
+    'rejects invalid organization ID %s before authentication',
+    async id => {
+      const response = await callReinstall(id);
+
+      expect(response.status).toBe(400);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(response.headers.has('location')).toBe(false);
+      expect(await response.json()).toEqual({ error: 'Invalid organization ID' });
+      expect(mockedGetUserFromAuth).not.toHaveBeenCalled();
+      expect(mockedEnsureMemberOrganizationAccess).not.toHaveBeenCalled();
+    }
+  );
+
+  test('redirects signed-out users to sign in with the reinstall callback', async () => {
+    mockedGetUserFromAuth.mockResolvedValueOnce({ user: null, authFailedResponse: null } as never);
+
+    const response = await callReinstall();
+
+    expect(response.status).toBe(307);
+    const url = new URL(response.headers.get('location') ?? '');
+    expect(url.pathname).toBe('/users/sign_in');
+    expect(url.searchParams.get('callbackPath')).toBe(
+      `/organizations/${ORG_ID}/integrations/linear/reinstall`
+    );
+    expect(mockedEnsureMemberOrganizationAccess).not.toHaveBeenCalled();
   });
 
   test('redirects with error=sso_required when the organization SSO policy denies the session', async () => {

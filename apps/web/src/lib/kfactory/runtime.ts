@@ -4,10 +4,7 @@ import { attachDatabasePool } from '@vercel/functions';
 import { sql } from 'drizzle-orm';
 import { db as cloudDb } from '@kilocode/web-shared/lib/drizzle';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
-import {
-  isConfirmedVercelProduction,
-  isOutsideVercel,
-} from '@kilocode/web-shared/lib/sts-deployment';
+import { isConfirmedVercelProduction } from '@kilocode/web-shared/lib/sts-deployment';
 import { agentSecretEncryption } from '@/lib/cloud-agent/secret-encryption';
 import { canCurrentUserAccessKFactory } from '@/lib/admin/admin-permissions';
 import { kfactoryBlobStore } from './blob';
@@ -61,8 +58,16 @@ import {
 import { manualAssertions } from './transition-schema';
 import type { KFactoryWorkflowDefinition } from './workflows';
 
+function isLocalKFactoryDevelopment() {
+  const runtime = process.env;
+  const hasVercelDeployment = [runtime.VERCEL, runtime.VERCEL_ENV, runtime.VERCEL_TARGET_ENV].some(
+    value => value !== undefined && value !== ''
+  );
+  return !hasVercelDeployment && runtime.NODE_ENV !== 'production';
+}
+
 export function kfactoryEnabled() {
-  return isOutsideVercel(process.env) || isConfirmedVercelProduction(process.env);
+  return isConfirmedVercelProduction(process.env) || isLocalKFactoryDevelopment();
 }
 
 type KFactoryDatabasePool = ReturnType<typeof openKFactoryDatabase> & {

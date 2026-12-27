@@ -147,10 +147,11 @@ a default store, or expose either store to Preview, Development, or the AI gatew
    The affected user must sign in again. Permission changes work even if KFactory storage is down.
 2. With a permitted active admin, check the account menu and `/kfactory`. Admission requires a
    confirmed Production deployment (`VERCEL_ENV` and `VERCEL_TARGET_ENV` both `production`) or
-   local development outside Vercel (all Vercel runtime markers and labels absent); any other
-   non-production label fails closed. There is no environment switch. For an approved synthetic
-   ready version, check `/api/kfactory/instructions/<version-id>` from a browser session returns a
-   private, no-store attachment. Do not record credentials, object URLs or content. The page does not create versions.
+   local development (no Vercel runtime marker or deployment labels are set, and `NODE_ENV` is
+   not `production`); a non-production label or unlabeled production build fails closed. There is
+   no environment switch. For an approved synthetic ready version, check
+   `/api/kfactory/instructions/<version-id>` from a browser session returns a private, no-store
+   attachment. Do not record credentials, object URLs or content. The page does not create versions.
 3. Without permission, including as a Superadmin or former tester, verify the item is hidden and
    direct page, API and download access is not found. Browser routes require a browser session;
    owner-scoped API paths accept browser sessions and personal bearer tokens bound to a verified

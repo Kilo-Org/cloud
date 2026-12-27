@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
+import { AutoRoutingHandoffSection } from '@/components/organization/auto-routing-handoff-section';
 import { ModelAllowList, ProviderAllowList } from '@/components/organization/model-access-lists';
 import { GatewaySettingsSection } from '@/components/organization/providers-gateways-section';
 import { useMetadataLeaveGuard } from '@/components/profiles/use-metadata-leave-guard';
@@ -42,7 +43,7 @@ import {
 import { orgModelAccessFormDraftKey } from '@/lib/persist/drafts';
 import { useFormDraft } from '@/lib/persist/use-form-draft';
 
-type Tab = 'models' | 'providers' | 'gateways';
+type Tab = 'models' | 'providers' | 'gateways' | 'auto-routing';
 
 /** The reason a save is refused, by the refusal `modelAccessSave` returned. */
 const BLOCKING_ISSUE_KEYS = {
@@ -378,7 +379,7 @@ export function ModelAccessForm({
         <View className="gap-3 px-4 pt-3">
           {/* The warning tile marks missing data; the message takes the body
             ink, because the muted neutral fails body-text contrast on it. */}
-          {notice === null ? null : (
+          {notice === null || tab === 'auto-routing' ? null : (
             <View className="flex-row items-center gap-3 rounded-xl border border-warn-tile-border bg-warn-tile-bg px-3 py-2">
               <Text className="flex-1 text-foreground">{notice}</Text>
               <Button
@@ -396,6 +397,10 @@ export function ModelAccessForm({
               { value: 'models' as const, label: t('organizationModelAccess.tabModels') },
               { value: 'providers' as const, label: t('organizationModelAccess.tabProviders') },
               { value: 'gateways' as const, label: t('organizationModelAccess.tabGateways') },
+              {
+                value: 'auto-routing' as const,
+                label: t('organizationModelAccess.autoRouting'),
+              },
             ]}
             value={tab}
             onChange={nextTab => {
@@ -413,37 +418,46 @@ export function ModelAccessForm({
             }}
             accessibilityLabel={t('organization.settingsOnWeb.providersAndModels')}
           />
-          {canEdit ? null : <Text variant="caption">{t('organizationModelAccess.readOnly')}</Text>}
+          {tab === 'auto-routing' || canEdit ? null : (
+            <Text variant="caption">{t('organizationModelAccess.readOnly')}</Text>
+          )}
           {/* The buttons keep their place while the draft is clean, so a save
             that settles never moves the list below them. */}
-          <View className="flex-row items-center gap-2">
-            <View className="min-h-5 flex-1 justify-center">
-              <AccessibleStatus
-                message={statusMessage}
-                tone={feedback.status === 'failed' ? 'error' : 'status'}
-                className="text-sm"
-              />
+          {tab === 'auto-routing' ? null : (
+            <View className="flex-row items-center gap-2">
+              <View className="min-h-5 flex-1 justify-center">
+                <AccessibleStatus
+                  message={statusMessage}
+                  tone={feedback.status === 'failed' ? 'error' : 'status'}
+                  className="text-sm"
+                />
+              </View>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={!dirty || saving}
+                onPress={() => {
+                  clearWhere(() => true);
+                  // Cancel is a deliberate discard: the stored copy goes with the
+                  // screen's, or a language-direction reload would restore exactly
+                  // the edits the person just threw away.
+                  touchedRef.current = true;
+                  formDraft.clear();
+                  setForm(previous => ({ ...previous, draft: previous.baseline }));
+                }}
+              >
+                <Text>{t('common.cancel')}</Text>
+              </Button>
+              <Button
+                size="sm"
+                loading={saving}
+                disabled={cannotSave}
+                onPress={() => void onSave()}
+              >
+                <Text>{t('common.save')}</Text>
+              </Button>
             </View>
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={!dirty || saving}
-              onPress={() => {
-                clearWhere(() => true);
-                // Cancel is a deliberate discard: the stored copy goes with the
-                // screen's, or a language-direction reload would restore exactly
-                // the edits the person just threw away.
-                touchedRef.current = true;
-                formDraft.clear();
-                setForm(previous => ({ ...previous, draft: previous.baseline }));
-              }}
-            >
-              <Text>{t('common.cancel')}</Text>
-            </Button>
-            <Button size="sm" loading={saving} disabled={cannotSave} onPress={() => void onSave()}>
-              <Text>{t('common.save')}</Text>
-            </Button>
-          </View>
+          )}
         </View>
       </View>
 
@@ -491,6 +505,12 @@ export function ModelAccessForm({
           isFetching={gatewayIsFetching}
           canEdit={canEdit}
           onRetry={onRetryGateway}
+        />
+      ) : null}
+      {tab === 'auto-routing' ? (
+        <AutoRoutingHandoffSection
+          organizationId={organizationId}
+          canEditBilling={canManageBilling}
         />
       ) : null}
       {guard.dialog}

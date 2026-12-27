@@ -5245,7 +5245,6 @@
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "Kipengele cha biashara",
-    "enterpriseOnly": "Watoa huduma na modeli wanapatikana kwenye mpango wa Enterprise.",
     "readOnly": "Wamiliki na wasimamizi wa shirika pekee wanaweza kubadilisha mipangilio hii.",
     "loadError": "Watoa huduma na modeli hawakuweza kupakiwa",
     "tabModels": "Modeli",
@@ -5279,7 +5278,15 @@
       "eu": "Umoja wa Ulaya",
       "au": "Australia",
       "jp": "Japani"
-    }
+    },
+    "autoRouting": "Uelekezaji otomatiki",
+    "autoRoutingDescription": "Chagua jinsi Kilo inavyochagua modeli kwa Efficient na Frontier, na udhibiti vipanga njia maalum vya shirika hili.",
+    "autoRoutingReadOnly": "Wamiliki wa shirika, wasimamizi, na wasimamizi wa malipo pekee wanaweza kubadilisha mipangilio ya uelekezaji otomatiki. Unaweza kuziona hapa.",
+    "autoRoutingModeTitle": "Hali ya uelekezaji ya jukwaa",
+    "autoRoutingModeDescription": "Chagua Usahihi bora kwa dola, Usahihi bora, au Nafuu zaidi, au urithi hali ya kila mwanachama.",
+    "customRoutersTitle": "Vipanga njia maalum",
+    "customRoutersDescription": "Elekeza maombi kwenye kundi la modeli unazochagua, pamoja na hali ya kuingia na maendeleo ya kipimo.",
+    "openAutoRouting": "Fungua Uelekezaji otomatiki"
   },
   "settingsSearch": {
     "placeholder": "Utafutaji wa mapendeleo",

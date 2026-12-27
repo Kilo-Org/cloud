@@ -5245,7 +5245,6 @@
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "Korxona xususiyati",
-    "enterpriseOnly": "Provayderlar va modellar Enterprise tarifida mavjud.",
     "readOnly": "Faqat tashkilot egalari va administratorlari bu sozlamalarni o'zgartira oladi.",
     "loadError": "Provayderlar va modellarni yuklab bo'lmadi",
     "tabModels": "Modellar",
@@ -5279,7 +5278,15 @@
       "eu": "Yevropa Ittifoqi",
       "au": "Avstraliya",
       "jp": "Yaponiya"
-    }
+    },
+    "autoRouting": "Avtomatik yo'naltirish",
+    "autoRoutingDescription": "Kilo Efficient va Frontier uchun modellarni qanday tanlashini tanlang va bu tashkilot uchun maxsus yo'naltiruvchilarni boshqaring.",
+    "autoRoutingReadOnly": "Avtomatik yo'naltirish sozlamalarini faqat tashkilot egalari, administratorlari va hisob-kitob menejerlari o'zgartira oladi. Siz ularni bu yerda ko'rishingiz mumkin.",
+    "autoRoutingModeTitle": "Platforma yo'naltirish rejimi",
+    "autoRoutingModeDescription": "Har bir dollar uchun eng yuqori aniqlik, Eng yuqori aniqlik yoki Eng arzonni tanlang yoki har bir a'zoning rejimini meros qilib oling.",
+    "customRoutersTitle": "Maxsus yo'naltiruvchilar",
+    "customRoutersDescription": "Siz tanlagan modellar to'plami bo'ylab so'rovlarni yo'naltiring, kirish holati va benchmark jarayoni bilan.",
+    "openAutoRouting": "Avtomatik yo'naltirishni ochish"
   },
   "settingsSearch": {
     "placeholder": "Sozlamalarni qidirish",

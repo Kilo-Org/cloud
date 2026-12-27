@@ -5433,7 +5433,6 @@
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "Podniková funkcia",
-    "enterpriseOnly": "Poskytovatelia a modely sú dostupné v pláne Enterprise.",
     "readOnly": "Tieto nastavenia môžu meniť iba vlastníci organizácie a správcovia.",
     "loadError": "Poskytovateľov a modely nebolo možné načítať",
     "tabModels": "Modely",
@@ -5467,7 +5466,15 @@
       "eu": "Európska únia",
       "au": "Austrália",
       "jp": "Japonsko"
-    }
+    },
+    "autoRouting": "Automatické smerovanie",
+    "autoRoutingDescription": "Vyberte, ako Kilo vyberá modely pre Efficient a Frontier, a spravujte vlastné smerovače pre túto organizáciu.",
+    "autoRoutingReadOnly": "Nastavenia automatického smerovania môžu meniť iba vlastníci organizácie, správcovia a správcovia fakturácie. Tu si ich môžete zobraziť.",
+    "autoRoutingModeTitle": "Režim smerovania platformy",
+    "autoRoutingModeDescription": "Vyberte Najlepšia presnosť za dolár, Najlepšia presnosť alebo Najlacnejšie, prípadne zdediť režim každého člena.",
+    "customRoutersTitle": "Vlastné smerovače",
+    "customRoutersDescription": "Smerujte požiadavky naprieč súborom modelov, ktorý si vyberiete, so stavom položiek a priebehom benchmarku.",
+    "openAutoRouting": "Otvoriť Automatické smerovanie"
   },
   "settingsSearch": {
     "placeholder": "Hľadať predvoľby",

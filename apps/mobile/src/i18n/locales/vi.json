@@ -5245,7 +5245,6 @@
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "Tính năng doanh nghiệp",
-    "enterpriseOnly": "Nhà cung cấp và mô hình có sẵn trên gói Enterprise.",
     "readOnly": "Chỉ chủ sở hữu và quản trị viên tổ chức mới có thể thay đổi các cài đặt này.",
     "loadError": "Không thể tải nhà cung cấp và mô hình",
     "tabModels": "Mô hình",
@@ -5279,7 +5278,15 @@
       "eu": "Liên minh châu Âu",
       "au": "Úc",
       "jp": "Nhật Bản"
-    }
+    },
+    "autoRouting": "Định tuyến tự động",
+    "autoRoutingDescription": "Chọn cách Kilo chọn mô hình cho Efficient và Frontier, và quản lý bộ định tuyến tùy chỉnh cho tổ chức này.",
+    "autoRoutingReadOnly": "Chỉ chủ sở hữu, quản trị viên và người quản lý thanh toán của tổ chức mới có thể thay đổi cài đặt định tuyến tự động. Bạn có thể xem tại đây.",
+    "autoRoutingModeTitle": "Chế độ định tuyến của nền tảng",
+    "autoRoutingModeDescription": "Chọn Độ chính xác tốt nhất trên mỗi đô la, Độ chính xác tốt nhất hoặc Rẻ nhất, hoặc kế thừa chế độ của từng thành viên.",
+    "customRoutersTitle": "Bộ định tuyến tùy chỉnh",
+    "customRoutersDescription": "Định tuyến yêu cầu qua một nhóm mô hình bạn chọn, kèm trạng thái từng mục và tiến độ benchmark.",
+    "openAutoRouting": "Mở Định tuyến tự động"
   },
   "settingsSearch": {
     "placeholder": "Tìm tùy chọn",

@@ -5245,7 +5245,6 @@
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "Enterprise-funktsioon",
-    "enterpriseOnly": "Teenusepakkujad ja mudelid on saadaval Enterprise'i paketis.",
     "readOnly": "Neid sätteid saavad muuta ainult organisatsiooni omanikud ja administraatorid.",
     "loadError": "Teenusepakkujaid ja mudeleid ei õnnestunud laadida",
     "tabModels": "Mudelid",
@@ -5279,7 +5278,15 @@
       "eu": "Euroopa Liit",
       "au": "Austraalia",
       "jp": "Jaapan"
-    }
+    },
+    "autoRouting": "Automaatne marsruutimine",
+    "autoRoutingDescription": "Vali, kuidas Kilo valib mudeleid Efficienti ja Frontieri jaoks, ning halda selle organisatsiooni kohandatud marsruutijaid.",
+    "autoRoutingReadOnly": "Automaatse marsruutimise sätteid saavad muuta ainult organisatsiooni omanikud, administraatorid ja arveldushaldurid. Siin saad neid vaadata.",
+    "autoRoutingModeTitle": "Platvormi marsruutimisrežiim",
+    "autoRoutingModeDescription": "Vali parim täpsus dollari kohta, parim täpsus või soodsaim, või päranda iga liikme režiim.",
+    "customRoutersTitle": "Kohandatud marsruutijad",
+    "customRoutersDescription": "Suuna päringud sinu valitud mudelite kogumile, koos kirje oleku ja võrdlustesti edenemisega.",
+    "openAutoRouting": "Ava automaatne marsruutimine"
   },
   "settingsSearch": {
     "placeholder": "Eelistuste otsing",

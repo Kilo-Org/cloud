@@ -5245,7 +5245,6 @@
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "Enterprise-funktion",
-    "enterpriseOnly": "Udbydere og modeller er tilgængelige på Enterprise-planen.",
     "readOnly": "Kun organisationens ejere og administratorer kan ændre disse indstillinger.",
     "loadError": "Udbydere og modeller kunne ikke indlæses",
     "tabModels": "Modeller",
@@ -5279,7 +5278,15 @@
       "eu": "Den Europæiske Union",
       "au": "Australien",
       "jp": "Japan"
-    }
+    },
+    "autoRouting": "Auto-routing",
+    "autoRoutingDescription": "Vælg, hvordan Kilo vælger modeller til Efficient og Frontier, og administrer brugerdefinerede routere for denne organisation.",
+    "autoRoutingReadOnly": "Kun organisationens ejere, administratorer og faktureringsadministratorer kan ændre indstillinger for auto-routing. Du kan se dem her.",
+    "autoRoutingModeTitle": "Platformens routingtilstand",
+    "autoRoutingModeDescription": "Vælg Bedste nøjagtighed pr. dollar, Bedste nøjagtighed eller Billigste, eller nedarv hvert medlems tilstand.",
+    "customRoutersTitle": "Brugerdefinerede routere",
+    "customRoutersDescription": "Diriger anmodninger på tværs af en pulje af modeller, du vælger, med status for indgange og benchmark-fremskridt.",
+    "openAutoRouting": "Åbn Auto-routing"
   },
   "settingsSearch": {
     "placeholder": "Søg efter indstillinger",

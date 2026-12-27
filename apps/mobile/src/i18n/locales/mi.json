@@ -5245,7 +5245,6 @@
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "Āhuatanga umanga nui",
-    "enterpriseOnly": "Ka wātea ngā kaiwhakarato me ngā tauira i te mahere Enterprise.",
     "readOnly": "Ka taea e ngā rangatira me ngā kaiwhakahaere o te whakahaere anake te huri i ēnei tautuhinga.",
     "loadError": "Kāore i taea te uta i ngā kaiwhakarato me ngā tauira",
     "tabModels": "Ngā tauira",
@@ -5279,7 +5278,15 @@
       "eu": "Te Kotahitanga o Ūropi",
       "au": "Ahitereiria",
       "jp": "Hapani"
-    }
+    },
+    "autoRouting": "Arataki aunoa",
+    "autoRoutingDescription": "Kōwhiria te huarahi e whiriwhiri ai a Kilo i ngā tauira mō Efficient me Frontier, ā, whakahaerehia ngā arataki ritenga mō tēnei whakahaere.",
+    "autoRoutingReadOnly": "Ka taea e ngā rangatira, ngā kaiwhakahaere, me ngā kaiwhakahaere pire o te whakahaere anake te huri i ngā tautuhinga arataki aunoa. Ka taea e koe te mātakitaki i konei.",
+    "autoRoutingModeTitle": "Aratau arataki o te paeaho",
+    "autoRoutingModeDescription": "Kōwhiria te Tika Pai mō ia Tāra, te Tika Pai, te Utu Iti Rawa rānei, ka whakamahi rānei i te aratau a ia mema.",
+    "customRoutersTitle": "Ngā arataki ritenga",
+    "customRoutersDescription": "Aratakina ngā tono puta noa i tētahi kohinga tauira e kōwhiria ana e koe, me te tūnga o te urunga me te ahunga whakamua o te inenga tohu.",
+    "openAutoRouting": "Whakatuwhera i te Arataki aunoa"
   },
   "settingsSearch": {
     "placeholder": "Rapua ngā manakohanga",

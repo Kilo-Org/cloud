@@ -3,12 +3,11 @@ import { useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
+import { AutoRoutingHandoffSection } from '@/components/organization/auto-routing-handoff-section';
 import { ModelAccessForm } from '@/components/organization/model-access-form';
 import { OrganizationBoundary } from '@/components/organization/organization-boundary';
-import { EmptyState } from '@/components/empty-state';
 import { QueryError } from '@/components/query-error';
 import { ScreenHeader } from '@/components/screen-header';
-import { Lock } from '@/components/ui/icons';
 import { RowGroup } from '@/components/ui/row-group';
 import { RowSkeleton } from '@/components/ui/row-skeleton';
 import { SEGMENTED_FRAME_HEIGHT_CLASS } from '@/components/ui/segmented-control';
@@ -59,8 +58,10 @@ function ModelAccessSkeleton() {
 /**
  * The organization's providers and models, natively: the model allow/deny
  * policy the web page's Models and Providers tabs edit, plus the gateway
- * settings its Gateways tab owns. The web page's Auto routing tab is not here:
- * its editor reads HTTP endpoints outside the organization router.
+ * settings its Gateways tab owns. Auto routing is a hand-off to the app shell
+ * for every plan: on non-enterprise organizations it replaces the old
+ * enterprise-only empty state, and on enterprise organizations it sits beside
+ * the existing tabs.
  */
 export function OrganizationProvidersAndModelsScreen() {
   const { t } = useTranslation();
@@ -101,11 +102,9 @@ export function OrganizationProvidersAndModelsScreen() {
     return (
       <View className="flex-1 bg-background">
         <ScreenHeader title={t(TITLE_KEY)} />
-        <EmptyState
-          className="bg-background"
-          icon={Lock}
-          title={t('organizationModelAccess.enterpriseOnlyTitle')}
-          description={t('organizationModelAccess.enterpriseOnly')}
+        <AutoRoutingHandoffSection
+          organizationId={organizationId}
+          canEditBilling={isMoneyRole(role)}
         />
       </View>
     );

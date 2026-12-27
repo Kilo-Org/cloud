@@ -90,6 +90,9 @@ vi.mock('@/components/organization/model-access-lists', () => ({
 vi.mock('@/components/organization/providers-gateways-section', () => ({
   GatewaySettingsSection: 'GatewaySettingsSection',
 }));
+vi.mock('@/components/organization/auto-routing-handoff-section', () => ({
+  AutoRoutingHandoffSection: 'AutoRoutingHandoffSection',
+}));
 // The form's leave guard needs a navigator; this suite asserts the save
 // contract, the refusal copy and the draft rules, so it stubs the guard and
 // ignores the `isDirty` derivation the stub takes no part in.

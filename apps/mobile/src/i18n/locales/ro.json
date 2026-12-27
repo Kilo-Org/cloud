@@ -5339,7 +5339,6 @@
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "Funcție pentru întreprinderi",
-    "enterpriseOnly": "Furnizorii și modelele sunt disponibile în planul Enterprise.",
     "readOnly": "Doar proprietarii și administratorii organizației pot modifica aceste setări.",
     "loadError": "Nu s-au putut încărca furnizorii și modelele.",
     "tabModels": "Modele",
@@ -5373,7 +5372,15 @@
       "eu": "Uniunea Europeană",
       "au": "Australia",
       "jp": "Japonia"
-    }
+    },
+    "autoRouting": "Rutare automată",
+    "autoRoutingDescription": "Alegeți cum selectează Kilo modelele pentru Efficient și Frontier și gestionați ruterele personalizate pentru această organizație.",
+    "autoRoutingReadOnly": "Doar proprietarii, administratorii și managerii de facturare ai organizației pot modifica setările de rutare automată. Le puteți vedea aici.",
+    "autoRoutingModeTitle": "Modul de rutare al platformei",
+    "autoRoutingModeDescription": "Alegeți Cea mai bună precizie pe dolar, Cea mai bună precizie sau Cea mai ieftină, ori moșteniți modul fiecărui membru.",
+    "customRoutersTitle": "Rutere personalizate",
+    "customRoutersDescription": "Direcționați cererile printr-un grup de modele pe care le alegeți, cu starea intrării și progresul benchmark-ului.",
+    "openAutoRouting": "Deschide rutarea automată"
   },
   "settingsSearch": {
     "placeholder": "Căutare preferințe",

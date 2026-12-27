@@ -155,6 +155,38 @@ describe('test-admin-attributions run()', () => {
     expect(new URL(requestUrl).searchParams.has('branch')).toBe(false);
   });
 
+  test.each([
+    ['no arguments', []],
+    ['missing organization_id', ['', 'project-1', 'src/index.ts']],
+    ['missing project_id', ['org-123', '', 'src/index.ts']],
+    ['missing file_path', ['org-123', 'project-1', '']],
+  ] as const)('missing required arguments (%s) exits 1 without fetching', async (_name, args) => {
+    await expect(run(...args)).resolves.toEqual({ exitCode: 1 });
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(consoleErrorSpy).toHaveBeenCalledWith(
+      'Usage: pnpm script:run ai-attribution test-admin-attributions <organization_id> <project_id> <file_path> [branch]'
+    );
+  });
+
+  test.each([
+    ['unset', undefined],
+    ['empty', ''],
+  ])('missing STS token (%s) exits 1 without fetching', async (_name, token) => {
+    if (token === undefined) {
+      delete process.env[ENV_KEY];
+    } else {
+      process.env[ENV_KEY] = token;
+    }
+
+    await expect(run(...REQUIRED_ARGS)).resolves.toEqual({ exitCode: 1 });
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(consoleErrorSpy).toHaveBeenCalledWith(
+      'Error: AI_ATTRIBUTION_STS_TOKEN environment variable is not set'
+    );
+  });
+
   test('non-OK response exits 1 after fetching', async () => {
     fetchMock.mockResolvedValue({
       ok: false,

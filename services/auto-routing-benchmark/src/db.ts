@@ -1986,7 +1986,6 @@ export function queuePaidCancellationIntentStatements(
   targets: readonly PaidCaseCancelTarget[],
   now: number = Date.now()
 ): D1PreparedStatement[] {
-  const at = new Date(now).toISOString();
   return targets.map(target =>
     db
       .prepare(
@@ -2013,8 +2012,8 @@ export function queuePaidCancellationIntentStatements(
         target.generation.runId,
         target.generation.token,
         now,
-        at,
-        at,
+        now,
+        now,
         target.key.engineIdentity,
         target.key.model,
         target.key.variant,
@@ -2107,7 +2106,7 @@ export async function listPendingPaidCancellations(
         AND execution.token = cancellation.executor_token
       WHERE cancellation.status = 'pending' AND cancellation.available_at <= ?
         ${predicates.length > 0 ? `AND ${predicates.join(' AND ')}` : ''}
-      ORDER BY cancellation.created_at LIMIT ?`
+      ORDER BY cancellation.available_at, cancellation.created_at LIMIT ?`
     )
     .bind(now, ...scopeBindings, Math.min(Math.max(limit, 1), 32))
     .all<PaidCancellationIntent>();
@@ -2117,18 +2116,19 @@ export async function listPendingPaidCancellations(
 export async function markPaidCancellationDelivered(
   db: D1Database,
   intent: PaidCancellationIntent,
-  error: string | null = null
+  error: string | null = null,
+  now: number = Date.now()
 ): Promise<void> {
   await db
     .prepare(
       `UPDATE paid_benchmark_cancellations
       SET status = 'delivered', delivered_at = ?, updated_at = ?, last_error = ?
       WHERE engine_identity = ? AND model = ? AND variant = ? AND rep = ? AND case_id = ?
-        AND generation = ?`
+        AND generation = ? AND status = 'pending'`
     )
     .bind(
-      Date.now(),
-      new Date().toISOString(),
+      now,
+      now,
       error,
       intent.engine_identity,
       intent.model,
@@ -2157,7 +2157,7 @@ export async function deferPaidCancellation(
     )
     .bind(
       now + delayMs,
-      new Date(now).toISOString(),
+      now,
       error.slice(0, 500),
       intent.engine_identity,
       intent.model,

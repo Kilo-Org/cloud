@@ -11,7 +11,13 @@ import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
 import type { PaidCaseKey, PaidCaseRunRow, PaidCreditOwner } from './paid-case-store';
-import { completePaidCaseStatements } from './db';
+import {
+  completePaidCaseStatements,
+  deferPaidCancellation,
+  listPendingPaidCancellations,
+  markPaidCancellationDelivered,
+  queuePaidCancellationIntentStatements,
+} from './db';
 import { PARKED_REQUESTED_AT } from './db-schema';
 import {
   CASE_INFERENCE_MAX_REQUESTS,
@@ -23,7 +29,6 @@ import {
   admitPaidModelRequestStatements,
   cancelPaidCaseStatements,
   claimPaidBillingOutbox,
-  claimPaidCaseCancellations,
   claimPaidCaseStatements,
   completePaidBenchmarkRequestStatements,
   createPaidBenchmarkQuote,
@@ -35,7 +40,6 @@ import {
   failPaidBillingOutbox,
   failUnreconciledServingPairStatements,
   markPaidBillingOutboxDelivered,
-  markPaidCaseCancellationDelivered,
   markPaidCasesReusedBatchStatements,
   paidCaseClaimOutcome,
   paidCaseEnqueueOutcome,
@@ -2477,12 +2481,14 @@ describe('settlement and cancellation', () => {
     await enqueue(db, 'request-a');
     await claim(db, { runId: 'run-1', token: 'token-1' });
     const run = await caseRun(db);
+    const now = Date.parse('2026-11-20T12:00:00.000Z');
     await db.batch(
       cancelPaidCaseStatements(db, {
         key: key(),
         generation: { runId: 'run-1', token: 'token-1', generation: run.generation },
         reason: 'provider_error',
         transitionId: 'fail-1',
+        now,
       })
     );
     const cancellation = (
@@ -2495,8 +2501,170 @@ describe('settlement and cancellation', () => {
       executor_token: 'token-1',
       generation: run.generation,
       status: 'pending',
+      available_at: now,
+      created_at: now,
+      updated_at: now,
+      delivered_at: null,
     });
-    expect(await claimPaidCaseCancellations(db, { limit: 10 })).toHaveLength(1);
+    const pending = await listPendingPaidCancellations(db, now, 10);
+    expect(pending).toHaveLength(1);
+    expect(pending[0]).toMatchObject({
+      case_id: CASE,
+      executor_run_id: 'run-1',
+      executor_token: 'token-1',
+      attempts: 0,
+    });
+  });
+
+  it('queues cancellation intents with integer epoch-millisecond timestamps', async () => {
+    await seedRequest(db, 'request-a', alice);
+    await enqueue(db, 'request-a');
+    await claim(db, { runId: 'run-1', token: 'token-1' });
+    const run = await caseRun(db);
+    sqlite
+      .prepare(`UPDATE benchmark_case_runs SET status = 'cancelled' WHERE case_id = ?`)
+      .run(CASE);
+    const now = Date.parse('2026-11-20T12:00:00.000Z');
+    await db.batch(
+      queuePaidCancellationIntentStatements(
+        db,
+        [
+          {
+            key: key(),
+            generation: { runId: 'run-1', token: 'token-1', generation: run.generation },
+          },
+        ],
+        now
+      )
+    );
+    const row = sqlite.prepare(`SELECT * FROM paid_benchmark_cancellations`).get() as Record<
+      string,
+      unknown
+    >;
+    expect(row).toMatchObject({
+      status: 'pending',
+      attempts: 0,
+      available_at: now,
+      created_at: now,
+      updated_at: now,
+      delivered_at: null,
+    });
+    expect(Number.isInteger(row.available_at)).toBe(true);
+    expect(Number.isInteger(row.created_at)).toBe(true);
+    expect(Number.isInteger(row.updated_at)).toBe(true);
+  });
+
+  it('delivers only pending cancellation intents and records the outcome', async () => {
+    await seedRequest(db, 'request-a', alice);
+    await enqueue(db, 'request-a');
+    await claim(db, { runId: 'run-1', token: 'token-1' });
+    const run = await caseRun(db);
+    const queuedAt = Date.parse('2026-11-20T12:00:00.000Z');
+    await db.batch(
+      cancelPaidCaseStatements(db, {
+        key: key(),
+        generation: { runId: 'run-1', token: 'token-1', generation: run.generation },
+        reason: 'provider_error',
+        transitionId: 'fail-1',
+        now: queuedAt,
+      })
+    );
+    const [intent] = await listPendingPaidCancellations(db, queuedAt, 10);
+    if (!intent) throw new Error('expected a pending cancellation intent');
+
+    const deliveredAt = queuedAt + 5_000;
+    await markPaidCancellationDelivered(db, intent, 'nothing_live', deliveredAt);
+    const delivered = sqlite.prepare(`SELECT * FROM paid_benchmark_cancellations`).get() as Record<
+      string,
+      unknown
+    >;
+    expect(delivered).toMatchObject({
+      status: 'delivered',
+      delivered_at: deliveredAt,
+      updated_at: deliveredAt,
+      last_error: 'nothing_live',
+    });
+    expect(Number.isInteger(delivered.delivered_at)).toBe(true);
+    expect(Number.isInteger(delivered.updated_at)).toBe(true);
+    expect(await listPendingPaidCancellations(db, deliveredAt + 10_000, 10)).toEqual([]);
+
+    // A delivery retirement only applies to pending rows; a delivered row keeps its outcome.
+    await markPaidCancellationDelivered(db, intent, 'abandoned: late', deliveredAt + 1_000);
+    const unchanged = sqlite.prepare(`SELECT * FROM paid_benchmark_cancellations`).get() as Record<
+      string,
+      unknown
+    >;
+    expect(unchanged).toMatchObject({
+      status: 'delivered',
+      delivered_at: deliveredAt,
+      updated_at: deliveredAt,
+      last_error: 'nothing_live',
+    });
+  });
+
+  it('defers pending cancellations with bounded exponential backoff', async () => {
+    await seedRequest(db, 'request-a', alice);
+    await enqueue(db, 'request-a');
+    await claim(db, { runId: 'run-1', token: 'token-1' });
+    const run = await caseRun(db);
+    const queuedAt = Date.parse('2026-11-20T12:00:00.000Z');
+    await db.batch(
+      cancelPaidCaseStatements(db, {
+        key: key(),
+        generation: { runId: 'run-1', token: 'token-1', generation: run.generation },
+        reason: 'provider_error',
+        transitionId: 'fail-1',
+        now: queuedAt,
+      })
+    );
+    const [intent] = await listPendingPaidCancellations(db, queuedAt, 10);
+    if (!intent) throw new Error('expected a pending cancellation intent');
+
+    const firstAt = queuedAt + 1_000;
+    await deferPaidCancellation(db, intent, 'container unreachable', firstAt);
+    let row = sqlite.prepare(`SELECT * FROM paid_benchmark_cancellations`).get() as Record<
+      string,
+      unknown
+    >;
+    expect(row).toMatchObject({
+      status: 'pending',
+      attempts: 1,
+      available_at: firstAt + 15_000,
+      updated_at: firstAt,
+      last_error: 'container unreachable',
+    });
+    expect(Number.isInteger(row.available_at)).toBe(true);
+    expect(Number.isInteger(row.updated_at)).toBe(true);
+    expect(await listPendingPaidCancellations(db, firstAt + 14_999, 10)).toEqual([]);
+    const retry = await listPendingPaidCancellations(db, firstAt + 15_000, 10);
+    expect(retry).toHaveLength(1);
+    expect(retry[0]?.attempts).toBe(1);
+
+    sqlite.prepare(`UPDATE paid_benchmark_cancellations SET attempts = 4`).run();
+    const fifthAt = firstAt + 100_000;
+    await deferPaidCancellation(db, { ...intent, attempts: 4 }, 'still unreachable', fifthAt);
+    row = sqlite.prepare(`SELECT * FROM paid_benchmark_cancellations`).get() as Record<
+      string,
+      unknown
+    >;
+    expect(row).toMatchObject({
+      attempts: 5,
+      available_at: fifthAt + 240_000,
+      updated_at: fifthAt,
+    });
+
+    sqlite.prepare(`UPDATE paid_benchmark_cancellations SET attempts = 5`).run();
+    const sixthAt = fifthAt + 300_000;
+    await deferPaidCancellation(db, { ...intent, attempts: 5 }, 'capped', sixthAt);
+    row = sqlite.prepare(`SELECT * FROM paid_benchmark_cancellations`).get() as Record<
+      string,
+      unknown
+    >;
+    expect(row).toMatchObject({
+      attempts: 6,
+      available_at: sixthAt + 240_000,
+      updated_at: sixthAt,
+    });
   });
 
   it('cancels a case only when its last voluntary payer leaves', async () => {
@@ -3824,7 +3992,19 @@ describe('coverage generation participation', () => {
         transitionId: `stop-${requestId}`,
       })
     );
-    await markPaidCaseCancellationDelivered(db, { key: key(), generation });
+    await markPaidCancellationDelivered(db, {
+      engine_identity: ENGINE,
+      model: MODEL,
+      variant: '',
+      rep: 0,
+      case_id: CASE,
+      generation,
+      executor_run_id: 'run-1',
+      executor_token: 'token-1',
+      attempts: 0,
+      slot: 1,
+      attempt_started_at: null,
+    });
   }
 
   it("never reports a reclaimed generation's Kilo cover on the old paused request", async () => {

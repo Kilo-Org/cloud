@@ -41,7 +41,6 @@ import {
   type PaidBenchmarkRequestRowStatus,
   type PaidBillingOutboxKind,
   type PaidBillingOutboxStatus,
-  type PaidCaseCancellationStatus,
   type PaidCasePayerStatus,
   type PaidCaseRunRowStatus,
   type PaidModelRequestState,
@@ -237,24 +236,6 @@ export type PaidBillingOutboxRow = {
   owner_id: string;
   amount_microdollars: number;
   status: PaidBillingOutboxStatus;
-  attempts: number;
-  available_at: number;
-  created_at: number;
-  updated_at: number;
-  delivered_at: number | null;
-  last_error: string | null;
-};
-
-export type PaidCaseCancellationRow = {
-  engine_identity: string;
-  model: string;
-  variant: string;
-  rep: number;
-  case_id: string;
-  generation: number;
-  executor_run_id: string;
-  executor_token: string;
-  status: PaidCaseCancellationStatus;
   attempts: number;
   available_at: number;
   created_at: number;
@@ -5127,57 +5108,5 @@ export async function failPaidBillingOutbox(
       WHERE id = ?4 AND status = 'pending'`
     )
     .bind(input.resetOnReasonChange === true ? 1 : 0, error, nowMs, input.id)
-    .run();
-}
-
-// ---------------------------------------------------------------------------
-// Cancellation intents
-// ---------------------------------------------------------------------------
-
-/** Pending cancellations in retry order; a cancelled generation keeps retrying. */
-export async function claimPaidCaseCancellations(
-  db: D1Database,
-  input: { limit: number; now?: number }
-): Promise<PaidCaseCancellationRow[]> {
-  const rows = await db
-    .prepare(
-      `SELECT * FROM paid_benchmark_cancellations
-      WHERE status = 'pending' AND available_at <= ?
-      ORDER BY available_at, created_at LIMIT ?`
-    )
-    .bind(input.now ?? Date.now(), Math.min(Math.max(input.limit, 1), 200))
-    .all<PaidCaseCancellationRow>();
-  return rows.results;
-}
-
-export async function markPaidCaseCancellationDelivered(
-  db: D1Database,
-  input: { key: PaidCaseKey; generation: number; now?: number }
-): Promise<void> {
-  const nowMs = input.now ?? Date.now();
-  await db
-    .prepare(
-      `UPDATE paid_benchmark_cancellations
-      SET status = 'delivered', delivered_at = ?, updated_at = ?, last_error = NULL
-      WHERE ${caseKeyPredicate()} AND generation = ? AND status = 'pending'`
-    )
-    .bind(nowMs, nowMs, ...keyParams(input.key), input.generation)
-    .run();
-}
-
-export async function failPaidCaseCancellation(
-  db: D1Database,
-  input: { key: PaidCaseKey; generation: number; error: string; now?: number }
-): Promise<void> {
-  const nowMs = input.now ?? Date.now();
-  await db
-    .prepare(
-      `UPDATE paid_benchmark_cancellations
-      SET attempts = attempts + 1,
-        available_at = ? + MIN(900000, 30000 * (1 << MIN(attempts, 5))),
-        last_error = ?, updated_at = ?
-      WHERE ${caseKeyPredicate()} AND generation = ? AND status = 'pending'`
-    )
-    .bind(nowMs, input.error.slice(0, 500), nowMs, ...keyParams(input.key), input.generation)
     .run();
 }

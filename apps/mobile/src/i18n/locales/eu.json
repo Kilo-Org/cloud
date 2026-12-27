@@ -4974,7 +4974,8 @@
       "unassignedMember": "Esleitu gabea",
       "page": "{{page}}. orria · Gehienez 100 errenkada",
       "previous": "Aurrekoa",
-      "next": "Hurrengoa"
+      "next": "Hurrengoa",
+      "selectOneOrg": "Hautatu erakunde bat bere konputazio-gastuak ikusteko."
     },
     "filters": {
       "title": "Iragazi erabilera",
@@ -5013,6 +5014,15 @@
       "csvCost": "Kostua (USD)",
       "rowSummary": "{{requests}} eskaera · {{tokens}}",
       "emptyTitle": "Ez dago erabilera-daturik"
+    },
+    "scope": {
+      "title": "Eremua",
+      "allUsage": "Erabilera guztia",
+      "myUsage": "Nire erabilera",
+      "allOrganizations": "Erakunde guztiak",
+      "myUsageNotice": "{{organization}} erakundean Nire erabilera ikusten ari zara.",
+      "thisOrganization": "erakunde hau",
+      "viewOrgWide": "Ikusi erakunde osoaren erabilera"
     }
   },
   "integrations": {

@@ -21,9 +21,9 @@ import {
 } from '@kilocode/worker-utils/cloud-agent-session-sync';
 import { KILO_API_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import {
-  LEGACY_DEVICE_SESSION_LIFETIMES_SECONDS,
-  isKiloCredentialExchangeEligible,
+  classifyKiloDelegationCredential,
   verifyKiloTokenForPolicy,
+  type KiloDelegationCredentialFailureReason,
 } from '@kilocode/worker-utils/kilo-token-policy';
 import { organizationAccessQuery } from '@kilocode/worker-utils/organization-membership';
 import {
@@ -123,30 +123,6 @@ const MAX_EXCHANGE_BODY_BYTES = 1024;
 const MAX_EXCHANGE_ORIGIN_PROOF_LENGTH = 128;
 /** Only issue-time checks tolerate skew; expiration remains a hard deadline. */
 export const AUTH_CLOCK_SKEW_SECONDS = 5;
-
-const LEGACY_CLAIMS: Record<string, true> = {
-  version: true,
-  kiloUserId: true,
-  apiTokenPepper: true,
-  env: true,
-  iat: true,
-  exp: true,
-  deviceAuthRequestCode: true,
-  deviceSessionId: true,
-};
-
-const MODERN_CLAIMS: Record<string, true> = {
-  version: true,
-  kiloUserId: true,
-  apiTokenPepper: true,
-  env: true,
-  aud: true,
-  iat: true,
-  exp: true,
-  tokenPurpose: true,
-  credentialExchange: true,
-  deviceSessionId: true,
-};
 
 const numericDate = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const grantLocalSessionSync = z.enum([...ORGANIZATION_LOCAL_SESSION_SYNC_POLICIES, 'unavailable']);
@@ -314,6 +290,22 @@ async function readExchangeBody(request: Request): Promise<ExchangeBody | Respon
   return parsed.data;
 }
 
+function credentialFailure(reason: KiloDelegationCredentialFailureReason): Response {
+  if (reason === 'unverified' || reason === 'expired' || reason === 'missing_device_session') {
+    return invalidCredential();
+  }
+  if (reason === 'missing_pepper') {
+    return unsupportedCredential('Service credentials cannot obtain sync grants');
+  }
+  if (reason === 'unsupported_purpose') {
+    return unsupportedCredential('Delegated credentials cannot obtain sync grants');
+  }
+  if (reason === 'unsupported_legacy') {
+    return unsupportedCredential('Unsupported legacy credential context');
+  }
+  return unsupportedCredential('Restricted credentials cannot obtain sync grants');
+}
+
 /**
  * Accepts a human or device Kilo API credential, mirroring the web resource
  * delegation rules. Delegated workload, internal service, runtime, and other
@@ -329,45 +321,16 @@ async function verifyCredential(
     mode: 'allow-legacy',
   }).catch(() => undefined);
   if (!auth) return invalidCredential();
-  const { claims, claimNames } = auth;
+  const { claims } = auth;
   if (claims.env !== environment) return invalidCredential();
-  if (claims.apiTokenPepper === undefined) {
-    return unsupportedCredential('Service credentials cannot obtain sync grants');
-  }
-
-  if (claims.tokenPurpose !== undefined) {
-    if (claims.tokenPurpose !== 'human-api' && claims.tokenPurpose !== 'device-access') {
-      return unsupportedCredential('Delegated credentials cannot obtain sync grants');
-    }
-    const soleApiAudience =
-      typeof claims.aud === 'string'
-        ? claims.aud === KILO_API_AUDIENCE
-        : claims.aud?.length === 1 && claims.aud[0] === KILO_API_AUDIENCE;
-    if (!soleApiAudience || !claimNames.every(name => MODERN_CLAIMS[name] === true)) {
-      return unsupportedCredential('Restricted credentials cannot obtain sync grants');
-    }
-    if (claims.tokenPurpose === 'device-access' && claims.deviceSessionId === undefined) {
-      return invalidCredential();
-    }
-  } else {
-    if (!claimNames.every(name => LEGACY_CLAIMS[name] === true)) {
-      return unsupportedCredential('Unsupported legacy credential context');
-    }
-    const eligible =
-      claims.deviceSessionId === undefined
-        ? isKiloCredentialExchangeEligible(auth, { legacy: 'five-year-api' })
-        : LEGACY_DEVICE_SESSION_LIFETIMES_SECONDS.some(
-            lifetime => lifetime === claims.exp - claims.iat
-          );
-    if (!eligible) return unsupportedCredential('Unsupported legacy credential context');
-  }
-
+  const classification = classifyKiloDelegationCredential(auth);
+  if (!classification.eligible) return credentialFailure(classification.reason);
   return {
     kind: 'legacy',
     userID: auth.userId,
-    pepper: claims.apiTokenPepper,
+    pepper: claims.apiTokenPepper ?? null,
     expiresAt: claims.exp,
-    deviceSessionID: claims.deviceSessionId,
+    deviceSessionID: classification.deviceSessionId,
   };
 }
 

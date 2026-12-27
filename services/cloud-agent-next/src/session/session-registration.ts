@@ -58,6 +58,7 @@ import {
   recordOperationProgress,
   settleOperation,
   type OutboxEventInput,
+  type SessionOperationIntent,
   type SettleOperationInput,
 } from '@kilocode/db/operation-ledger';
 import type { OperationLedgerRow } from '@kilocode/db/schema';
@@ -443,12 +444,7 @@ export function assertSessionOperationIdentity(
   row: OperationLedgerRow,
   expected: {
     userId: string;
-    intent:
-      | 'create_cloud'
-      | 'create_worktree_chat'
-      | 'create_workspace_session'
-      | 'continue_workspace_session'
-      | 'delete_workspace_session';
+    intent: SessionOperationIntent;
     organizationId?: string | null;
     resourceKey?: string | null;
   }

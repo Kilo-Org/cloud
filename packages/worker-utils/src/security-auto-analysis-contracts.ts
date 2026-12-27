@@ -1,9 +1,10 @@
 import { z } from 'zod';
+import type { SecurityAgentCommandOwner } from '@kilocode/db';
 
 export const MANUAL_ANALYSIS_START_ROUTE_PATH = '/internal/manual-analysis-start';
 export const MANUAL_ANALYSIS_START_SCHEMA_VERSION = 1;
 
-const ManualAnalysisOwnerSchema = z
+export const SecurityReviewOwnerSchema = z
   .object({
     organizationId: z.string().uuid().optional(),
     userId: z.string().min(1).optional(),
@@ -12,11 +13,37 @@ const ManualAnalysisOwnerSchema = z
     message: 'exactly one of organizationId or userId is required',
   });
 
+export type SecurityReviewOwner =
+  | { organizationId: string; userId?: never }
+  | { userId: string; organizationId?: never };
+
+export type SecurityReviewOwnerInput = z.input<typeof SecurityReviewOwnerSchema>;
+
+export function isOrgSecurityOwner(
+  owner: SecurityReviewOwnerInput
+): owner is Extract<SecurityReviewOwner, { organizationId: string }> {
+  return Boolean(owner.organizationId);
+}
+
+export function isUserSecurityOwner(
+  owner: SecurityReviewOwnerInput
+): owner is Extract<SecurityReviewOwner, { userId: string }> {
+  return Boolean(owner.userId) && !owner.organizationId;
+}
+
+export function toSecurityAgentCommandOwner(
+  owner: SecurityReviewOwnerInput
+): SecurityAgentCommandOwner {
+  if (isOrgSecurityOwner(owner)) return { type: 'org', id: owner.organizationId };
+  if (isUserSecurityOwner(owner)) return { type: 'user', id: owner.userId };
+  throw new Error('Invalid Security Agent owner');
+}
+
 export const ManualAnalysisStartCommandSchema = z.object({
   schemaVersion: z.literal(MANUAL_ANALYSIS_START_SCHEMA_VERSION),
   commandId: z.string().uuid(),
   findingId: z.string().uuid(),
-  owner: ManualAnalysisOwnerSchema,
+  owner: SecurityReviewOwnerSchema,
   actorUserId: z.string().min(1),
   requestedModels: z
     .object({

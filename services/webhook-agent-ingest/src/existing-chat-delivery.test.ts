@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as SessionAccessModule from '@kilocode/worker-utils/cloud-agent-session-access';
+import { buildDeterministicMessageId } from '@kilocode/worker-utils/webhook-trigger-target';
 import { checkWorkspaceChatTarget } from '@kilocode/worker-utils/cloud-agent-session-access';
 import type * as TokenMintingModule from './services/token-minting-service.js';
 import type {
@@ -449,5 +450,19 @@ describe('deliverExistingChatMessage', () => {
     const firstBody = (await h.sendCalls[0]!.clone().json()) as { message: { id: string } };
     const secondBody = (await h.sendCalls[1]!.clone().json()) as { message: { id: string } };
     expect(firstBody.message.id).toBe(secondBody.message.id);
+  });
+});
+
+describe('buildDeterministicMessageId', () => {
+  it('derives the canonical prefix and body length from the shared contract', () => {
+    const digest = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+
+    expect(buildDeterministicMessageId(digest)).toBe('msg_0123456789abcdef0123456789');
+  });
+
+  it('rejects digests that cannot produce a canonical message ID', () => {
+    expect(() => buildDeterministicMessageId('abc')).toThrow();
+    expect(() => buildDeterministicMessageId('z'.repeat(64))).toThrow();
+    expect(() => buildDeterministicMessageId('A'.repeat(64))).toThrow();
   });
 });

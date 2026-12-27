@@ -5162,7 +5162,8 @@
       "unassignedMember": "Не назначено",
       "page": "Страница {{page}} · До 100 строк",
       "previous": "Назад",
-      "next": "Далее"
+      "next": "Далее",
+      "selectOneOrg": "Выберите одну организацию, чтобы просмотреть её расходы на вычисления."
     },
     "filters": {
       "title": "Фильтр использования",
@@ -5201,6 +5202,15 @@
       "csvCost": "Стоимость (USD)",
       "rowSummary": "{{requests}} запросов · {{tokens}}",
       "emptyTitle": "Нет данных об использовании"
+    },
+    "scope": {
+      "title": "Область",
+      "allUsage": "Всё использование",
+      "myUsage": "Моё использование",
+      "allOrganizations": "Все организации",
+      "myUsageNotice": "Вы просматриваете «Моё использование» в {{organization}}.",
+      "thisOrganization": "эта организация",
+      "viewOrgWide": "Просмотреть использование всей организации"
     }
   },
   "integrations": {

@@ -1,3 +1,4 @@
+import { AUDIT_RELAY_SIGNAL_EVENTS } from '@kilocode/sts-contracts';
 import { retryable } from 'cloudflare:durable-objects';
 import { DurableObject } from 'cloudflare:workers';
 import type { Env } from '../env';
@@ -165,7 +166,7 @@ export class VerifierDO extends DurableObject<Env> {
     for (const hole of result.agedHoles) {
       console.warn(
         JSON.stringify({
-          event: 'audit_relay.sequence_hole',
+          event: AUDIT_RELAY_SIGNAL_EVENTS.sequenceHole,
           stream,
           ...hole,
           ageMs: nowMs - hole.firstSeenAtMs,

@@ -30,6 +30,16 @@ vi.mock('../../i18n/fold-for-search', async () => {
 });
 
 const PERSONAL: UsageScope = { kind: 'personal' };
+const PERSONAL_ALL_USAGE: UsageScope = { kind: 'personal', includeOrgs: true };
+const PERSONAL_ORG: UsageScope = {
+  kind: 'personal',
+  includeOrgs: true,
+  organizationId: 'org-1',
+};
+const ALL_ORGS: UsageScope = {
+  kind: 'all-organizations',
+  organizationIds: ['org-2', 'org-1'],
+};
 const ORG_SELF: UsageScope = { kind: 'organization', organizationId: 'org-1', orgWide: false };
 const ORG_WIDE: UsageScope = { kind: 'organization', organizationId: 'org-1', orgWide: true };
 
@@ -108,12 +118,36 @@ describe('dimensionsForScope', () => {
       'inferenceProvider',
       'project',
     ]);
+    expect(dimensionsForScope(PERSONAL_ALL_USAGE)).toEqual([
+      'feature',
+      'model',
+      'mode',
+      'inferenceProvider',
+      'project',
+    ]);
+    expect(dimensionsForScope(PERSONAL_ORG)).toEqual([
+      'feature',
+      'model',
+      'mode',
+      'inferenceProvider',
+      'project',
+    ]);
+    expect(dimensionsForScope(ALL_ORGS)).toEqual([
+      'feature',
+      'model',
+      'mode',
+      'inferenceProvider',
+      'project',
+    ]);
   });
 });
 
 describe('usageScopeKey', () => {
   it('distinguishes personal, org-wide and org-self scopes', () => {
     expect(usageScopeKey(PERSONAL)).toBe('personal');
+    expect(usageScopeKey(PERSONAL_ALL_USAGE)).toBe('personal:all-usage');
+    expect(usageScopeKey(PERSONAL_ORG)).toBe('personal:org:org-1');
+    expect(usageScopeKey(ALL_ORGS)).toBe('all-organizations:org-1,org-2');
     expect(usageScopeKey(ORG_SELF)).toBe('organization:org-1:self');
     expect(usageScopeKey(ORG_WIDE)).toBe('organization:org-1:all');
   });

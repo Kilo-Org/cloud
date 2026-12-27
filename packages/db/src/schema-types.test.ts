@@ -11,7 +11,10 @@ import {
   SecurityFindingNotificationKind as APP_SHARED_SECURITY_FINDING_NOTIFICATION_KIND,
   securityFindingNotificationKindSchema as APP_SHARED_SECURITY_FINDING_NOTIFICATION_KIND_SCHEMA,
 } from '@kilocode/app-shared/security-agent';
-import { REASONING_EFFORTS } from '@kilocode/app-shared/model-variants';
+import {
+  OpenCodePromptSchema as APP_SHARED_OPEN_CODE_PROMPT_SCHEMA,
+  REASONING_EFFORTS,
+} from '@kilocode/app-shared/model-variants';
 import {
   CUSTOM_ROUTER_MODEL_PREFIX,
   ORG_CUSTOM_ROUTER_MODEL_PREFIX,
@@ -81,6 +84,7 @@ import {
   EnkryptInputGuardrailSettingsSchema,
   ModelsSchema,
   VercelModelsSchema,
+  OpenCodePromptSchema,
   OpenRouterPricing,
   OpenRouterProvider,
   NormalizedProvider,
@@ -1936,6 +1940,22 @@ describe('ReasoningEffortSchema', () => {
     expect(ReasoningEffortSchema.options).toEqual(REASONING_EFFORTS);
     expect(ReasoningEffortSchema.safeParse('xhigh').success).toBe(true);
     expect(ReasoningEffortSchema.safeParse('ultra').success).toBe(false);
+  });
+});
+
+describe('OpenCodePromptSchema', () => {
+  it('re-exports the canonical app-shared prompt schema by reference with stable order', () => {
+    expect(OpenCodePromptSchema).toBe(APP_SHARED_OPEN_CODE_PROMPT_SCHEMA);
+    expect(OpenCodePromptSchema.options).toEqual([
+      'codex',
+      'gemini',
+      'beast',
+      'anthropic',
+      'trinity',
+      'anthropic_without_todo',
+      'ling',
+      'gpt55',
+    ]);
   });
 });
 

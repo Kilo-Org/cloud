@@ -1,6 +1,7 @@
 import { AUTH_ERROR_CODES } from '@kilocode/app-shared/auth';
 import {
   SHARED_AUTH_ERRORS,
+  STANDARD_OAUTH_ERRORS,
   canonicalAuthErrorCode,
   classifyAuthError,
 } from './auth-error-classification';
@@ -39,13 +40,36 @@ describe('classifyAuthError', () => {
   });
 
   test.each(['access_denied', 'AccessDenied', 'Verification'])(
-    'keeps the exact spelling of the provider refusal %s',
+    'gives the provider refusal %s its non-retryable guidance',
     code => {
       expect(canonicalAuthErrorCode(code)).toBe(code);
       expect(classifyAuthError(code)).toEqual({
         kind: 'failed',
-        specificGuidance: false,
+        specificGuidance: true,
         retryable: false,
+      });
+    }
+  );
+
+  test.each(['access_denied', 'AccessDenied'])(
+    'does not tell a non-retryable %s refusal to try again',
+    code => {
+      const body = STANDARD_OAUTH_ERRORS[code]?.body;
+      expect(body?.kind).toBe('text');
+      if (body?.kind === 'text') {
+        expect(body.text.toLowerCase()).not.toContain('try again');
+      }
+    }
+  );
+
+  test.each(Object.entries(STANDARD_OAUTH_ERRORS))(
+    'gives standard OAuth error %s specific guidance',
+    (code, descriptor) => {
+      expect(canonicalAuthErrorCode(code)).toBe(code);
+      expect(classifyAuthError(code)).toEqual({
+        kind: 'failed',
+        specificGuidance: true,
+        retryable: descriptor.retryable,
       });
     }
   );

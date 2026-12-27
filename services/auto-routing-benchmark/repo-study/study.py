@@ -24,6 +24,7 @@ import text_tariffs
 os.environ["MSWEA_SILENT_STARTUP"] = "1"
 
 HERE = Path(__file__).resolve().parent
+RUNTIME_MODULES = ("study.py", "text_tariffs.py", "modern_panel.py", "modern_eval.py", "census_panel.py", "census.py")
 CONTAINER_MEMORY_BYTES = 6 * 1024 ** 3
 CONTAINER_CPUS = 2
 CONTAINER_ISOLATION = {
@@ -125,6 +126,10 @@ def digest(value):
 
 def config():
     return load(HERE / "study.json")
+
+
+def implementation_hashes():
+    return {name: hashlib.sha256((HERE / name).read_bytes()).hexdigest() for name in RUNTIME_MODULES}
 
 
 def verify_pins():

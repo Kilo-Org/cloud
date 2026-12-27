@@ -85,7 +85,31 @@ import {
   baseGetMessageResultNextOutputSchema,
   baseListPreviewServicesNextOutputSchema,
   type baseGetSessionNextOutputSchema,
+  type GetHostedTurnResultInput,
+  type GetHostedTurnResultOutput,
+  type GetHostedWorkspaceChangeFileInput,
+  type GetHostedWorkspaceChangeFileOutput,
+  type GetHostedWorkspaceChangesInput,
+  type GetHostedWorkspaceChangesOutput,
+  type GetHostedWorkspaceInput,
+  type GetHostedWorkspaceOutput,
+  type GetHostedWorkspacePullRequestFileInput,
+  type GetHostedWorkspacePullRequestFileOutput,
+  type GetHostedWorkspacePullRequestInput,
+  type GetHostedWorkspacePullRequestOutput,
+  type GetHostedWorkspaceStatusInput,
+  type GetHostedWorkspaceStatusOutput,
+  type ListHostedSessionsInput,
+  type ListHostedSessionsOutput,
+  type ListHostedWorkspaceRepositoriesInput,
+  type ListHostedWorkspaceRepositoriesOutput,
+  type ListHostedWorkspacesInput,
+  type ListHostedWorkspacesOutput,
   type ListPreviewServicesOutput,
+  type RefreshHostedWorkspaceChangesInput,
+  type RefreshHostedWorkspaceChangesOutput,
+  type RefreshHostedWorkspacePullRequestInput,
+  type RefreshHostedWorkspacePullRequestOutput,
   workerPreviewOptionsSchema,
 } from '@/routers/cloud-agent-next-schemas';
 import {
@@ -975,6 +999,54 @@ type CloudAgentNextTRPCClient = {
   };
   getEnvironmentNetworkSecretPins: {
     query: (input: EnvironmentBuildScope) => Promise<unknown>;
+  };
+  listHostedWorkspaces: {
+    query: (input: ListHostedWorkspacesInput) => Promise<ListHostedWorkspacesOutput>;
+  };
+  listHostedWorkspaceRepositories: {
+    query: (
+      input: ListHostedWorkspaceRepositoriesInput
+    ) => Promise<ListHostedWorkspaceRepositoriesOutput>;
+  };
+  getHostedWorkspace: {
+    query: (input: GetHostedWorkspaceInput) => Promise<GetHostedWorkspaceOutput>;
+  };
+  getHostedWorkspaceStatus: {
+    query: (input: GetHostedWorkspaceStatusInput) => Promise<GetHostedWorkspaceStatusOutput>;
+  };
+  getHostedWorkspaceChanges: {
+    query: (input: GetHostedWorkspaceChangesInput) => Promise<GetHostedWorkspaceChangesOutput>;
+  };
+  refreshHostedWorkspaceChanges: {
+    mutate: (
+      input: RefreshHostedWorkspaceChangesInput
+    ) => Promise<RefreshHostedWorkspaceChangesOutput>;
+  };
+  getHostedWorkspaceChangeFile: {
+    query: (
+      input: GetHostedWorkspaceChangeFileInput
+    ) => Promise<GetHostedWorkspaceChangeFileOutput>;
+  };
+  getHostedWorkspacePullRequest: {
+    query: (
+      input: GetHostedWorkspacePullRequestInput
+    ) => Promise<GetHostedWorkspacePullRequestOutput>;
+  };
+  refreshHostedWorkspacePullRequest: {
+    mutate: (
+      input: RefreshHostedWorkspacePullRequestInput
+    ) => Promise<RefreshHostedWorkspacePullRequestOutput>;
+  };
+  getHostedWorkspacePullRequestFile: {
+    query: (
+      input: GetHostedWorkspacePullRequestFileInput
+    ) => Promise<GetHostedWorkspacePullRequestFileOutput>;
+  };
+  listHostedSessions: {
+    query: (input: ListHostedSessionsInput) => Promise<ListHostedSessionsOutput>;
+  };
+  getHostedTurnResult: {
+    query: (input: GetHostedTurnResultInput) => Promise<GetHostedTurnResultOutput>;
   };
 };
 
@@ -1922,6 +1994,90 @@ export class CloudAgentNextClient {
     return environmentNetworkSecretPinsSchema.parse(
       await this.client.getEnvironmentNetworkSecretPins.query(input)
     );
+  }
+
+  async listHostedWorkspaces(
+    input: ListHostedWorkspacesInput
+  ): Promise<ListHostedWorkspacesOutput> {
+    return this.request('listHostedWorkspaces', () =>
+      this.client.listHostedWorkspaces.query(input)
+    );
+  }
+
+  async listHostedWorkspaceRepositories(
+    input: ListHostedWorkspaceRepositoriesInput
+  ): Promise<ListHostedWorkspaceRepositoriesOutput> {
+    return this.request('listHostedWorkspaceRepositories', () =>
+      this.client.listHostedWorkspaceRepositories.query(input)
+    );
+  }
+
+  async getHostedWorkspace(input: GetHostedWorkspaceInput): Promise<GetHostedWorkspaceOutput> {
+    return this.request('getHostedWorkspace', () => this.client.getHostedWorkspace.query(input));
+  }
+
+  async getHostedWorkspaceStatus(
+    input: GetHostedWorkspaceStatusInput
+  ): Promise<GetHostedWorkspaceStatusOutput> {
+    return this.request('getHostedWorkspaceStatus', () =>
+      this.client.getHostedWorkspaceStatus.query(input)
+    );
+  }
+
+  async getHostedWorkspaceChanges(
+    input: GetHostedWorkspaceChangesInput
+  ): Promise<GetHostedWorkspaceChangesOutput> {
+    return this.request('getHostedWorkspaceChanges', () =>
+      this.client.getHostedWorkspaceChanges.query(input)
+    );
+  }
+
+  async refreshHostedWorkspaceChanges(
+    input: RefreshHostedWorkspaceChangesInput
+  ): Promise<RefreshHostedWorkspaceChangesOutput> {
+    return this.request('refreshHostedWorkspaceChanges', () =>
+      this.client.refreshHostedWorkspaceChanges.mutate(input)
+    );
+  }
+
+  async getHostedWorkspaceChangeFile(
+    input: GetHostedWorkspaceChangeFileInput
+  ): Promise<GetHostedWorkspaceChangeFileOutput> {
+    return this.request('getHostedWorkspaceChangeFile', () =>
+      this.client.getHostedWorkspaceChangeFile.query(input)
+    );
+  }
+
+  async getHostedWorkspacePullRequest(
+    input: GetHostedWorkspacePullRequestInput
+  ): Promise<GetHostedWorkspacePullRequestOutput> {
+    return this.request('getHostedWorkspacePullRequest', () =>
+      this.client.getHostedWorkspacePullRequest.query(input)
+    );
+  }
+
+  async refreshHostedWorkspacePullRequest(
+    input: RefreshHostedWorkspacePullRequestInput
+  ): Promise<RefreshHostedWorkspacePullRequestOutput> {
+    return this.request('refreshHostedWorkspacePullRequest', () =>
+      this.client.refreshHostedWorkspacePullRequest.mutate(input)
+    );
+  }
+
+  async getHostedWorkspacePullRequestFile(
+    input: GetHostedWorkspacePullRequestFileInput
+  ): Promise<GetHostedWorkspacePullRequestFileOutput> {
+    return this.request('getHostedWorkspacePullRequestFile', () =>
+      this.client.getHostedWorkspacePullRequestFile.query(input)
+    );
+  }
+
+  async listHostedSessions(input: ListHostedSessionsInput): Promise<ListHostedSessionsOutput> {
+    return this.request('listHostedSessions', () => this.client.listHostedSessions.query(input));
+  }
+
+  async getHostedTurnResult(input: GetHostedTurnResultInput): Promise<GetHostedTurnResultOutput> {
+    return this.request('getHostedTurnResult', () => this.client.getHostedTurnResult.query(input));
   }
 }
 

@@ -83,6 +83,7 @@ import {
   type PaidModelRequestRow,
 } from './paid-case-store';
 import { PaidBenchmarkPlanSchema } from './paid-benchmark-plan';
+import { permanentProfileFailureMatchSql } from './profile-failure';
 import { reconcilePaidPayerReceipts, reconcilePaidUsageReceipts } from './paid-benchmark';
 
 export { BENCHMARK_CASE_STOP_HEADER, BENCHMARK_CASE_STOP_REASONS, type BenchmarkCaseStopReason };
@@ -180,7 +181,7 @@ export type CaseInferencePayerRefusal = { refused: string };
 export async function permanentFailureVetoes(
   db: D1Database,
   key: PaidCaseKey,
-  scope: { router: string; repetitions: number }
+  scope: { router: string; repetitions?: number }
 ): Promise<boolean> {
   return (await permanentFailureReason(db, key, scope)) !== null;
 }
@@ -188,20 +189,23 @@ export async function permanentFailureVetoes(
 async function permanentFailureReason(
   db: D1Database,
   key: PaidCaseKey,
-  scope: { router: string; repetitions: number }
+  scope: { router: string; repetitions?: number }
 ): Promise<string | null> {
-  // The veto is scoped to the exact authoritative row for this measurement: another router's
-  // or another engine's verdict says nothing about this one, and a matching row at a
-  // different repetition count is a different measurement. A neighbouring engine's failure
-  // must never block a pair that is still permitted here.
+  // The veto is scoped to the pair (router, model, variant, engine identity): another
+  // router's or another engine's verdict says nothing about this one, and a permanent
+  // verdict applies at every repetition count of this engine.
   const row = await db
     .prepare(
-      `SELECT status, failure_class, failure_reason FROM benchmark_profiles
-      WHERE router = ? AND engine_identity = ? AND model = ? AND variant = ?
-        AND repetitions = ? AND status = 'unavailable'
+      `SELECT status, failure_class, failure_reason FROM benchmark_profiles AS profile
+      WHERE ${permanentProfileFailureMatchSql('profile', {
+        router: '?',
+        model: '?',
+        variant: '?',
+        engineIdentity: '?',
+      })}
       LIMIT 1`
     )
-    .bind(scope.router, key.engineIdentity, key.model, key.variant, scope.repetitions)
+    .bind(scope.router, key.model, key.variant, key.engineIdentity)
     .first<{ status: string; failure_class: string | null; failure_reason: string | null }>();
   return row ? (row.failure_reason ?? 'permanently_failed') : null;
 }
@@ -1149,13 +1153,16 @@ export async function createCaseInferenceDeps(
               profile.status AS veto_status
            FROM benchmark_runs AS run
            LEFT JOIN benchmark_profiles AS profile
-             ON profile.router = run.router
-            AND profile.engine_identity = ? AND profile.model = ? AND profile.variant = ?
-            AND profile.repetitions = run.repetitions AND profile.status = 'unavailable'
+             ON ${permanentProfileFailureMatchSql('profile', {
+               router: 'run.router',
+               model: '?',
+               variant: '?',
+               engineIdentity: '?',
+             })}
            WHERE run.id = ?
            LIMIT 1`
         )
-          .bind(key.engineIdentity, key.model, key.variant, liveRun.executor_run_id)
+          .bind(key.model, key.variant, key.engineIdentity, liveRun.executor_run_id)
           .first<PayerSelectionIdentityRow>()
       : await env.BENCH_DB.prepare(
           `SELECT run.benchmark_user_id, run.benchmark_org_id, run.router, run.repetitions,
@@ -1163,9 +1170,12 @@ export async function createCaseInferenceDeps(
            FROM benchmark_case_runs AS case_run
            LEFT JOIN benchmark_runs AS run ON run.id = case_run.executor_run_id
            LEFT JOIN benchmark_profiles AS profile
-             ON profile.router = run.router
-            AND profile.engine_identity = ? AND profile.model = ? AND profile.variant = ?
-            AND profile.repetitions = run.repetitions AND profile.status = 'unavailable'
+             ON ${permanentProfileFailureMatchSql('profile', {
+               router: 'run.router',
+               model: '?',
+               variant: '?',
+               engineIdentity: '?',
+             })}
            WHERE case_run.engine_identity = ? AND case_run.model = ? AND case_run.variant = ?
              AND case_run.rep = ? AND case_run.case_id = ?
              AND case_run.status = 'running' AND case_run.generation = ?
@@ -1173,9 +1183,9 @@ export async function createCaseInferenceDeps(
            LIMIT 1`
         )
           .bind(
-            key.engineIdentity,
             key.model,
             key.variant,
+            key.engineIdentity,
             key.engineIdentity,
             key.model,
             key.variant,

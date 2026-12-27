@@ -1760,7 +1760,7 @@ describe('payer rotation stress', () => {
         `INSERT INTO benchmark_profiles (
           router, model, variant, engine_identity, repetitions, status,
           requested_at, updated_at, platform_requested, user_requested
-        ) VALUES ('efficient', ?, '', ?, 1, 'unavailable',
+        ) VALUES ('efficient', ?, '', ?, 2, 'unavailable',
           '2026-11-20T00:00:00.000Z', '2026-11-20T00:00:00.000Z', 0, 1)`
       )
       .run(MODEL, ENGINE);

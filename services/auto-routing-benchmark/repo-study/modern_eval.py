@@ -5,7 +5,6 @@ cutover. Only pin verification, the isolated solver environment, outcome
 classification, grading, and the rollout loop remain.
 """
 
-import hashlib
 import json
 from pathlib import Path
 import re
@@ -18,7 +17,7 @@ import modern_panel
 import study
 
 HERE = Path(__file__).resolve().parent
-SOURCE_FILES = ("modern_eval.py", "modern_panel.py", "study.py", "analyze.py")
+SOURCE_FILES = study.RUNTIME_MODULES
 UNAVAILABLE_ROUTE = re.compile(r"no allowed providers|no endpoints found", re.IGNORECASE)
 
 
@@ -30,7 +29,7 @@ class RunStopped(RuntimeError):
 
 
 def source_hashes():
-    return {name: hashlib.sha256((HERE / name).read_bytes()).hexdigest() for name in SOURCE_FILES}
+    return study.implementation_hashes()
 
 
 def verify_pins():

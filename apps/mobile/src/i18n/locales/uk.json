@@ -5162,7 +5162,8 @@
       "unassignedMember": "Не призначено",
       "page": "Сторінка {{page}} · До 100 рядків",
       "previous": "Назад",
-      "next": "Далі"
+      "next": "Далі",
+      "selectOneOrg": "Виберіть одну організацію, щоб переглянути її витрати на обчислення."
     },
     "filters": {
       "title": "Фільтрувати використання",
@@ -5201,6 +5202,15 @@
       "csvCost": "Вартість (USD)",
       "rowSummary": "{{requests}} запитів · {{tokens}}",
       "emptyTitle": "Немає даних про використання"
+    },
+    "scope": {
+      "title": "Область",
+      "allUsage": "Усе використання",
+      "myUsage": "Моє використання",
+      "allOrganizations": "Усі організації",
+      "myUsageNotice": "Ви переглядаєте «Моє використання» в {{organization}}.",
+      "thisOrganization": "цій організації",
+      "viewOrgWide": "Переглянути використання всієї організації"
     }
   },
   "integrations": {

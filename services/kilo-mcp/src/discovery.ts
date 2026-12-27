@@ -11,6 +11,7 @@ import {
   AI_CATALOG_MEDIA_TYPE,
   KILO_MCP_AI_CATALOG_ID,
   KILO_MCP_SERVER_CARD_PATH,
+  ORGANIZATION_ID_HEADER,
   SERVER_CARD_MEDIA_TYPE,
   buildAiCatalog,
   type AiCatalogDocument,
@@ -110,7 +111,7 @@ export function buildServerCard(
         supportedProtocolVersions: [...supportedProtocolVersions],
         headers: [
           {
-            name: 'x-kilocode-organizationid',
+            name: ORGANIZATION_ID_HEADER,
             description: 'Optional Kilo organization UUID to scope requests to an organization.',
             isRequired: false,
             isSecret: false,

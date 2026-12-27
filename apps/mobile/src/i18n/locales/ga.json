@@ -5256,7 +5256,8 @@
       "unassignedMember": "Neamhshannta",
       "page": "Leathanach {{page}} · Suas le 100 ró",
       "previous": "Roimhe seo",
-      "next": "Ar aghaidh"
+      "next": "Ar aghaidh",
+      "selectOneOrg": "Roghnaigh eagraíocht amháin chun a muirir ríomhaireachta a scrúdú."
     },
     "filters": {
       "title": "Scag úsáid",
@@ -5295,6 +5296,15 @@
       "csvCost": "Costas (USD)",
       "rowSummary": "{{requests}} iarratas · {{tokens}}",
       "emptyTitle": "Níl aon sonraí úsáide"
+    },
+    "scope": {
+      "title": "Raon feidhme",
+      "allUsage": "An úsáid go léir",
+      "myUsage": "Mo úsáid",
+      "allOrganizations": "Gach eagraíocht",
+      "myUsageNotice": "Tá Mo úsáid á feiceáil agat in {{organization}}.",
+      "thisOrganization": "an eagraíocht seo",
+      "viewOrgWide": "Féach ar úsáid ar fud na heagraíochta"
     }
   },
   "integrations": {

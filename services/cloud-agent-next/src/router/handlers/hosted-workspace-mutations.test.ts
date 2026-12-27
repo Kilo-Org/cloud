@@ -1,5 +1,6 @@
 import type * as CloudAgentProfile from '@kilocode/cloud-agent-profile';
 import type { WorkerDb } from '@kilocode/db/client';
+import type * as OperationLedgerModule from '@kilocode/db/operation-ledger';
 import { TRPCError } from '@trpc/server';
 import { beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 
@@ -39,7 +40,8 @@ const mocks = vi.hoisted(() => ({
   diagnostic: vi.fn(),
 }));
 
-vi.mock('@kilocode/db/operation-ledger', () => ({
+vi.mock('@kilocode/db/operation-ledger', async importActual => ({
+  ...(await importActual<typeof OperationLedgerModule>()),
   admitOperation: mocks.admitOperation,
   getOperation: mocks.getOperation,
   markReconcilePending: mocks.markReconcilePending,

@@ -203,6 +203,8 @@ export class SessionSyncDO extends DurableObject<Env> {
   private summaryDueAt: number | undefined;
   /** Counts recorded intents, so an in-flight delivery clears only the intent it covers. */
   private summaryIntent = 0;
+  /** Serializes summary index writes so a background activity summary cannot overtake a forced one. */
+  private summaryChain: Promise<unknown> = Promise.resolve();
   /** `undefined` until the stored alarm is read, then its deadline or `null` when none is armed. */
   private alarmScheduledAt: number | null | undefined = undefined;
 
@@ -510,12 +512,21 @@ export class SessionSyncDO extends DurableObject<Env> {
     return this.serial(async () => {
       const now = Date.now();
       const existing = session.load(this.db);
+      const bindsSource = existing !== undefined && existing.source_id === null;
       const prior = existing
         ? this.tx(() =>
             session.register(this.db, principal, sessionID, request.sourceID, now, producer.value)
           )
         : null;
       if (prior && !prior.ok) return prior;
+      if (bindsSource) {
+        // Publish the binding refresh as soon as the source change commits, so a later tenant
+        // failure cannot leave the creator index with the stale pre-bind activity.
+        const meta = session.load(this.db);
+        if (meta && meta.deleted_at === null) {
+          await this.throttleActivitySummary(meta, session.readStatus(this.db));
+        }
+      }
       if (!existing) {
         const pending = { tenant: principal.tenant, sessionID, creatorID: principal.userID };
         await this.ctx.storage.put('pendingRegistration', pending);
@@ -749,20 +760,23 @@ export class SessionSyncDO extends DurableObject<Env> {
       });
       if (!applied.ok) return applied;
       this.notify(principal.userID, applied.value.notification);
+      let scheduled = false;
       if (applied.value.meta) {
-        await this.throttleActivitySummary(
+        scheduled = await this.throttleActivitySummary(
           applied.value.meta,
           applied.value.notification?.session.status ?? null,
           applied.value.touchesSession
         );
       }
-      await phase(
-        this.env,
-        'applyBatch',
-        'schedule',
-        () => this.scheduleSweep(),
-        principal.tenant.type
-      );
+      if (!scheduled) {
+        await phase(
+          this.env,
+          'applyBatch',
+          'schedule',
+          () => this.scheduleSweep(),
+          principal.tenant.type
+        );
+      }
       return ok(applied.value.receipt);
     } finally {
       if (work) {
@@ -923,7 +937,17 @@ export class SessionSyncDO extends DurableObject<Env> {
     const committed = this.tx(() =>
       blob.commit(this.db, principal, sessionID, ref, attempt, Date.now(), producer.value)
     );
-    if (committed.ok) await this.scheduleSweep();
+    if (committed.ok) {
+      if (committed.value.created) {
+        await this.serial(async () => {
+          const meta = session.load(this.db);
+          if (meta && meta.deleted_at === null) {
+            await this.throttleActivitySummary(meta, session.readStatus(this.db));
+          }
+        });
+      }
+      await this.scheduleSweep();
+    }
     if (
       !committed.ok &&
       (committed.error.code === 'session_deleted' ||
@@ -1117,7 +1141,13 @@ export class SessionSyncDO extends DurableObject<Env> {
         hosted.advanceLease(this.db, request.principal, sessionID, request, Date.now())
       );
       if (!advanced.ok) return advanced;
-      if (advanced.value.changed) await this.scheduleSweep();
+      if (advanced.value.changed) {
+        const meta = session.load(this.db);
+        if (meta && meta.deleted_at === null) {
+          await this.throttleActivitySummary(meta, session.readStatus(this.db));
+        }
+        await this.scheduleSweep();
+      }
       return ok({
         producerEpoch: advanced.value.epoch,
         allocationID: advanced.value.allocationID,
@@ -1408,15 +1438,23 @@ export class SessionSyncDO extends DurableObject<Env> {
     );
   }
 
+  /** Runs summary index work in call order; the stored chain never stays rejected. */
+  private summarySerial<T>(task: () => Promise<T>): Promise<T> {
+    const run = this.summaryChain.then(task);
+    this.summaryChain = run.catch(() => undefined);
+    return run;
+  }
+
   /** Records that the index is behind, with the earliest time a retry may run. */
-  private async deferSummary(at: number): Promise<void> {
+  private async deferSummary(at: number): Promise<boolean> {
     // Every recorded intent counts, even when an earlier due time already covers it: a delivery
     // that is already waiting on the tenant cannot clear a mutation that arrived after it.
     this.summaryIntent++;
-    if (this.summaryDueAt !== undefined && this.summaryDueAt <= at) return;
+    if (this.summaryDueAt !== undefined && this.summaryDueAt <= at) return false;
     this.summaryDueAt = at;
     await this.ctx.storage.put('summaryDueAt', at);
     await this.scheduleSweep();
+    return true;
   }
 
   /**
@@ -1470,37 +1508,65 @@ export class SessionSyncDO extends DurableObject<Env> {
    */
   private async tombstoneCreatorIndex(meta: session.Meta): Promise<Result<null>> {
     if (meta.deleted_at === null) return ok(null);
-    const result = await this.tenantCall(() =>
-      getTenantStub(this.env, { type: 'user', id: meta.creator_id }).upsertSessionSummary(
-        this.summaryPayload(meta, null, meta.deleted_at)
-      )
-    );
-    if (result.ok || result.error.code === 'session_deleted') return ok(null);
-    this.logSummaryFailure(result.error.code);
-    return result;
+    return this.summarySerial(async () => {
+      const result = await this.tenantCall(() =>
+        getTenantStub(this.env, { type: 'user', id: meta.creator_id }).upsertSessionSummary(
+          this.summaryPayload(meta, null, meta.deleted_at)
+        )
+      );
+      if (result.ok || result.error.code === 'session_deleted') return ok(null);
+      this.logSummaryFailure(result.error.code);
+      return result;
+    });
+  }
+
+  /** Delivers one summary snapshot and records its outcome; returns whether a retry was armed. */
+  private async recordSummaryDelivery(
+    meta: session.Meta,
+    status: SessionStatus | null,
+    deletedAt: number | null,
+    intent: number,
+    now: number
+  ): Promise<boolean> {
+    const delivered = await this.deliverSummary(meta, status, deletedAt);
+    if (delivered) {
+      await this.clearSummaryDue(intent);
+      return false;
+    }
+    await this.retrySummary(now + SUMMARY_RETRY_MS);
+    return true;
   }
 
   /**
    * Publishes the compact summary. A forced publish covers a title or status change and is never
    * throttled; an activity-only publish is coalesced, and the persisted due time makes the alarm
    * deliver the final state without another mutation. A failed delivery is retried by the alarm.
+   * Returns whether it already scheduled the sweep on this turn.
    */
   private async publishSummary(
     meta: session.Meta,
     status: SessionStatus | null,
     options: { force?: boolean; deletedAt?: number | null } = {}
-  ): Promise<void> {
+  ): Promise<boolean> {
     const now = Date.now();
     if (options.force !== true && now - this.summaryActivityAt < SUMMARY_ACTIVITY_MS) {
-      await this.deferSummary(now + SUMMARY_ACTIVITY_MS);
-      return;
+      return this.deferSummary(now + SUMMARY_ACTIVITY_MS);
     }
     this.summaryActivityAt = now;
     // Only an intent recorded before this delivery started is covered by its snapshot.
     const intent = this.summaryIntent;
-    const delivered = await this.deliverSummary(meta, status, options.deletedAt ?? null);
-    if (delivered) await this.clearSummaryDue(intent);
-    else await this.retrySummary(now + SUMMARY_RETRY_MS);
+    const deletedAt = options.deletedAt ?? null;
+    if (options.force !== true) {
+      // The background link shares the chain so a later forced summary waits for it.
+      const delivery = this.summarySerial(async () => {
+        await this.recordSummaryDelivery(meta, status, deletedAt, intent, now);
+      });
+      this.ctx.waitUntil(delivery.catch(() => undefined));
+      return false;
+    }
+    return this.summarySerial(() =>
+      this.recordSummaryDelivery(meta, status, deletedAt, intent, now)
+    );
   }
 
   private async pushSummary(meta: session.Meta, status: SessionStatus | null): Promise<void> {
@@ -1523,26 +1589,28 @@ export class SessionSyncDO extends DurableObject<Env> {
     meta: session.Meta,
     status: SessionStatus | null,
     force = false
-  ): Promise<void> {
-    await this.publishSummary(meta, status, { force });
+  ): Promise<boolean> {
+    return this.publishSummary(meta, status, { force });
   }
 
   /** Delivers a summary the throttle or a failed call deferred, without a new mutation. */
   private async deliverPendingSummary(): Promise<void> {
-    if (this.summaryDueAt === undefined || Date.now() < this.summaryDueAt) return;
-    const intent = this.summaryIntent;
-    const meta = session.load(this.db);
-    if (!meta) {
-      await this.clearSummaryDue(intent);
-      return;
-    }
-    const delivered = await this.deliverSummary(
-      meta,
-      meta.deleted_at === null ? session.readStatus(this.db) : null,
-      meta.deleted_at
-    );
-    if (delivered) await this.clearSummaryDue(intent);
-    else await this.retrySummary(Date.now() + SUMMARY_RETRY_MS);
+    await this.summarySerial(async () => {
+      if (this.summaryDueAt === undefined || Date.now() < this.summaryDueAt) return;
+      const intent = this.summaryIntent;
+      const meta = session.load(this.db);
+      if (!meta) {
+        await this.clearSummaryDue(intent);
+        return;
+      }
+      const delivered = await this.deliverSummary(
+        meta,
+        meta.deleted_at === null ? session.readStatus(this.db) : null,
+        meta.deleted_at
+      );
+      if (delivered) await this.clearSummaryDue(intent);
+      else await this.retrySummary(Date.now() + SUMMARY_RETRY_MS);
+    });
   }
 
   /** A used relay's sync tombstone is its purge intent; persist acknowledgement after cleanup. */

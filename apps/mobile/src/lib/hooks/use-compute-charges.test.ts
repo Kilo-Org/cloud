@@ -46,6 +46,24 @@ describe('buildComputeChargesInput', () => {
     });
   });
 
+  test('maps a personal-context membership to self charges inside that organization', () => {
+    expect(
+      buildComputeChargesInput({
+        scope: { kind: 'personal', includeOrgs: true, organizationId: 'org-2' },
+        window: WINDOW,
+        groupBy: 'day',
+        page: 0,
+      })
+    ).toEqual({
+      organizationId: 'org-2',
+      view: 'self',
+      startDate: '2026-11-06T00:00:00.000Z',
+      endDate: '2026-11-12T15:30:00.000Z',
+      groupBy: 'day',
+      page: 0,
+    });
+  });
+
   test('maps an organization member scope to their own charges inside that organization', () => {
     expect(
       buildComputeChargesInput({

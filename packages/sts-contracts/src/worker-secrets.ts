@@ -84,6 +84,17 @@ export const WORKER_SECRET_CONTRACTS = {
     localOnlySecrets: [],
     localOnlyReaderNames: [],
   },
+  'kilo-ai-attribution': {
+    baseSecrets: ['NEXTAUTH_SECRET'],
+    productionSecrets: [],
+    aliases: {},
+    bindings: {
+      NEXTAUTH_SECRET: 'NEXTAUTH_SECRET',
+      AI_ATTRIBUTION_ADMIN_SECRET: 'ADMIN_SECRET',
+    },
+    localOnlySecrets: [],
+    localOnlyReaderNames: ['AI_ATTRIBUTION_ADMIN_SECRET'],
+  },
   'security-auto-analysis': {
     baseSecrets: ['CALLBACK_TOKEN_SECRET', 'NEXTAUTH_SECRET'],
     productionSecrets: ['CODE_REVIEW_CALLBACK_TOKEN_SECRET'],
@@ -97,6 +108,21 @@ export const WORKER_SECRET_CONTRACTS = {
     },
     localOnlySecrets: [],
     localOnlyReaderNames: [],
+  },
+  'cloudflare-webhook-agent-ingest': {
+    baseSecrets: ['CALLBACK_TOKEN_SECRET', 'NEXTAUTH_SECRET'],
+    productionSecrets: ['CODE_REVIEW_CALLBACK_TOKEN_SECRET'],
+    aliases: {},
+    bindings: {
+      INTERNAL_API_SECRET: 'INTERNAL_API_SECRET',
+      CALLBACK_TOKEN_SECRET: 'CALLBACK_TOKEN_SECRET',
+      NEXTAUTH_SECRET: 'NEXTAUTH_SECRET',
+    },
+    canonicalStsNames: {
+      CALLBACK_TOKEN_SECRET: 'CODE_REVIEW_CALLBACK_TOKEN_SECRET',
+    },
+    localOnlySecrets: [],
+    localOnlyReaderNames: ['INTERNAL_API_SECRET'],
   },
   'session-ingest': {
     baseSecrets: ['NEXTAUTH_SECRET', 'SESSION_SHARE_JWT_SECRET'],

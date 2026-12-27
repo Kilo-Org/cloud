@@ -130,6 +130,28 @@ import {
   cloudAgentGetAttachmentUploadUrlSchema,
   cloudAgentGetAttachmentDownloadUrlSchema,
   cloudAgentReleasePendingUploadsSchema,
+  baseListHostedWorkspacesNextSchema,
+  baseListHostedWorkspacesNextOutputSchema,
+  baseGetHostedWorkspaceNextSchema,
+  baseGetHostedWorkspaceNextOutputSchema,
+  baseGetHostedWorkspaceStatusNextSchema,
+  baseGetHostedWorkspaceStatusNextOutputSchema,
+  baseGetHostedWorkspaceChangesNextSchema,
+  baseGetHostedWorkspaceChangesNextOutputSchema,
+  baseRefreshHostedWorkspaceChangesNextSchema,
+  baseRefreshHostedWorkspaceChangesNextOutputSchema,
+  baseGetHostedWorkspaceChangeFileNextSchema,
+  baseGetHostedWorkspaceChangeFileNextOutputSchema,
+  baseGetHostedWorkspacePullRequestNextSchema,
+  baseGetHostedWorkspacePullRequestNextOutputSchema,
+  baseRefreshHostedWorkspacePullRequestNextSchema,
+  baseRefreshHostedWorkspacePullRequestNextOutputSchema,
+  baseGetHostedWorkspacePullRequestFileNextSchema,
+  baseGetHostedWorkspacePullRequestFileNextOutputSchema,
+  baseListHostedSessionsNextSchema,
+  baseListHostedSessionsNextOutputSchema,
+  baseGetHostedTurnResultNextSchema,
+  baseGetHostedTurnResultNextOutputSchema,
 } from './cloud-agent-next-schemas';
 import {
   generateCloudAgentAttachmentUploadUrl,
@@ -436,6 +458,37 @@ const artifactProcedure = personalProcedure.use(async ({ getRawInput, next }) =>
   observeArtifactPathRefusal(await getRawInput());
   return next();
 });
+
+/**
+ * Maps one hosted workspace Worker failure onto the tRPC answer clients
+ * already retry, preserving the Worker's not-found and refusal codes.
+ */
+function rethrowHostedWorkspaceError(error: unknown): never {
+  if (error instanceof TRPCClientError) {
+    const { code, httpStatus } = readCloudAgentErrorFields(error);
+    if (code === 'SERVICE_UNAVAILABLE' || httpStatus === 503) {
+      throw new TRPCError({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Hosted workspace data is temporarily unavailable. Try again.',
+        cause: error,
+      });
+    }
+  }
+  rethrowCloudAgentError(error);
+}
+
+async function withPersonalHostedWorkspaceClient<T>(
+  ctx: SessionAuthorizationContext,
+  call: (client: CloudAgentNextClient) => Promise<T>
+): Promise<T> {
+  const authToken = await createCloudAgentControlToken(ctx.user, ctx.headersList);
+  const client = createCloudAgentNextClient(authToken);
+  try {
+    return await call(client);
+  } catch (error) {
+    rethrowHostedWorkspaceError(error);
+  }
+}
 
 type PersonalSessionMessagesPageInput = z.infer<typeof baseGetSessionMessagesPageNextSchema>;
 
@@ -1910,5 +1963,86 @@ export const cloudAgentNextRouter = createTRPCRouter({
             repositoryFullName: input.repository.fullName,
           }),
       })
+    ),
+
+  listHostedWorkspaces: personalProcedure
+    .input(baseListHostedWorkspacesNextSchema)
+    .output(baseListHostedWorkspacesNextOutputSchema)
+    .query(({ ctx, input }) =>
+      withPersonalHostedWorkspaceClient(ctx, client => client.listHostedWorkspaces(input))
+    ),
+
+  getHostedWorkspace: personalProcedure
+    .input(baseGetHostedWorkspaceNextSchema)
+    .output(baseGetHostedWorkspaceNextOutputSchema)
+    .query(({ ctx, input }) =>
+      withPersonalHostedWorkspaceClient(ctx, client => client.getHostedWorkspace(input))
+    ),
+
+  getHostedWorkspaceStatus: personalProcedure
+    .input(baseGetHostedWorkspaceStatusNextSchema)
+    .output(baseGetHostedWorkspaceStatusNextOutputSchema)
+    .query(({ ctx, input }) =>
+      withPersonalHostedWorkspaceClient(ctx, client => client.getHostedWorkspaceStatus(input))
+    ),
+
+  getHostedWorkspaceChanges: personalProcedure
+    .input(baseGetHostedWorkspaceChangesNextSchema)
+    .output(baseGetHostedWorkspaceChangesNextOutputSchema)
+    .query(({ ctx, input }) =>
+      withPersonalHostedWorkspaceClient(ctx, client => client.getHostedWorkspaceChanges(input))
+    ),
+
+  refreshHostedWorkspaceChanges: personalProcedure
+    .input(baseRefreshHostedWorkspaceChangesNextSchema)
+    .output(baseRefreshHostedWorkspaceChangesNextOutputSchema)
+    .mutation(({ ctx, input }) =>
+      withPersonalHostedWorkspaceClient(ctx, client => client.refreshHostedWorkspaceChanges(input))
+    ),
+
+  getHostedWorkspaceChangeFile: personalProcedure
+    .input(baseGetHostedWorkspaceChangeFileNextSchema)
+    .output(baseGetHostedWorkspaceChangeFileNextOutputSchema)
+    .query(({ ctx, input }) =>
+      withPersonalHostedWorkspaceClient(ctx, client => client.getHostedWorkspaceChangeFile(input))
+    ),
+
+  getHostedWorkspacePullRequest: personalProcedure
+    .input(baseGetHostedWorkspacePullRequestNextSchema)
+    .output(baseGetHostedWorkspacePullRequestNextOutputSchema)
+    .query(({ ctx, input }) =>
+      withPersonalHostedWorkspaceClient(ctx, client => client.getHostedWorkspacePullRequest(input))
+    ),
+
+  refreshHostedWorkspacePullRequest: personalProcedure
+    .input(baseRefreshHostedWorkspacePullRequestNextSchema)
+    .output(baseRefreshHostedWorkspacePullRequestNextOutputSchema)
+    .mutation(({ ctx, input }) =>
+      withPersonalHostedWorkspaceClient(ctx, client =>
+        client.refreshHostedWorkspacePullRequest(input)
+      )
+    ),
+
+  getHostedWorkspacePullRequestFile: personalProcedure
+    .input(baseGetHostedWorkspacePullRequestFileNextSchema)
+    .output(baseGetHostedWorkspacePullRequestFileNextOutputSchema)
+    .query(({ ctx, input }) =>
+      withPersonalHostedWorkspaceClient(ctx, client =>
+        client.getHostedWorkspacePullRequestFile(input)
+      )
+    ),
+
+  listHostedSessions: personalProcedure
+    .input(baseListHostedSessionsNextSchema)
+    .output(baseListHostedSessionsNextOutputSchema)
+    .query(({ ctx, input }) =>
+      withPersonalHostedWorkspaceClient(ctx, client => client.listHostedSessions(input))
+    ),
+
+  getHostedTurnResult: personalProcedure
+    .input(baseGetHostedTurnResultNextSchema)
+    .output(baseGetHostedTurnResultNextOutputSchema)
+    .query(({ ctx, input }) =>
+      withPersonalHostedWorkspaceClient(ctx, client => client.getHostedTurnResult(input))
     ),
 });

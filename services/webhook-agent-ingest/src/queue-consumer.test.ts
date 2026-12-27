@@ -1311,7 +1311,7 @@ describe('handleWebhookDeliveryBatch Cloud Agent callback target', () => {
     const env = {
       STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       ENVIRONMENT: 'development',
-      HYPERDRIVE: { connectionString: 'postgres://test' },
+      HYPERDRIVE: { connectionString: 'unused' },
       WEBHOOK_AGENT_URL: 'https://hooks.test',
       WEBHOOK_TOKEN_CACHE: {
         get: vi.fn(async () => 'api-token'),

@@ -1,3 +1,8 @@
+import {
+  AUDIT_RELAY_HOLE_SWEEP_EVENT,
+  AUDIT_RELAY_HOLE_SWEEP_FIELDS,
+  AUDIT_RELAY_SIGNAL_EVENTS,
+} from '@kilocode/sts-contracts';
 import { getRegistryDOStub, REGISTRY_DO_NAME } from './dos/RegistryDO';
 import { getStreamDOStub } from './dos/StreamDO';
 import {
@@ -82,7 +87,7 @@ export async function handleScheduled(controller: ScheduledController, env: Env)
             if (error instanceof Error && error.message === 'custody_registration_failed') return;
             console.error(
               JSON.stringify({
-                event: 'audit_relay.hole_check_failed',
+                event: AUDIT_RELAY_SIGNAL_EVENTS.holeCheckFailed,
                 stream,
                 error: errorName(error),
               })
@@ -142,14 +147,14 @@ export async function handleScheduled(controller: ScheduledController, env: Env)
   // The STS delete gate verifies this line: custody counts come from the registry's
   // authoritative per-stream read. A failed read omits every count (never a false zero),
   // which the gate treats as unverified and fails closed.
-  let custody: {
-    hot_copy_parked: number;
-    dead_letter_axiom_owed: number;
-    direct_axiom_pending: number;
-    incomplete_scans: number;
-    sequence_holes: number;
-    sts_bundle_streams: number;
-  } | null = null;
+  type HoleSweepCustody = Record<
+    Exclude<
+      (typeof AUDIT_RELAY_HOLE_SWEEP_FIELDS)[keyof typeof AUDIT_RELAY_HOLE_SWEEP_FIELDS],
+      typeof AUDIT_RELAY_HOLE_SWEEP_FIELDS.failures
+    >,
+    number
+  >;
+  let custody: HoleSweepCustody | null = null;
   try {
     const custodyCap = await mintDoCapability(
       env,
@@ -159,12 +164,12 @@ export async function handleScheduled(controller: ScheduledController, env: Env)
     );
     const totals = await getRegistryDOStub(env).stsBundleCustody(custodyCap);
     custody = {
-      hot_copy_parked: totals.hotCopyParked,
-      dead_letter_axiom_owed: totals.deadLetterAxiomOwed,
-      direct_axiom_pending: totals.directAxiomPending,
-      incomplete_scans: totals.incompleteScans,
-      sequence_holes: totals.sequenceHoles,
-      sts_bundle_streams: totals.streamsChecked,
+      [AUDIT_RELAY_HOLE_SWEEP_FIELDS.hotCopyParked]: totals.hotCopyParked,
+      [AUDIT_RELAY_HOLE_SWEEP_FIELDS.deadLetterAxiomOwed]: totals.deadLetterAxiomOwed,
+      [AUDIT_RELAY_HOLE_SWEEP_FIELDS.directAxiomPending]: totals.directAxiomPending,
+      [AUDIT_RELAY_HOLE_SWEEP_FIELDS.incompleteScans]: totals.incompleteScans,
+      [AUDIT_RELAY_HOLE_SWEEP_FIELDS.sequenceHoles]: totals.sequenceHoles,
+      [AUDIT_RELAY_HOLE_SWEEP_FIELDS.stsBundleStreams]: totals.streamsChecked,
     };
   } catch (error) {
     console.error(
@@ -172,6 +177,11 @@ export async function handleScheduled(controller: ScheduledController, env: Env)
     );
   }
   console.log(
-    JSON.stringify({ event: 'audit_relay.hole_sweep', checked, failures, ...(custody ?? {}) })
+    JSON.stringify({
+      event: AUDIT_RELAY_HOLE_SWEEP_EVENT,
+      checked,
+      [AUDIT_RELAY_HOLE_SWEEP_FIELDS.failures]: failures,
+      ...(custody ?? {}),
+    })
   );
 }

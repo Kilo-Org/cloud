@@ -4974,7 +4974,8 @@
       "unassignedMember": "Atanmamış",
       "page": "Sayfa {{page}} · En fazla 100 satır",
       "previous": "Önceki",
-      "next": "Sonraki"
+      "next": "Sonraki",
+      "selectOneOrg": "İşlem ücretlerini incelemek için bir organizasyon seçin."
     },
     "filters": {
       "title": "Kullanımı filtrele",
@@ -5013,6 +5014,15 @@
       "csvCost": "Maliyet (USD)",
       "rowSummary": "{{requests}} istek · {{tokens}}",
       "emptyTitle": "Kullanım verisi yok"
+    },
+    "scope": {
+      "title": "Kapsam",
+      "allUsage": "Tüm kullanım",
+      "myUsage": "Kendi kullanımım",
+      "allOrganizations": "Tüm organizasyonlar",
+      "myUsageNotice": "{{organization}} organizasyonunda Kendi kullanımım görünümünü görüntülüyorsunuz.",
+      "thisOrganization": "bu organizasyon",
+      "viewOrgWide": "Organizasyon genelindeki kullanımı görüntüle"
     }
   },
   "integrations": {

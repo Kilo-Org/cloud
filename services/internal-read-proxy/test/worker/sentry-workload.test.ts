@@ -1,132 +1,10 @@
-import { INTERNAL_READ_PROXY_PATHS as PATHS, type BundleResult } from '@kilocode/sts-contracts';
-import {
-  createExecutionContext,
-  env,
-  runInDurableObject,
-  waitOnExecutionContext,
-} from 'cloudflare:test';
+import { INTERNAL_READ_PROXY_PATHS as PATHS } from '@kilocode/sts-contracts';
 import { describe, expect, it, vi } from 'vitest';
-import type { AuthDeps } from '../../src/auth';
-import { readConfig, tokenLedgerStub, type Env } from '../../src/env';
-import { handleRequest } from '../../src/index';
-import { queryAuditEvents } from './audit-events';
-import { fakeAuthDeps } from './fake-auth';
+import { createFailingVerifier, createStsVerifier, createWorkloadProxy } from './workload-harness';
 
-const CONFIG = readConfig(env);
 const TOKEN_NAME = 'IRP_SENTRY_READ_TOKEN';
 const UPSTREAM_TOKEN = ['sntrys', 'synthetic-only'].join('_');
-const STS_BEARER = 'sts-workload-jwt-token';
-
-type StsOverrides = {
-  workload?: string;
-  jti?: string;
-  expOffsetSeconds?: number;
-  credential?: string;
-  issuerKind?: string;
-};
-
-function stsVerifier(overrides: StsOverrides = {}) {
-  const verify = vi.fn(async (_input: string, route: { scope: string }) => {
-    const now = Math.floor(Date.now() / 1000);
-    return {
-      ok: true as const,
-      issuerKind: overrides.issuerKind ?? 'sts',
-      credential: overrides.credential ?? 'access_token',
-      caller: { kind: 'service' as const, workload: overrides.workload ?? 'kwf-scanner' },
-      claims: {
-        iss: 'http://localhost:8825',
-        aud: 'internal-read-proxy',
-        sub: `service:${overrides.workload ?? 'kwf-scanner'}`,
-        client_id: overrides.workload ?? 'kwf-scanner',
-        jti: overrides.jti ?? JTI,
-        iat: now,
-        exp: now + (overrides.expOffsetSeconds ?? 300),
-        env: 'development' as const,
-        scope: route.scope,
-      },
-    };
-  });
-  return {
-    verify,
-    warm: vi.fn(),
-    checkBrowserSession: vi.fn(async () => ({ ok: true as const })),
-    checkUtsTokenRecord: vi.fn(async () => ({ ok: true as const })),
-    checkUtsPatRecord: vi.fn(async () => ({ ok: true as const })),
-  } as unknown as AuthDeps['verifier'];
-}
-
-function failingVerifier(status: number) {
-  const verify = vi.fn(async () => ({ ok: false as const, status, reason: 'verifier_refusal' }));
-  return {
-    verify,
-    warm: vi.fn(),
-    checkBrowserSession: vi.fn(async () => ({ ok: true as const })),
-    checkUtsTokenRecord: vi.fn(async () => ({ ok: true as const })),
-  } as unknown as AuthDeps['verifier'];
-}
-
-let JTI = crypto.randomUUID();
-
-async function setup(fetchUpstream: typeof fetch, verifier: AuthDeps['verifier']) {
-  JTI = crypto.randomUUID();
-  const bundle: BundleResult = {
-    status: 'ok',
-    workload: 'internal-read-proxy',
-    environment: 'development',
-    etag: '"0123456789abcdef"',
-    stale: false,
-    fetchedAt: new Date().toISOString(),
-    secrets: { [TOKEN_NAME]: { value: UPSTREAM_TOKEN, version: 1 } },
-    missing: [],
-  };
-  const testEnv: Env = {
-    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-    ...env,
-    STS: {
-      getBundle: vi.fn(async () => bundle),
-      async mintTokens() {
-        throw new Error('unexpected STS mint');
-      },
-    },
-  };
-  const authDeps = fakeAuthDeps({ verifier });
-  const executeQuery = vi.fn(async () => ({
-    status: 'ok' as const,
-    columns: [],
-    rows: [],
-    rowCount: 0,
-    truncated: false,
-    durationMs: 1,
-  }));
-  return {
-    authDeps,
-    executeQuery,
-    async post(path: string, body: unknown, bearer: string | null = STS_BEARER) {
-      const ctx = createExecutionContext();
-      const response = await handleRequest(
-        new Request(`https://read-proxy.test${path}`, {
-          method: 'POST',
-          headers: {
-            ...(bearer === null ? {} : { authorization: `Bearer ${bearer}` }),
-            'content-type': 'application/json',
-          },
-          body: JSON.stringify(body),
-        }),
-        testEnv,
-        ctx,
-        { authDeps: () => authDeps, fetch: fetchUpstream, executeQuery }
-      );
-      const text = await response.text();
-      await waitOnExecutionContext(ctx);
-      return {
-        status: response.status,
-        headers: response.headers,
-        text,
-        body: JSON.parse(text) as unknown,
-      };
-    },
-  };
-}
+const SENTRY_SECRETS = { [TOKEN_NAME]: UPSTREAM_TOKEN };
 
 const ISSUES_UPSTREAM = [
   {
@@ -140,8 +18,10 @@ const ISSUES_UPSTREAM = [
 describe('Sentry STS workload authentication', () => {
   it('(b) refuses the same bearer on every non-Sentry route before verify, body-driven execution, or ledger writes', async () => {
     const fetchUpstream = vi.fn<typeof fetch>(async () => Response.json([]));
-    const verifier = stsVerifier();
-    const proxy = await setup(fetchUpstream, verifier);
+    const verifier = createStsVerifier();
+    const proxy = await createWorkloadProxy(fetchUpstream, verifier, {
+      secrets: SENTRY_SECRETS,
+    });
     const cases: [string, unknown][] = [
       [PATHS.dbQuery, { sql: 'SELECT 1' }],
       [PATHS.r2List, { bucket: 'cloud-agent-runtime' }],
@@ -150,15 +30,7 @@ describe('Sentry STS workload authentication', () => {
       [PATHS.analyticsEngineSql, { sql: 'SELECT 1' }],
     ];
 
-    const rateRowsBefore = await runInDurableObject(
-      tokenLedgerStub(env, CONFIG, 'sentry'),
-      (_instance, state) =>
-        state.storage.sql
-          .exec<{ token_id: string; count: number }>(
-            "SELECT token_id, count FROM token_rate_window WHERE token_id = 'workload:kwf-scanner:sentry'"
-          )
-          .toArray()
-    );
+    const rateRowsBefore = await proxy.queryRateWindowRows('sentry', 'workload:kwf-scanner:sentry');
     for (const [path, body] of cases) {
       const result = await proxy.post(path, body);
       expect(result.status, path).toBe(401);
@@ -169,23 +41,17 @@ describe('Sentry STS workload authentication', () => {
     expect(proxy.executeQuery).not.toHaveBeenCalled();
     expect(proxy.authDeps.checkWebEligibility).not.toHaveBeenCalled();
     // No audit writes happened for this workload identity.
-    expect(await queryAuditEvents(env, CONFIG, 'sentry', JTI)).toEqual([]);
-    const rateRowsAfter = await runInDurableObject(
-      tokenLedgerStub(env, CONFIG, 'sentry'),
-      (_instance, state) =>
-        state.storage.sql
-          .exec<{ token_id: string; count: number }>(
-            "SELECT token_id, count FROM token_rate_window WHERE token_id = 'workload:kwf-scanner:sentry'"
-          )
-          .toArray()
-    );
+    expect(await proxy.queryAuditEvents('sentry')).toEqual([]);
+    const rateRowsAfter = await proxy.queryRateWindowRows('sentry', 'workload:kwf-scanner:sentry');
     expect(rateRowsAfter).toEqual(rateRowsBefore);
   });
 
   it('(b2) refuses a missing bearer on a Sentry route before verification', async () => {
     const fetchUpstream = vi.fn<typeof fetch>(async () => Response.json(ISSUES_UPSTREAM));
-    const verifier = stsVerifier();
-    const proxy = await setup(fetchUpstream, verifier);
+    const verifier = createStsVerifier();
+    const proxy = await createWorkloadProxy(fetchUpstream, verifier, {
+      secrets: SENTRY_SECRETS,
+    });
     const result = await proxy.post(PATHS.sentryIssuesList, {}, null);
     expect(result.status).toBe(401);
     expect(result.body).toEqual({ status: 'unauthorized' });
@@ -196,7 +62,9 @@ describe('Sentry STS workload authentication', () => {
   it('(c) refuses a token minted for another workload (web or retired kwf-janitor-sentry) with 401', async () => {
     for (const workload of ['web', 'kwf-janitor-sentry']) {
       const fetchUpstream = vi.fn<typeof fetch>(async () => Response.json(ISSUES_UPSTREAM));
-      const proxy = await setup(fetchUpstream, stsVerifier({ workload }));
+      const proxy = await createWorkloadProxy(fetchUpstream, createStsVerifier({ workload }), {
+        secrets: SENTRY_SECRETS,
+      });
       const result = await proxy.post(PATHS.sentryIssuesList, {});
       expect(result.status, workload).toBe(401);
       expect(result.body, workload).toEqual({ status: 'unauthorized' });
@@ -207,7 +75,9 @@ describe('Sentry STS workload authentication', () => {
   it('(c2) refuses a non-access-token credential and a non-UUID jti with 401', async () => {
     for (const overrides of [{ credential: 'pat' }, { issuerKind: 'uts' }, { jti: 'not-a-uuid' }]) {
       const fetchUpstream = vi.fn<typeof fetch>(async () => Response.json(ISSUES_UPSTREAM));
-      const proxy = await setup(fetchUpstream, stsVerifier(overrides));
+      const proxy = await createWorkloadProxy(fetchUpstream, createStsVerifier(overrides), {
+        secrets: SENTRY_SECRETS,
+      });
       const result = await proxy.post(PATHS.sentryIssuesList, {});
       expect(result.status, JSON.stringify(overrides)).toBe(401);
       expect(result.body).toEqual({ status: 'unauthorized' });
@@ -218,8 +88,10 @@ describe('Sentry STS workload authentication', () => {
   it('(c3) maps Sentry workload verifier failures to 401/503 without calling upstream', async () => {
     for (const status of [401, 503]) {
       const fetchUpstream = vi.fn<typeof fetch>(async () => Response.json(ISSUES_UPSTREAM));
-      const verifier = failingVerifier(status);
-      const refused = await (await setup(fetchUpstream, verifier)).post(PATHS.sentryIssuesList, {});
+      const verifier = createFailingVerifier(status);
+      const refused = await (
+        await createWorkloadProxy(fetchUpstream, verifier, { secrets: SENTRY_SECRETS })
+      ).post(PATHS.sentryIssuesList, {});
       expect(refused.status, `verifier status ${status}`).toBe(status);
       expect(verifier.verify).toHaveBeenCalledTimes(1);
       expect(fetchUpstream).not.toHaveBeenCalled();

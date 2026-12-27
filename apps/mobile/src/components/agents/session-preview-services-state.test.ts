@@ -69,6 +69,15 @@ describe('selectPreviewState', () => {
 });
 
 describe('previewOpenErrorMessage', () => {
+  it('keeps the sign-in copy for the preview auth refusal', () => {
+    const message = previewOpenErrorMessage(
+      trpcError('UNAUTHORIZED', 'Sign in again to open this preview')
+    );
+
+    expect(message).toBe(i18n.t('login.sessionEnded'));
+    expect(message).not.toBe('Sign in again to open this preview');
+  });
+
   it('keeps the catalog copy for a known organization trial refusal', () => {
     const message = previewOpenErrorMessage(
       trpcError('FORBIDDEN', ORGANIZATION_TRIAL_EXPIRED_MESSAGE)

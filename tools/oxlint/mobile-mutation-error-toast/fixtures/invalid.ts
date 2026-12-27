@@ -61,3 +61,58 @@ export const asyncHandler = useMutation({
     toast.error(error.message); // reported
   },
 });
+export const cyclicA = { ...cyclicB, onError: error => toast.error(error.message) }; // reported
+const cyclicB = { ...cyclicA };
+useMutation(cyclicA);
+const sharedHandler = (error: { message: string }) => {
+  toast.error(error.message); // reported
+};
+export const sharedHandlerUse = useMutation(
+  trpc.item.update.mutationOptions({ onError: sharedHandler })
+);
+const onError = (error: { message: string }) => {
+  announcingToast.error(error.message); // reported
+};
+export const shorthandHandlerUse = useMutation({ onError });
+const toastFailure = (error: { message: string }) => {
+  toast.error(error.message); // reported
+};
+export const wrappedHandler = useMutation({
+  onError: error => {
+    toastFailure(error);
+  },
+});
+const toastBuiltFailure = (error: { message: string }) => {
+  toast.error(error.message); // reported
+};
+const buildOptions = () => ({
+  onError: (error: { message: string }) => {
+    toastBuiltFailure(error);
+  },
+});
+export const builtOptions = useMutation(trpc.item.update.mutationOptions(buildOptions()));
+export const destructuredParam = useMutation({
+  onError: ({ message }) => toast.error(message), // reported
+});
+export const renamedDestructuredParam = useMutation({
+  onError: ({ message: detail }) => toast.error(detail), // reported
+});
+export const destructuredLocal = useMutation({
+  onError: error => {
+    const { message } = error;
+    toast.error(message); // reported
+  },
+});
+export const aliasedError = useMutation({
+  onError: error => {
+    const e = error;
+    toast.error(e.message); // reported
+  },
+});
+export const aliasedMessage = useMutation({
+  onError: error => {
+    const { message } = error;
+    const detail = message;
+    toast.error(detail); // reported
+  },
+});

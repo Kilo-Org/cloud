@@ -61,3 +61,28 @@ export const nonHandler = () => {
     toast.error(failure instanceof Error ? failure.message : t('common.somethingWentWrong'));
   }
 };
+const safeHandler = (failure: { message: string }) => {
+  announcingToast.error(knownServerErrorMessage(failure) ?? t('common.somethingWentWrong'));
+};
+export const sharedSafeHandler = useMutation({ onError: safeHandler });
+const safeWrapper = (failure: unknown) =>
+  toast.error(knownServerErrorMessage(failure) ?? t('common.somethingWentWrong'));
+export const wrappedSafe = useMutation({ onError: failure => safeWrapper(failure) });
+export const safeDestructured = useMutation({
+  onError: ({ message }) => toast.error(localFailureMessage(message)),
+});
+export const safeAliasedClassification = useMutation({
+  onError: failure => {
+    const classified = classifyFailure(failure);
+    const alias = classified;
+    toast.error(alias.message);
+  },
+});
+const safeCycleA = {
+  ...safeCycleB,
+  onError: failure => toast.error(knownServerErrorMessage(failure) ?? ''),
+};
+const safeCycleB = { ...safeCycleA };
+export const safeCycle = useMutation(safeCycleA);
+const unrelatedRawHelper = (error: { message: string }) => toast.error(error.message);
+export const unrelatedRawHelperValue = unrelatedRawHelper;

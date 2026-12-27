@@ -67,7 +67,7 @@ test('reports raw mutation onError error.message toasts', async () => {
       .sort((left, right) => left - right),
     expected
   );
-  assert.equal(expected.length, 14);
+  assert.equal(expected.length, 24);
   assert.equal(exitCode, 1);
 });
 

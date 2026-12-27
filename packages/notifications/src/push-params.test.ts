@@ -3,6 +3,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { SECURITY_SEVERITIES } from '@kilocode/app-shared/security-agent';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 
@@ -22,6 +23,12 @@ const LOCALES_DIR = fileURLToPath(new URL('./locales/', import.meta.url));
 
 /** The severity and the catalog entry that translates it, for each known level. */
 const SEVERITY_ENTRIES = Object.entries(SECURITY_FINDING_SEVERITY_KEYS);
+
+it('keys every canonical security severity', () => {
+  expect(Object.keys(SECURITY_FINDING_SEVERITY_KEYS).sort()).toEqual(
+    [...SECURITY_SEVERITIES].sort()
+  );
+});
 
 /**
  * The one subtree a push catalog must carry for a severity to render. Read as a

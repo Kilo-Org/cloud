@@ -444,7 +444,15 @@
       "mappingGatewayModel": "Slug samhla an gheata",
       "mappingCustomModel": "Ainm imscartha",
       "addMapping": "Cuir mapáil leis",
-      "removeMapping": "Bain mapáil {{number}}"
+      "removeMapping": "Bain mapáil {{number}}",
+      "kiloCreditsFallback": {
+        "title": "Fill ar chreidmheasanna Kilo",
+        "descriptionEnabled": "Na hiarratais nach féidir le heochracha BYOK na heagraíochta, naisc ChatGPT na mball nó nasc Claude freastal orthu (teoranta ó thaobh ráta, as cuóta, nó ag teip), leanfaidh siad ar sholáthairí Kilo féin agus gearrfar ar chreidmheasanna Kilo na heagraíochta iad.",
+        "descriptionDisabled": "Na hiarratais nach féidir le heochracha BYOK na heagraíochta, naisc ChatGPT na mball nó nasc Claude freastal orthu (teoranta ó thaobh ráta, as cuóta, nó ag teip), teipfidh siad le hearráid ina ionad. Ní úsáidtear creidmheasanna Kilo na heagraíochta riamh dóibh.",
+        "scopeNote": "Úsáideann iarratais ar mhúnlaí nach bhfuil aon bhealach BYOK acu, nó a bhfuil a n-eochracha agus a naisc dícheangailte nó múchta go léir, creidmheasanna Kilo i gcónaí. Fillfidh múnlaí uathoibríocha ar chreidmheasanna Kilo i gcónaí.",
+        "readOnly": "Ní féidir ach le húinéirí agus riarthóirí na heagraíochta an socrú seo a athrú.",
+        "loadErrorTitle": "Níorbh fhéidir an socrú seo a lódáil"
+      }
     },
     "dataExport": {
       "title": "Do chuid sonraí",

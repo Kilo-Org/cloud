@@ -441,7 +441,15 @@
       "mappingGatewayModel": "Gateway-modell slug",
       "mappingCustomModel": "Deployment neve",
       "addMapping": "Megfeleltetés hozzáadása",
-      "removeMapping": "{{number}}. megfeleltetés eltávolítása"
+      "removeMapping": "{{number}}. megfeleltetés eltávolítása",
+      "kiloCreditsFallback": {
+        "title": "Visszaesés a Kilo-kreditekre",
+        "descriptionEnabled": "Azok a kérések, amelyeket a szervezet BYOK-kulcsai, a tagok ChatGPT-kapcsolatai vagy a Claude-hivatkozás nem tud kiszolgálni (sebességkorlátozás, elfogyott kvóta vagy hiba miatt), a Kilo saját szolgáltatóin folytatódnak, és a szervezet Kilo-kreditjeinek terhére kerülnek elszámolásra.",
+        "descriptionDisabled": "Azok a kérések, amelyeket a szervezet BYOK-kulcsai, a tagok ChatGPT-kapcsolatai vagy a Claude-hivatkozás nem tud kiszolgálni (sebességkorlátozás, elfogyott kvóta vagy hiba miatt), hibával meghiúsulnak. A szervezet Kilo-kreditjei soha nem kerülnek felhasználásra ezekhez.",
+        "scopeNote": "Azok a modellek iránti kérések, amelyekhez nincs BYOK-útvonal, vagy amelyek kulcsai és kapcsolatai le vannak választva, illetve mind ki vannak kapcsolva, mindig Kilo-krediteket használnak. Az automatikus modellek mindig Kilo-kreditekre esnek vissza.",
+        "readOnly": "Ezt a beállítást csak a szervezet tulajdonosai és rendszergazdái módosíthatják.",
+        "loadErrorTitle": "Ezt a beállítást nem sikerült betölteni"
+      }
     },
     "dataExport": {
       "title": "Az adataid",

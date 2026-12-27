@@ -441,7 +441,15 @@
       "mappingGatewayModel": "የGateway ሞዴል slug",
       "mappingCustomModel": "የDeployment ስም",
       "addMapping": "ማዛመጃ አክል",
-      "removeMapping": "ማዛመጃ {{number}} አስወግድ"
+      "removeMapping": "ማዛመጃ {{number}} አስወግድ",
+      "kiloCreditsFallback": {
+        "title": "ወደ Kilo ክሬዲት መመለስ",
+        "descriptionEnabled": "የድርጅቱ BYOK ቁልፎች፣ የአባላት ChatGPT ግንኙነቶች ወይም Claude አገናኝ ማስተናገድ የማይችሏቸው ጥያቄዎች (የፍጥነት ገድብ፣ የኮታ እጥረት ወይም ውድቀት ሲያጋጥማቸው) በKilo የራሱ አቅራቢዎች ላይ ይቀጥላሉ እና በድርጅቱ የKilo ክሬዲት ይከፈላሉ።",
+        "descriptionDisabled": "የድርጅቱ BYOK ቁልፎች፣ የአባላት ChatGPT ግንኙነቶች ወይም Claude አገናኝ ማስተናገድ የማይችሏቸው ጥያቄዎች (የፍጥነት ገድብ፣ የኮታ እጥረት ወይም ውድቀት ሲያጋጥማቸው) በምትኩ በስህተት ይሳነላሉ። የድርጅቱ የKilo ክሬዲት ለእነዚህ ጥያቄዎች በፍጹም አይውልም።",
+        "scopeNote": "BYOK መንገድ የሌላቸው ወይም ቁልፎቻቸውና ግንኙነቶቻቸው የተቋረጡ ወይም ሁሉም የተሰናከሉ ሞዴሎች ጥያቄዎች ሁልጊዜ የKilo ክሬዲት ይጠቀማሉ። Auto ሞዴሎች ሁልጊዜ ወደ Kilo ክሬዲት ይመለሳሉ።",
+        "readOnly": "ይህን ቅንብር መቀየር የሚችሉት የድርጅቱ ባለቤቶች እና አስተዳዳሪዎች ብቻ ናቸው።",
+        "loadErrorTitle": "ይህን ቅንብር መጫን አልተቻለም"
+      }
     },
     "dataExport": {
       "title": "የእርስዎ ውሂብ",

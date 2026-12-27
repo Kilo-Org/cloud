@@ -442,7 +442,15 @@
       "mappingGatewayModel": "Gateway model slug",
       "mappingCustomModel": "Deployment name",
       "addMapping": "Adaugă mapare",
-      "removeMapping": "Elimină maparea {{number}}"
+      "removeMapping": "Elimină maparea {{number}}",
+      "kiloCreditsFallback": {
+        "title": "Folosește creditele Kilo ca soluție de rezervă",
+        "descriptionEnabled": "Cererile pe care cheile BYOK ale organizației, conexiunile ChatGPT ale membrilor sau conexiunea Claude nu le pot deservi (din cauza limitării ratei, a cotei epuizate sau a erorilor) continuă pe furnizorii proprii ai Kilo și sunt debitate din creditele Kilo ale organizației.",
+        "descriptionDisabled": "Cererile pe care cheile BYOK ale organizației, conexiunile ChatGPT ale membrilor sau conexiunea Claude nu le pot deservi (din cauza limitării ratei, a cotei epuizate sau a erorilor) eșuează în schimb cu o eroare. Creditele Kilo ale organizației nu sunt niciodată utilizate pentru ele.",
+        "scopeNote": "Cererile pentru modelele fără rută BYOK sau ale căror chei și conexiuni sunt deconectate ori toate dezactivate utilizează întotdeauna creditele Kilo. Modelele auto recurg întotdeauna la creditele Kilo.",
+        "readOnly": "Doar proprietarii și administratorii organizației pot modifica această setare.",
+        "loadErrorTitle": "Nu s-a putut încărca această setare"
+      }
     },
     "dataExport": {
       "title": "Datele tale",

@@ -441,7 +441,15 @@
       "mappingGatewayModel": "Slug ya modeli ya gateway",
       "mappingCustomModel": "Jina la deployment",
       "addMapping": "Ongeza ulinganishaji",
-      "removeMapping": "Ondoa ulinganishaji {{number}}"
+      "removeMapping": "Ondoa ulinganishaji {{number}}",
+      "kiloCreditsFallback": {
+        "title": "Tumia salio la Kilo kama mbadala",
+        "descriptionEnabled": "Maombi ambayo hayawezi kuhudumiwa na funguo za BYOK za shirika, miunganisho ya ChatGPT ya wanachama au kiungo cha Claude (imewekewa kikomo cha kasi, imekosa kiwango, au inashindwa) yanaendelea kwenye watoa huduma wa Kilo wenyewe na yanatozwa kwenye salio la Kilo la shirika.",
+        "descriptionDisabled": "Maombi ambayo hayawezi kuhudumiwa na funguo za BYOK za shirika, miunganisho ya ChatGPT ya wanachama au kiungo cha Claude (imewekewa kikomo cha kasi, imekosa kiwango, au inashindwa) yanashindwa kwa hitilafu badala yake. Salio la Kilo la shirika halitumiki kamwe kwa maombi hayo.",
+        "scopeNote": "Maombi ya modeli zisizo na njia ya BYOK, au ambazo funguo na miunganisho yake imekatwa au yote imezimwa, hutumia salio la Kilo kila wakati. Modeli za kiotomatiki hurudi kwenye salio la Kilo kila wakati.",
+        "readOnly": "Ni wamiliki na wasimamizi wa shirika pekee wanaweza kubadilisha mpangilio huu.",
+        "loadErrorTitle": "Imeshindikana kupakia mpangilio huu"
+      }
     },
     "dataExport": {
       "title": "Data yako",

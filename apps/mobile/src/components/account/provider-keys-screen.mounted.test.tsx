@@ -75,6 +75,7 @@ const state = vi.hoisted(() => {
       },
     }),
   });
+  const initialFallback: { enabled: boolean } = { enabled: true };
   return {
     keys: [] as Key[],
     queryData: undefined as Key[] | undefined,
@@ -82,6 +83,9 @@ const state = vi.hoisted(() => {
     error: false,
     errorCause: null as unknown,
     fetchStatus: 'idle' as 'fetching' | 'paused' | 'idle',
+    fallback: initialFallback,
+    fallbackError: false,
+    refetchFallback: vi.fn(),
     role: 'owner' as string | undefined,
     confirm: vi.fn(),
     mutations: [] as MutationOptions[],
@@ -89,6 +93,7 @@ const state = vi.hoisted(() => {
       setEnabled: vi.fn(),
       test: vi.fn(),
       delete: vi.fn(),
+      setKiloCreditsFallback: vi.fn(),
     },
     mutate: vi.fn(),
     push: vi.fn(),
@@ -106,15 +111,28 @@ vi.mock('@tanstack/react-query', async importOriginal => {
   const actual = await importOriginal<typeof ReactQuery>();
   return {
     ...actual,
-    useQuery: () => ({
-      data: state.queryData ?? state.keys,
-      isPending: false,
-      isError: state.error,
-      error: state.errorCause,
-      isFetching: false,
-      fetchStatus: state.fetchStatus,
-      refetch: vi.fn(),
-    }),
+    useQuery: (options?: { kind?: string }) => {
+      if (options?.kind === 'kiloCreditsFallback') {
+        return {
+          data: state.fallbackError ? undefined : state.fallback,
+          isPending: false,
+          isError: state.fallbackError,
+          error: state.fallbackError ? new Error('fallback read failed') : null,
+          isFetching: false,
+          fetchStatus: 'idle',
+          refetch: state.refetchFallback,
+        };
+      }
+      return {
+        data: state.queryData ?? state.keys,
+        isPending: false,
+        isError: state.error,
+        error: state.errorCause,
+        isFetching: false,
+        fetchStatus: state.fetchStatus,
+        refetch: vi.fn(),
+      };
+    },
     useMutation: (options: MutationOptions) => {
       state.mutations.push(options);
       return { mutate: state.mutate, isPending: false, variables: undefined };
@@ -160,6 +178,18 @@ vi.mock('@/lib/trpc', () => ({
         mutationOptions: (options: MutationOptions) => ({
           kind: 'delete',
           mutationFn: state.dispatch.delete,
+          ...options,
+        }),
+      },
+      getKiloCreditsFallback: {
+        queryOptions: () => ({ kind: 'kiloCreditsFallback' }),
+        queryKey: () => ['byok', 'getKiloCreditsFallback'],
+        pathFilter: () => ({ queryKey: ['byok', 'getKiloCreditsFallback'] }),
+      },
+      setKiloCreditsFallback: {
+        mutationOptions: (options: MutationOptions) => ({
+          kind: 'setKiloCreditsFallback',
+          mutationFn: state.dispatch.setKiloCreditsFallback,
           ...options,
         }),
       },
@@ -227,6 +257,18 @@ function textsInRow(root: ReactTestRenderer['root'], provider: string) {
     throw new Error(`the ${provider} switch has no row`);
   }
   return row.findAll(node => Object.is(node.type, 'Text')).map(node => node.props.children);
+}
+
+function fallbackSwitch(root: ReactTestRenderer['root']) {
+  const found = root.findAll(
+    node =>
+      Object.is(node.type, SWITCH) && node.props.accessibilityLabel === 'Fall back to Kilo credits'
+  );
+  const [only] = found;
+  if (!only || found.length !== 1) {
+    throw new Error(`expected one fallback switch, found ${found.length}`);
+  }
+  return only;
 }
 
 function button(root: ReactTestRenderer['root'], label: string) {
@@ -331,6 +373,8 @@ beforeEach(() => {
   state.error = false;
   state.errorCause = null;
   state.fetchStatus = 'idle';
+  state.fallback = { enabled: true };
+  state.fallbackError = false;
   state.role = 'owner';
   state.mutations = [];
   state.queryData = undefined;
@@ -375,6 +419,8 @@ beforeEach(() => {
   state.dispatch.setEnabled.mockReset();
   state.dispatch.test.mockReset();
   state.dispatch.delete.mockReset();
+  state.dispatch.setKiloCreditsFallback.mockReset();
+  state.refetchFallback.mockClear();
   vi.mocked(announcingToast.success).mockClear();
   vi.mocked(announcingToast.error).mockClear();
 });
@@ -562,6 +608,39 @@ describe('ProviderKeysScreen', () => {
       is_enabled: false,
     });
     expect(state.mutate).toHaveBeenCalledWith({ organizationId: 'org_1', id: 'key-1' });
+  });
+
+  it('shows the Kilo credits fallback card below an organization’s keys', async () => {
+    const root = await mount('org_1');
+
+    expect(fallbackSwitch(root).props.value).toBe(true);
+    expect(fallbackSwitch(root).props.disabled).toBe(false);
+    expect(
+      root.findAll(node => Object.is(node.type, 'Text')).map(node => node.props.children)
+    ).toContain('Fall back to Kilo credits');
+  });
+
+  it('does not show the Kilo credits fallback card for a personal account', async () => {
+    const root = await mount();
+
+    expect(
+      root.findAll(
+        node =>
+          Object.is(node.type, SWITCH) &&
+          node.props.accessibilityLabel === 'Fall back to Kilo credits'
+      )
+    ).toHaveLength(0);
+  });
+
+  it('shows the fallback setting read-only for a billing manager who can edit keys', async () => {
+    state.role = 'billing_manager';
+    const root = await mount('org_1');
+
+    expect(switchFor(root, 'Anthropic').props.disabled).toBe(false);
+    expect(fallbackSwitch(root).props.disabled).toBe(true);
+    expect(
+      root.findAll(node => Object.is(node.type, 'Text')).map(node => node.props.children)
+    ).toContain('Only organization owners and admins can change this setting.');
   });
 
   it('opens the organization’s add form with its scope', async () => {

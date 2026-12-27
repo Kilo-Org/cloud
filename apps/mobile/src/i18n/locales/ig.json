@@ -440,7 +440,15 @@
       "mappingGatewayModel": "Gateway model slug",
       "mappingCustomModel": "Aha deployment",
       "addMapping": "Tinye njikọ",
-      "removeMapping": "Wepụ njikọ {{number}}"
+      "removeMapping": "Wepụ njikọ {{number}}",
+      "kiloCreditsFallback": {
+        "title": "Laghachi na ego ojiji Kilo",
+        "descriptionEnabled": "Arịrịọ ndị igodo BYOK nke òtù, njikọ ChatGPT nke ndị otu ma ọ bụ njikọ Claude enweghị ike ijere (amachibidoro ọnụego, oke agwụla, ma ọ bụ na-ada) na-aga n'ihu na ndị na-enye Kilo n'onwe ha ma a na-akwụ ha ụgwọ na ego ojiji Kilo nke òtù ahụ.",
+        "descriptionDisabled": "Arịrịọ ndị igodo BYOK nke òtù, njikọ ChatGPT nke ndị otu ma ọ bụ njikọ Claude enweghị ike ijere (amachibidoro ọnụego, oke agwụla, ma ọ bụ na-ada) na-ada na njehie kama. A naghị eji ego ojiji Kilo nke òtù ahụ maka ha.",
+        "scopeNote": "Arịrịọ maka model ndị enweghị ụzọ BYOK, ma ọ bụ nke igodo na njikọ ya enweghị njikọ ma ọ bụ gbanyụrụ ha niile, na-ejikarị ego ojiji Kilo. Model akpaghị aka na-alaghachikarị na ego ojiji Kilo.",
+        "readOnly": "Ọ bụ naanị ndị nwe òtù na ndị nchịkwa nwere ike ịgbanwe ntọala a.",
+        "loadErrorTitle": "Enweghị ike ibudata ntọala a"
+      }
     },
     "dataExport": {
       "title": "Data gị",

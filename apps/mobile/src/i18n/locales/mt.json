@@ -444,7 +444,15 @@
       "mappingGatewayModel": "Slug tal-mudell tal-gateway",
       "mappingCustomModel": "Isem tad-deployment",
       "addMapping": "Żid mappjar",
-      "removeMapping": "Neħħi l-mappjar {{number}}"
+      "removeMapping": "Neħħi l-mappjar {{number}}",
+      "kiloCreditsFallback": {
+        "title": "Irrikorri għall-krediti ta' Kilo",
+        "descriptionEnabled": "It-talbiet li ċ-ċwievet BYOK tal-organizzazzjoni, il-konnessjonijiet ChatGPT tal-membri jew il-link ta' Claude ma jistgħux jissodisfaw (limitat mir-rata, barra mill-kwota, jew qed jiffallu) jkomplu fuq il-fornituri proprji ta' Kilo u jiġu ċċarġjati fuq il-krediti ta' Kilo tal-organizzazzjoni.",
+        "descriptionDisabled": "It-talbiet li ċ-ċwievet BYOK tal-organizzazzjoni, il-konnessjonijiet ChatGPT tal-membri jew il-link ta' Claude ma jistgħux jissodisfaw (limitat mir-rata, barra mill-kwota, jew qed jiffallu) ifallu b'żball minflok. Il-krediti ta' Kilo tal-organizzazzjoni qatt ma jintużaw għalihom.",
+        "scopeNote": "It-talbiet għal mudelli mingħajr rotta BYOK, jew li ċ-ċwievet u l-konnessjonijiet tagħhom huma skonnettjati jew kollha mitfija, dejjem jużaw il-krediti ta' Kilo. Il-mudelli awtomatiċi dejjem jirrikorru għall-krediti ta' Kilo.",
+        "readOnly": "Biss sidien u amministraturi tal-organizzazzjoni jistgħu jbiddlu dan is-setting.",
+        "loadErrorTitle": "Dan is-setting ma setax jitgħabba"
+      }
     },
     "dataExport": {
       "title": "Id-data tiegħek",

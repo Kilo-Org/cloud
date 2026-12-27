@@ -441,7 +441,15 @@
       "mappingGatewayModel": "د gateway ماډل slug",
       "mappingCustomModel": "د deployment نوم",
       "addMapping": "نښلونه زیاته کړئ",
-      "removeMapping": "نښلونه {{number}} لرې کړئ"
+      "removeMapping": "نښلونه {{number}} لرې کړئ",
+      "kiloCreditsFallback": {
+        "title": "Kilo کریډیټ ته بیرته راګرځېدل",
+        "descriptionEnabled": "هغه غوښتنې چې د سازمان BYOK کیلي، د غړو ChatGPT اړیکې یا Claude لینک یې نشي پوره کولی (د کچې محدودیت، د کوټې ختمېدل، یا ناکامېدل) د Kilo په خپلو چمتوکوونکو کې دوام مومي او د سازمان د Kilo کریډیټ په حساب ځي.",
+        "descriptionDisabled": "هغه غوښتنې چې د سازمان BYOK کیلي، د غړو ChatGPT اړیکې یا Claude لینک یې نشي پوره کولی، پر ځای یې د خطا سره ناکامېږي. د سازمان Kilo کریډیټ هیڅکله د دوی لپاره نه کارول کیږي.",
+        "scopeNote": "هغه غوښتنې چې د BYOK لار نلري، یا چې کیلي او اړیکې یې قطع شوې یا ټولې بندې شوې وي، تل Kilo کریډیټ کاروي. Auto ماډلونه تل Kilo کریډیټ ته بیرته راګرځي.",
+        "readOnly": "یوازې د سازمان مالکین او ادمینان کولی شي دا تنظیم بدل کړي.",
+        "loadErrorTitle": "دا تنظیم بار نه شو"
+      }
     },
     "dataExport": {
       "title": "ستاسو معلومات",

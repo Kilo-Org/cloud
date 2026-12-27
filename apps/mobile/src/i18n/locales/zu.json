@@ -441,7 +441,15 @@
       "mappingGatewayModel": "I-gateway model slug",
       "mappingCustomModel": "Igama le-deployment",
       "addMapping": "Engeza ukufanisa",
-      "removeMapping": "Susa ukufanisa {{number}}"
+      "removeMapping": "Susa ukufanisa {{number}}",
+      "kiloCreditsFallback": {
+        "title": "Buyela kumakhredithi e-Kilo",
+        "descriptionEnabled": "Izicelo ezingakwazi ukusetshenziswa izikhiye ze-BYOK zenhlangano, ukuxhumana kwe-ChatGPT kwamalungu noma isixhumanisi se-Claude (kukhawulelwe izinga, kuphele isabelo, noma kuyahluleka) ziyaqhubeka kubahlinzeki bakwa-Kilo uqobo futhi zikhokhiswa kumakhredithi e-Kilo enhlangano.",
+        "descriptionDisabled": "Izicelo ezingakwazi ukusetshenziswa izikhiye ze-BYOK zenhlangano, ukuxhumana kwe-ChatGPT kwamalungu noma isixhumanisi se-Claude (kukhawulelwe izinga, kuphele isabelo, noma kuyahluleka) ziyahluleka ngesiphambano esikhundleni salokho. Amakhredithi e-Kilo enhlangano awasetshenziswa neze kuzo.",
+        "scopeNote": "Izicelo zamamodeli angenayo indlela ye-BYOK, noma izikhiye nokuxhumana kwazo okungaxhunyiwe noma konke kuvaliwe, zihlala zisebenzisa amakhredithi e-Kilo. Amamodeli e-Auto ahlala ebuyela kumakhredithi e-Kilo.",
+        "readOnly": "Abanikazi nabaphathi benhlangano kuphela abangashintsha lesi silungiselelo.",
+        "loadErrorTitle": "Asikwazanga ukulayisha lesi silungiselelo"
+      }
     },
     "dataExport": {
       "title": "Idatha yakho",

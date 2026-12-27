@@ -441,7 +441,15 @@
       "mappingGatewayModel": "Slug moodeela gateway",
       "mappingCustomModel": "Maqaa deployment",
       "addMapping": "Walqabsiisa dabaladhu",
-      "removeMapping": "Walqabsiisa {{number}} haqi"
+      "removeMapping": "Walqabsiisa {{number}} haqi",
+      "kiloCreditsFallback": {
+        "title": "Kiriiditii Kiloo irratti deebi'uu",
+        "descriptionEnabled": "Gaaffiiwwan furtuu BYOK dhaabbataa, walqabsiisa ChatGPT miseensotaa yookaan liinkii Claude tajaajiluu hin dandeenye (daangaa gaaffii, kuutaa dhumuu, yookaan kufaa jiran) dhiyeessitoota Kilo mataa isaatiin itti fufuun Kiriiditii Kiloo dhaabbataa irraa kaffalamu.",
+        "descriptionDisabled": "Gaaffiiwwan furtuu BYOK dhaabbataa, walqabsiisa ChatGPT miseensotaa yookaan liinkii Claude tajaajiluu hin dandeenye (daangaa gaaffii, kuutaa dhumuu, yookaan kufaa jiran) dogoggoraadhaan dhabamu. Kiriiditii Kiloo dhaabbataa isaaniif gonkumaa hin oolchu.",
+        "scopeNote": "Gaaffiiwwan moodelaalee daandii BYOK hin qabne, yookaan furtuu fi walqabsiisa isaanii addaan citee yookaan hundi dhaabate, yeroo hunda Kiriiditii Kiloo fayyadamu. Moodeloonni Auto yeroo hunda Kiriiditii Kiloo irratti deebi'u.",
+        "readOnly": "Abbootii dhaabbataa fi bulchitoonni qofa qindaa'ina kana jijjiiruu danda'u.",
+        "loadErrorTitle": "Qindaa'inni kun fe'uu hin danda'amne"
+      }
     },
     "dataExport": {
       "title": "Daataa kee",

@@ -440,7 +440,15 @@
       "mappingGatewayModel": "Slug model gateway",
       "mappingCustomModel": "Nama deployment",
       "addMapping": "Tambah pemetaan",
-      "removeMapping": "Hapus pemetaan {{number}}"
+      "removeMapping": "Hapus pemetaan {{number}}",
+      "kiloCreditsFallback": {
+        "title": "Gunakan kredit Kilo sebagai cadangan",
+        "descriptionEnabled": "Permintaan yang tidak dapat dilayani oleh kunci BYOK organisasi, koneksi ChatGPT milik anggota, atau tautan Claude (dibatasi laju, kuota habis, atau gagal) akan dilanjutkan menggunakan penyedia milik Kilo dan dibebankan ke kredit Kilo organisasi.",
+        "descriptionDisabled": "Permintaan yang tidak dapat dilayani oleh kunci BYOK organisasi, koneksi ChatGPT milik anggota, atau tautan Claude (dibatasi laju, kuota habis, atau gagal) akan gagal dengan error. Kredit Kilo organisasi tidak pernah digunakan untuk permintaan tersebut.",
+        "scopeNote": "Permintaan untuk model tanpa rute BYOK, atau yang kunci dan koneksinya terputus atau semuanya dinonaktifkan, selalu menggunakan kredit Kilo. Model otomatis selalu beralih ke kredit Kilo sebagai cadangan.",
+        "readOnly": "Hanya pemilik dan admin organisasi yang dapat mengubah pengaturan ini.",
+        "loadErrorTitle": "Pengaturan ini tidak dapat dimuat"
+      }
     },
     "dataExport": {
       "title": "Datamu",

@@ -443,7 +443,15 @@
       "mappingGatewayModel": "Slug modelu w bramie",
       "mappingCustomModel": "Nazwa wdrożenia",
       "addMapping": "Dodaj mapowanie",
-      "removeMapping": "Usuń mapowanie {{number}}"
+      "removeMapping": "Usuń mapowanie {{number}}",
+      "kiloCreditsFallback": {
+        "title": "Przechodź na środki Kilo",
+        "descriptionEnabled": "Żądania, których klucze BYOK organizacji, połączenia ChatGPT członków lub połączenie Claude nie mogą obsłużyć (z powodu ograniczenia częstotliwości, wyczerpania limitu lub błędu), są realizowane przez własnych dostawców Kilo i obciążają środki Kilo organizacji.",
+        "descriptionDisabled": "Żądania, których klucze BYOK organizacji, połączenia ChatGPT członków lub połączenie Claude nie mogą obsłużyć (z powodu ograniczenia częstotliwości, wyczerpania limitu lub błędu), zamiast tego kończą się błędem. Środki Kilo organizacji nigdy nie są na nie przeznaczane.",
+        "scopeNote": "Żądania dla modeli bez trasy BYOK lub takich, których klucze i połączenia są rozłączone albo wszystkie wyłączone, zawsze korzystają ze środków Kilo. Modele automatyczne zawsze przechodzą na środki Kilo.",
+        "readOnly": "Tylko właściciele i administratorzy organizacji mogą zmienić to ustawienie.",
+        "loadErrorTitle": "Nie udało się wczytać tego ustawienia"
+      }
     },
     "dataExport": {
       "title": "Twoje dane",

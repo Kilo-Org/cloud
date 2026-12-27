@@ -441,7 +441,15 @@
       "mappingGatewayModel": "Slug do modelo da pasarela",
       "mappingCustomModel": "Nome do despregamento",
       "addMapping": "Engadir correspondencia",
-      "removeMapping": "Eliminar a correspondencia {{number}}"
+      "removeMapping": "Eliminar a correspondencia {{number}}",
+      "kiloCreditsFallback": {
+        "title": "Recorrer aos créditos de Kilo",
+        "descriptionEnabled": "As solicitudes que as chaves BYOK da organización, as conexións de ChatGPT dos membros ou a ligazón de Claude non poidan atender (limitadas por frecuencia, fóra de cota ou con fallos) seguirán nos provedores propios de Kilo e cobraranse cos créditos de Kilo da organización.",
+        "descriptionDisabled": "As solicitudes que as chaves BYOK da organización, as conexións de ChatGPT dos membros ou a ligazón de Claude non poidan atender (limitadas por frecuencia, fóra de cota ou con fallos) fallarán cun erro. Os créditos de Kilo da organización nunca se usan para elas.",
+        "scopeNote": "As solicitudes de modelos sen ruta BYOK, ou cuxas chaves e conexións están desconectadas ou todas desactivadas, usan sempre créditos de Kilo. Os modelos automáticos recorren sempre aos créditos de Kilo como alternativa.",
+        "readOnly": "Só os propietarios e administradores da organización poden cambiar esta configuración.",
+        "loadErrorTitle": "Non se puido cargar esta configuración"
+      }
     },
     "dataExport": {
       "title": "Os teus datos",

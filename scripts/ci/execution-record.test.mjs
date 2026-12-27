@@ -21,6 +21,9 @@ import {
   EXECUTION_RECORD_BATCH_SCHEMA,
   EXECUTION_RECORD_MARKER,
   EXECUTION_RECORD_SCHEMA,
+  EXECUTION_RECORD_TRAILER_SCHEMA,
+  RECORD_WRITE_CHUNK_BYTES,
+  RECORD_WRITE_MAX_RETRY_MS,
   buildScriptCommandRecord,
   createExecutionRecordEmitter,
   createExecutionTreeResolver,
@@ -516,7 +519,7 @@ test('same file under separate projects remains distinct', () => {
   assert.equal(mobileRecord.file, 'src/shared.test.ts');
   assert.notEqual(executionRecordKey(webRecord), executionRecordKey(mobileRecord));
   const stream = captureStream();
-  const emitter = createExecutionRecordEmitter({ stream, maxBytes: 4096 });
+  const emitter = createExecutionRecordEmitter({ stream, maxBytes: 8192 });
   const result = emitter.emit([webRecord, mobileRecord]);
   assert.equal(result.emitted, 2);
   const emitted = parseRecordLines(stream.text());
@@ -1387,11 +1390,11 @@ test('compact command batches fit the largest real shard with margin', () => {
     );
     assert.equal(
       output.split('"repo":"Kilo-Org/cloud"').length - 1,
-      1,
-      `${scenario.label} writes shared identity once`
+      2,
+      `${scenario.label} writes shared identity in header and trailer`
     );
     const lineCount = output.split('\n').filter(line => line.length > 0).length;
-    assert.equal(lineCount, scenario.paths.length + 1, scenario.label);
+    assert.equal(lineCount, scenario.paths.length + 2, scenario.label);
   }
 });
 
@@ -1462,7 +1465,7 @@ test('failures and retries emit first and truncation marker carries dropped coun
     },
   });
   const stream = captureStream();
-  const emitter = createExecutionRecordEmitter({ stream, maxBytes: 4096 });
+  const emitter = createExecutionRecordEmitter({ stream, maxBytes: 5500 });
   const allRecords = [...attempt1, ...attempt2];
   const result = emitter.emit(allRecords);
   const parsed = parseRecordOutput(stream.text());
@@ -1939,9 +1942,15 @@ test('batch rows carry their command id and headers carry the profile', () => {
   const output = stream.text();
   const wire = parseWireLines(output);
   const header = wire.find(message => message.schema === EXECUTION_RECORD_BATCH_SCHEMA);
+  const trailer = wire.find(message => message.schema === EXECUTION_RECORD_TRAILER_SCHEMA);
   const rows = wire.filter(message => message.file !== undefined);
   assert.ok(header, 'batch header is present');
-  assert.match(header.command, /^c\d+$/);
+  assert.ok(trailer, 'batch trailer is present');
+  assert.match(header.command, /^c[0-9a-f]+-\d+$/);
+  assert.equal(trailer.command, header.command);
+  assert.equal(trailer.rows, 1);
+  assert.equal(trailer.truncated, false);
+  assert.equal(trailer.droppedRows, 0);
   assert.equal(header.profile.cache, 'warm');
   assert.equal(rows.length, 1);
   assert.equal(rows[0].command, header.command);
@@ -1958,6 +1967,234 @@ test('batch rows carry their command id and headers carry the profile', () => {
   assert.equal(decoded.records.length, 1);
   assert.equal(decoded.records[0].commandId, 'wire-command');
   assert.equal(decoded.records[0].profile.cache, 'warm');
+});
+
+test('decoder reads prefixed downloaded job logs with two processes and foreign lines', async () => {
+  const moduleUrl = pathToFileURL(join(REPO_ROOT, 'scripts', 'ci', 'execution-record.mjs')).href;
+  const makeScript = commandId =>
+    [
+      `import { createExecutionRecordEmitter, normalizeExecutionReport } from ${JSON.stringify(moduleUrl)};`,
+      'const report = {',
+      '  testResults: [{',
+      `    name: '/repo/apps/web/src/${commandId}.test.ts',`,
+      "    status: 'passed',",
+      "    assertionResults: [{ fullName: 'passes', title: 'passes', status: 'passed', failureMessages: [] }],",
+      '    startTime: 1000,',
+      '    endTime: 1010,',
+      '  }],',
+      '};',
+      "const records = normalizeExecutionReport({ runner: 'jest', project: 'apps/web', variant: 'default', root: '/repo/apps/web', attempt: 1, report, exitCode: 0, elapsedMs: 100, context: { repoRoot: '/repo', repo: 'Kilo-Org/cloud', workflow: 'CI', event: 'pull_request', runId: '1', runAttempt: '1', job: 'web-test (1/36)', shard: '1',",
+      `  testedSha: '${SHA}', tree: '${'d'.repeat(40)}', commandId: ${JSON.stringify(commandId)}, profile: { runtime: 'node-jest', configuration: 'default', toolchain: 'node', cache: 'unknown', fixture: 'none' } } });`,
+      'const emitter = createExecutionRecordEmitter({ stream: process.stdout });',
+      'emitter.emit(records);',
+    ].join('\n');
+  const runEmitter = commandId =>
+    new Promise((resolve, reject) => {
+      const child = spawn(
+        process.execPath,
+        ['--input-type=module', '--eval', makeScript(commandId)],
+        {
+          cwd: REPO_ROOT,
+        }
+      );
+      let stdout = '';
+      let stderr = '';
+      child.stdout.on('data', chunk => {
+        stdout += String(chunk);
+      });
+      child.stderr.on('data', chunk => {
+        stderr += String(chunk);
+      });
+      child.on('close', code => {
+        if (code === 0) resolve(stdout);
+        else reject(new Error(`emitter exited ${code}: ${stderr}`));
+      });
+    });
+  const firstOutput = await runEmitter('process-one-command');
+  const secondOutput = await runEmitter('process-two-command');
+  const firstHeader = parseWireLines(firstOutput).find(
+    message => message.schema === EXECUTION_RECORD_BATCH_SCHEMA
+  );
+  const secondHeader = parseWireLines(secondOutput).find(
+    message => message.schema === EXECUTION_RECORD_BATCH_SCHEMA
+  );
+  assert.notEqual(firstHeader.command, secondHeader.command);
+  const timestamp = '2026-12-27T17:00:00.1234567Z ';
+  const prefix = wire =>
+    wire
+      .trimEnd()
+      .split('\n')
+      .map(line => `${timestamp}${line}`);
+  const firstLines = prefix(firstOutput);
+  firstLines.splice(
+    1,
+    0,
+    `${timestamp}[execution-record] not-json-foreign-line`,
+    `${timestamp}\x1b[33mforeign runner output\x1b[0m`
+  );
+  const downloadedLog = [
+    `${timestamp}##[group]Run web tests`,
+    `${timestamp}\x1b[36mrunner started\x1b[0m`,
+    ...firstLines,
+    ...prefix(secondOutput),
+    `${timestamp}##[endgroup]`,
+  ].join('\n');
+  const decoded = decodeExecutionRecordLines(downloadedLog);
+  assert.equal(decoded.records.length, 2);
+  assert.equal(decoded.orphanCount, 0);
+  assert.deepEqual(
+    decoded.records.map(record => record.commandId).sort(),
+    ['process-one-command', 'process-two-command'].sort()
+  );
+});
+
+test('batch trailers keep rows attributable when a header is damaged and count orphans', () => {
+  const report = jsonReport([
+    reportEntry('/repo/apps/web/src/a.test.ts', 'passed', [passedAssertion('a')], {
+      startTime: 1_000,
+      endTime: 1_010,
+    }),
+    reportEntry('/repo/apps/web/src/b.test.ts', 'passed', [passedAssertion('b')], {
+      startTime: 1_000,
+      endTime: 1_012,
+    }),
+  ]);
+  const records = normalizeExecutionReport({
+    runner: 'jest',
+    project: 'apps/web',
+    variant: 'default',
+    root: '/repo/apps/web',
+    attempt: 1,
+    report,
+    exitCode: 0,
+    elapsedMs: 100,
+    context: { ...BASE_CONTEXT, commandId: 'trailer-command' },
+  });
+  const stream = captureStream();
+  const emitter = createExecutionRecordEmitter({ stream });
+  emitter.emit(records);
+  const lines = stream
+    .text()
+    .split('\n')
+    .filter(line => line.length > 0);
+  const headerIndex = lines.findIndex(line =>
+    line.includes(`"schema":"${EXECUTION_RECORD_BATCH_SCHEMA}"`)
+  );
+  const trailerIndex = lines.findIndex(line =>
+    line.includes(`"schema":"${EXECUTION_RECORD_TRAILER_SCHEMA}"`)
+  );
+  assert.ok(headerIndex >= 0 && trailerIndex > headerIndex);
+  const trailer = JSON.parse(lines[trailerIndex].slice(EXECUTION_RECORD_MARKER.length + 1));
+  assert.equal(trailer.rows, 2);
+  assert.equal(trailer.truncated, false);
+  assert.equal(trailer.droppedRows, 0);
+  const damagedHeader = [...lines];
+  damagedHeader[headerIndex] =
+    `${EXECUTION_RECORD_MARKER} {"schema":"${EXECUTION_RECORD_BATCH_SCHEMA}", broken`;
+  const attributed = decodeExecutionRecordLines(damagedHeader.join('\n'));
+  assert.equal(attributed.records.length, 2);
+  assert.equal(attributed.orphanCount, 0);
+  assert.deepEqual(attributed.records.map(record => record.file).sort(), [
+    'apps/web/src/a.test.ts',
+    'apps/web/src/b.test.ts',
+  ]);
+  const damagedBoth = [...damagedHeader];
+  damagedBoth[trailerIndex] =
+    `${EXECUTION_RECORD_MARKER} {"schema":"${EXECUTION_RECORD_TRAILER_SCHEMA}", broken`;
+  const orphans = decodeExecutionRecordLines(damagedBoth.join('\n'));
+  assert.equal(orphans.records.length, 0);
+  assert.equal(orphans.orphanCount, 2);
+  assert.equal(orphans.orphans.length, 2);
+
+  const multiStream = captureStream();
+  const multiEmitter = createExecutionRecordEmitter({ stream: multiStream });
+  const buildRecord = (file, commandId) =>
+    normalizeExecutionReport({
+      runner: 'jest',
+      project: 'apps/web',
+      variant: 'default',
+      root: '/repo/apps/web',
+      attempt: 1,
+      report: jsonReport([
+        reportEntry(`/repo/apps/web/src/${file}`, 'passed', [passedAssertion(file)], {
+          startTime: 1_000,
+          endTime: 1_010,
+        }),
+      ]),
+      exitCode: 0,
+      elapsedMs: 100,
+      context: { ...BASE_CONTEXT, commandId },
+    })[0];
+  multiEmitter.emit([buildRecord('a.test.ts', 'command-a')]);
+  multiEmitter.emit([buildRecord('b.test.ts', 'command-b')]);
+  const multiWire = parseWireLines(multiStream.text());
+  assert.equal(
+    multiWire.filter(message => message.schema === EXECUTION_RECORD_TRAILER_SCHEMA).length,
+    2
+  );
+  assert.equal(decodeExecutionRecordLines(multiStream.text()).records.length, 2);
+});
+
+test('paused stdout pipe retries boundedly with whole lines and keeps exit status', async t => {
+  assert.ok(RECORD_WRITE_CHUNK_BYTES < 4096);
+  assert.equal(RECORD_WRITE_MAX_RETRY_MS, 2_000);
+  const moduleUrl = pathToFileURL(join(REPO_ROOT, 'scripts', 'ci', 'execution-record.mjs')).href;
+  const script = [
+    `import { createExecutionRecordEmitter, createExecutionRecordStream, normalizeExecutionReport } from ${JSON.stringify(moduleUrl)};`,
+    'const entries = Array.from({ length: 1200 }, (_value, index) => ({',
+    '  name: `/repo/apps/web/src/file-${index}.test.ts`,',
+    "  status: 'passed',",
+    "  assertionResults: [{ fullName: 'passes', title: 'passes', status: 'passed', failureMessages: [] }],",
+    '  startTime: 1000,',
+    '  endTime: 1010,',
+    '}));',
+    "const records = normalizeExecutionReport({ runner: 'jest', project: 'apps/web', variant: 'default', root: '/repo/apps/web', attempt: 1, report: { testResults: entries }, exitCode: 0, elapsedMs: 100, context: { repoRoot: '/repo', repo: 'Kilo-Org/cloud', workflow: 'CI', event: 'pull_request', runId: '1', runAttempt: '1', job: 'web-test (1/36)', shard: '1',",
+    `  testedSha: '${SHA}', tree: '${'e'.repeat(40)}', commandId: 'paused-pipe-command', profile: { runtime: 'node-jest', configuration: 'default', toolchain: 'node', cache: 'unknown', fixture: 'none' } } });`,
+    'const stream = createExecutionRecordStream({ fd: 1, onError: () => {} });',
+    'const emitter = createExecutionRecordEmitter({ stream });',
+    'const started = Date.now();',
+    'emitter.emit(records);',
+    'process.stderr.write(`ELAPSED=${Date.now() - started}\\n`);',
+  ].join('\n');
+  const directory = mkdtempSync(join(tmpdir(), 'ci-paused-pipe-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const scriptPath = join(directory, 'emit.mjs');
+  const errorPath = join(directory, 'stderr.txt');
+  writeFileSync(scriptPath, script, 'utf8');
+  const child = spawn(
+    'bash',
+    [
+      '-c',
+      `set -o pipefail; "${process.execPath}" "${scriptPath}" 2>"${errorPath}" | (sleep 3; cat)`,
+    ],
+    { cwd: REPO_ROOT, stdio: ['ignore', 'pipe', 'pipe'] }
+  );
+  let stderr = '';
+  let output = '';
+  child.stderr.on('data', chunk => {
+    stderr += String(chunk);
+  });
+  child.stdout.on('data', chunk => {
+    output += String(chunk);
+  });
+  const exit = await new Promise(resolve => {
+    child.on('close', (code, signal) => resolve({ code, signal }));
+  });
+  const childStderr = readFileSync(errorPath, 'utf8');
+  const elapsedMatch = /ELAPSED=(\d+)/.exec(childStderr);
+  assert.ok(elapsedMatch, `missing ELAPSED in ${childStderr}`);
+  const elapsed = Number(elapsedMatch[1]);
+  assert.equal(exit.code, 0, `${stderr}\n${childStderr}`);
+  assert.equal(output.endsWith('\n'), true);
+  assert.ok(Buffer.byteLength(output) > 0);
+  assert.ok(elapsed >= RECORD_WRITE_MAX_RETRY_MS - 500, `elapsed ${elapsed}`);
+  assert.ok(elapsed < RECORD_WRITE_MAX_RETRY_MS + 500, `elapsed ${elapsed}`);
+  const lines = output.split('\n').filter(line => line.length > 0);
+  assert.ok(lines.length < 1205);
+  for (const line of lines) {
+    assert.equal(line.startsWith(`${EXECUTION_RECORD_MARKER} `), true);
+    JSON.parse(line.slice(EXECUTION_RECORD_MARKER.length + 1));
+  }
 });
 
 test('tree resolution times out after 5s and is cached once per root', () => {

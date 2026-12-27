@@ -1,14 +1,17 @@
 import { spawnSync as spawnSyncProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { createWriteStream, writeSync } from 'node:fs';
+import { writeSync } from 'node:fs';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 
 export const EXECUTION_RECORD_SCHEMA = 'ci-execution-record-v1';
 export const EXECUTION_RECORD_BATCH_SCHEMA = 'ci-execution-record-batch-v1';
+export const EXECUTION_RECORD_TRAILER_SCHEMA = 'ci-execution-record-trailer-v1';
 export const EXECUTION_RECORD_TRUNCATION_SCHEMA = 'ci-execution-record-truncation-v1';
 export const EXECUTION_RECORD_MARKER = '[execution-record]';
 export const EXECUTION_RECORDS_ENV = 'CI_EXECUTION_RECORDS';
 export const DEFAULT_MAX_JOB_RECORD_BYTES = 524_288;
+export const RECORD_WRITE_MAX_RETRY_MS = 2_000;
+export const RECORD_WRITE_CHUNK_BYTES = 4_000;
 
 const MAX_FILE_CHARS = 512;
 const MAX_ID_CHARS = 256;
@@ -665,19 +668,92 @@ export function warnExecutionRecord(error) {
   }
 }
 
-export function createExecutionRecordStream({ fd = 1, onError } = {}) {
-  const stream = createWriteStream('', { fd, autoClose: false });
-  let handled = false;
-  stream.on('error', error => {
-    if (handled) return;
-    handled = true;
+export function createExecutionRecordStream({
+  fd = 1,
+  onError,
+  maxRetryMs = RECORD_WRITE_MAX_RETRY_MS,
+  chunkBytes = RECORD_WRITE_CHUNK_BYTES,
+} = {}) {
+  if (fd === 1) {
+    try {
+      process.stdout?._handle?.setBlocking?.(false);
+    } catch {
+      // A blocked pipe still hits the bounded EAGAIN retry path.
+    }
+  }
+  const retryDelayMs = 10;
+  const waitArray = new Int32Array(new SharedArrayBuffer(4));
+  let buffer = '';
+  let bufferedBytes = 0;
+  let failed = false;
+  let warned = false;
+  let retriedMs = 0;
+  const reportFailure = error => {
+    if (warned) return;
+    warned = true;
     try {
       onError?.(error);
     } catch {
       // A recorder warning must never escape the recorder.
     }
-  });
-  return stream;
+  };
+  const flush = () => {
+    if (failed || buffer.length === 0) return !failed;
+    const payload = Buffer.from(buffer, 'utf8');
+    buffer = '';
+    bufferedBytes = 0;
+    let offset = 0;
+    while (offset < payload.length) {
+      try {
+        const written = writeSync(fd, payload, offset, payload.length - offset);
+        if (typeof written !== 'number' || written <= 0) {
+          throw new Error('record write returned no bytes');
+        }
+        offset += written;
+      } catch (error) {
+        if (error && error.code === 'EAGAIN' && retriedMs < maxRetryMs) {
+          const delay = Math.min(retryDelayMs, maxRetryMs - retriedMs);
+          Atomics.wait(waitArray, 0, 0, delay);
+          retriedMs += delay;
+          continue;
+        }
+        failed = true;
+        reportFailure(error);
+        return false;
+      }
+    }
+    return true;
+  };
+  const write = chunk => {
+    if (failed) return true;
+    const text = typeof chunk === 'string' ? chunk : String(chunk);
+    let start = 0;
+    while (start < text.length) {
+      const newlineIndex = text.indexOf('\n', start);
+      const line = newlineIndex === -1 ? text.slice(start) : text.slice(start, newlineIndex + 1);
+      const lineBytes = Buffer.byteLength(line, 'utf8');
+      if (bufferedBytes > 0 && bufferedBytes + lineBytes > chunkBytes) {
+        if (!flush()) return true;
+      }
+      buffer += line;
+      bufferedBytes += lineBytes;
+      if (bufferedBytes >= chunkBytes) {
+        if (!flush()) return true;
+      }
+      start = newlineIndex === -1 ? text.length : newlineIndex + 1;
+    }
+    return true;
+  };
+  return {
+    write,
+    flush,
+    end() {
+      flush();
+    },
+    get failed() {
+      return failed;
+    },
+  };
 }
 
 export function attachRecordStreamErrorHandler(stream, onError) {
@@ -704,6 +780,18 @@ function recordPriority(record) {
   if (record.status === 'failed') return 1;
   if (record.status === 'incomplete' || record.recovery !== 'none') return 2;
   return 3;
+}
+
+const PROCESS_COMMAND_PREFIX = createHash('sha256')
+  .update(`${process.pid}:${Date.now()}:${Math.random()}`)
+  .digest('hex')
+  .slice(0, 6);
+let nextProcessCommandNumber = 1;
+
+function nextCommandId() {
+  const id = `c${PROCESS_COMMAND_PREFIX}-${nextProcessCommandNumber}`;
+  nextProcessCommandNumber += 1;
+  return id;
 }
 
 function batchHeaderFor(record) {
@@ -739,38 +827,74 @@ function batchRowFor(record, command) {
   };
 }
 
+function batchTrailerFor(headerEntry, rows, truncated, droppedRows) {
+  const { schema: _schema, ...identity } = headerEntry.header;
+  return {
+    schema: EXECUTION_RECORD_TRAILER_SCHEMA,
+    ...identity,
+    rows,
+    truncated,
+    droppedRows,
+  };
+}
+
+function parseWireMessage(text) {
+  const cleaned = stripAnsi(String(text ?? ''));
+  const markerIndex = cleaned.indexOf(EXECUTION_RECORD_MARKER);
+  if (markerIndex === -1) return null;
+  const payload = cleaned.slice(markerIndex + EXECUTION_RECORD_MARKER.length).trim();
+  if (payload.length === 0) return null;
+  try {
+    const parsed = JSON.parse(payload);
+    return parsed !== null && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
 export function decodeExecutionRecordLines(text) {
   const records = [];
   const truncations = [];
+  const orphans = [];
   const headers = new Map();
+  const trailers = new Map();
   const rows = [];
   for (const line of String(text ?? '').split('\n')) {
-    if (!line.startsWith(`${EXECUTION_RECORD_MARKER} `)) continue;
-    let parsed;
-    try {
-      parsed = JSON.parse(line.slice(EXECUTION_RECORD_MARKER.length + 1));
-    } catch {
-      continue;
-    }
-    if (parsed === null || typeof parsed !== 'object') continue;
+    if (!line.includes(EXECUTION_RECORD_MARKER)) continue;
+    const parsed = parseWireMessage(line);
+    if (parsed === null) continue;
     if (parsed.schema === EXECUTION_RECORD_BATCH_SCHEMA) {
       if (typeof parsed.command === 'string') headers.set(parsed.command, parsed);
+      continue;
+    }
+    if (parsed.schema === EXECUTION_RECORD_TRAILER_SCHEMA) {
+      if (typeof parsed.command === 'string') trailers.set(parsed.command, parsed);
       continue;
     }
     if (parsed.schema === EXECUTION_RECORD_TRUNCATION_SCHEMA) {
       truncations.push(parsed);
       continue;
     }
-    if (typeof parsed.command === 'string') rows.push(parsed);
+    if (typeof parsed.command === 'string' && parsed.file !== undefined) rows.push(parsed);
   }
   for (const row of rows) {
-    const header = headers.get(row.command);
-    if (header === undefined) continue;
-    const { schema: _headerSchema, command: _headerCommand, ...identity } = header;
+    const source = headers.get(row.command) ?? trailers.get(row.command);
+    if (source === undefined) {
+      orphans.push(row);
+      continue;
+    }
+    const {
+      schema: _sourceSchema,
+      command: _sourceCommand,
+      rows: _trailerRows,
+      truncated: _trailerTruncated,
+      droppedRows: _trailerDroppedRows,
+      ...identity
+    } = source;
     const { command: _rowCommand, ...rowFields } = row;
     records.push({ schema: EXECUTION_RECORD_SCHEMA, ...identity, ...rowFields });
   }
-  return { records, truncations };
+  return { records, truncations, orphans, orphanCount: orphans.length };
 }
 
 export function createExecutionRecordEmitter({
@@ -781,7 +905,7 @@ export function createExecutionRecordEmitter({
   const recordBudget = Math.max(0, limit - TRUNCATION_MARKER_RESERVED_BYTES);
   const seen = new Set();
   const headers = new Map();
-  let nextCommandNumber = 1;
+  let reservedTrailerBytes = 0;
   let bytesUsed = 0;
   let emittedRecords = 0;
   let droppedRecords = 0;
@@ -799,20 +923,32 @@ export function createExecutionRecordEmitter({
         );
       let emitted = 0;
       let truncatedThisCall = false;
+      const touchedHeaders = new Set();
       for (const { record } of ordered) {
         const key = executionRecordKey(record);
         if (seen.has(key)) continue;
         const headerKey = JSON.stringify(batchHeaderFor(record));
         let headerEntry = headers.get(headerKey);
         if (headerEntry === undefined) {
+          const command = nextCommandId();
+          const header = { ...batchHeaderFor(record), command };
+          const trailerTemplate = batchTrailerFor({ header }, 999_999, true, 999_999);
+          const trailerReservedBytes = Buffer.byteLength(
+            `${EXECUTION_RECORD_MARKER} ${JSON.stringify(trailerTemplate)}\n`,
+            'utf8'
+          );
           headerEntry = {
-            command: `c${nextCommandNumber}`,
-            header: { ...batchHeaderFor(record), command: `c${nextCommandNumber}` },
+            command,
+            header,
             emitted: false,
+            emittedRows: 0,
+            droppedRows: 0,
+            trailerReservedBytes,
           };
-          nextCommandNumber += 1;
+          reservedTrailerBytes += trailerReservedBytes;
           headers.set(headerKey, headerEntry);
         }
+        touchedHeaders.add(headerEntry);
         const headerLine = headerEntry.emitted
           ? ''
           : `${EXECUTION_RECORD_MARKER} ${JSON.stringify(headerEntry.header)}\n`;
@@ -820,8 +956,9 @@ export function createExecutionRecordEmitter({
           batchRowFor(record, headerEntry.command)
         )}\n`;
         const needed = Buffer.byteLength(headerLine, 'utf8') + Buffer.byteLength(rowLine, 'utf8');
-        if (bytesUsed + needed > recordBudget) {
+        if (bytesUsed + needed + reservedTrailerBytes > recordBudget) {
           droppedRecords += 1;
+          headerEntry.droppedRows += 1;
           truncated = true;
           truncatedThisCall = true;
           continue;
@@ -829,10 +966,24 @@ export function createExecutionRecordEmitter({
         if (headerLine.length > 0) stream.write(headerLine);
         stream.write(rowLine);
         headerEntry.emitted = true;
+        headerEntry.emittedRows += 1;
         seen.add(key);
         bytesUsed += needed;
         emittedRecords += 1;
         emitted += 1;
+      }
+      for (const headerEntry of touchedHeaders) {
+        if (headerEntry.emittedRows === 0) continue;
+        const trailerLine = `${EXECUTION_RECORD_MARKER} ${JSON.stringify(
+          batchTrailerFor(
+            headerEntry,
+            headerEntry.emittedRows,
+            headerEntry.droppedRows > 0,
+            headerEntry.droppedRows
+          )
+        )}\n`;
+        stream.write(trailerLine);
+        bytesUsed += Buffer.byteLength(trailerLine, 'utf8');
       }
       if (truncatedThisCall) {
         const marker = `${EXECUTION_RECORD_MARKER} ${JSON.stringify({
@@ -844,6 +995,7 @@ export function createExecutionRecordEmitter({
         })}\n`;
         stream.write(marker);
       }
+      if (typeof stream.flush === 'function') stream.flush();
       return { emitted, dropped: droppedRecords, truncated };
     },
     stats() {

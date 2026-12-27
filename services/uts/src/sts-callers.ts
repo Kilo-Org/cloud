@@ -1,7 +1,7 @@
 import { STS_ISSUERS, STS_SCOPE_REGISTRY } from '@kilocode/sts-contracts';
 import {
-  DISCORD_RUN_STREAM_PATHS,
   SESSION_INGEST_RUNTIME_MINT_STS_SCOPE,
+  discordRunStreamWorkloadForScope,
   UTS_ACCOUNT_AUDIENCE,
   UTS_ACCOUNT_CHECK_SCOPE,
   UTS_ACCOUNT_IMPORT_SCOPE,
@@ -75,7 +75,6 @@ const WEB_AUTHORITY_SCOPES: ReadonlySet<string> = new Set([
   UTS_AUTHORITY_SCOPE,
   ...Object.values(UTS_SUBJECT_OPERATIONS).map(operation => operation.scope),
 ]);
-const discordStreamScopes = Object.values(DISCORD_RUN_STREAM_PATHS);
 
 /** The sandbox grant, runtime handle and PAT lookup route scopes: Cloud Agent only. */
 const SANDBOX_SCOPES: ReadonlySet<string> = new Set([
@@ -99,14 +98,9 @@ function internalAdmission(
   ) {
     return workload === PRODUCTION_WEB_WORKLOAD && tokenScope === routeScope;
   }
-  if (discordStreamScopes.some(scope => scope === routeScope)) {
-    return (
-      tokenScope === routeScope &&
-      workload ===
-        (routeScope === DISCORD_RUN_STREAM_PATHS['/internal/discord-stream/issue']
-          ? 'web'
-          : 'cloud-agent-next')
-    );
+  const discordStreamWorkload = discordRunStreamWorkloadForScope(routeScope);
+  if (discordStreamWorkload !== undefined) {
+    return tokenScope === routeScope && workload === discordStreamWorkload;
   }
   if (routeScope === UTS_BOT_RUNTIME_ISSUE_SCOPE) {
     return tokenScope === routeScope && workload === UTS_RUNTIME_DELEGATION_ACTOR;

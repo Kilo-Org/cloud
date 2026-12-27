@@ -4,6 +4,7 @@ import {
   STS_UTS_DISCORD_STREAM_REGISTER,
 } from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
+import { UTS_SANDBOX_WORKLOAD } from './sandbox';
 import { SubjectSchema } from './subjects';
 
 export const DISCORD_RUN_STREAM_PATHS = {
@@ -11,6 +12,23 @@ export const DISCORD_RUN_STREAM_PATHS = {
   '/internal/discord-stream/issue': STS_UTS_DISCORD_STREAM_ISSUE.scope,
   '/internal/discord-stream/redeem': STS_UTS_DISCORD_STREAM_REDEEM.scope,
 } as const;
+
+export const DISCORD_RUN_STREAM_WORKLOADS = {
+  '/internal/discord-stream/register': UTS_SANDBOX_WORKLOAD,
+  '/internal/discord-stream/issue': 'web',
+  '/internal/discord-stream/redeem': UTS_SANDBOX_WORKLOAD,
+} as const satisfies Record<keyof typeof DISCORD_RUN_STREAM_PATHS, string>;
+
+const DISCORD_RUN_STREAM_WORKLOAD_BY_SCOPE: ReadonlyMap<string, string> = new Map(
+  Object.entries(DISCORD_RUN_STREAM_PATHS).map(([path, scope]) => [
+    scope,
+    DISCORD_RUN_STREAM_WORKLOADS[path as keyof typeof DISCORD_RUN_STREAM_PATHS],
+  ])
+);
+
+export function discordRunStreamWorkloadForScope(scope: string): string | undefined {
+  return DISCORD_RUN_STREAM_WORKLOAD_BY_SCOPE.get(scope);
+}
 
 export const discordStreamTarget = z.strictObject({
   runId: z.uuid(),

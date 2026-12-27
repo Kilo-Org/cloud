@@ -44,7 +44,7 @@ STREAM_SCHEMAS_TS="${SCRIPT_DIR}/../src/stream-schemas.ts"
 if [[ $# -eq 3 ]]; then
 	PIPELINE_NAME="$2"
 	SINK_NAME="$3"
-	SCHEMA_FILE="$(mktemp "${TMPDIR:-/tmp}/o11y-stream-schema.XXXXXX.json")"
+	SCHEMA_FILE="$(mktemp "${TMPDIR:-/tmp}/o11y-stream-schema.XXXXXX")"
 	trap 'rm -f "$SCHEMA_FILE"' EXIT
 
 	# Generate the schema JSON from the canonical TypeScript descriptor. Node 24 strips
@@ -53,11 +53,12 @@ if [[ $# -eq 3 ]]; then
 	if ! STREAM_SCHEMAS_TS="$STREAM_SCHEMAS_TS" STREAM_NAME="$STREAM_NAME" node --input-type=module -e '
 import { pathToFileURL } from "node:url";
 const { STREAM_SCHEMAS } = await import(pathToFileURL(process.env.STREAM_SCHEMAS_TS).href);
-const schema = STREAM_SCHEMAS[process.env.STREAM_NAME];
-if (!schema) {
-  console.error(`Error: unknown stream name: ${process.env.STREAM_NAME}`);
+const streamName = process.env.STREAM_NAME;
+if (!Object.hasOwn(STREAM_SCHEMAS, streamName)) {
+  console.error(`Error: unknown stream name: ${streamName}`);
   process.exit(1);
 }
+const schema = STREAM_SCHEMAS[streamName];
 process.stdout.write(`${JSON.stringify(schema)}\n`);
 ' > "$SCHEMA_FILE"; then
 		echo "Error: failed to generate schema for stream '${STREAM_NAME}'" >&2

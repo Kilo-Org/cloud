@@ -37,6 +37,8 @@ import {
   BENCHMARK_RESULT_DELIVERY_ATTEMPT_TIMEOUT_MS,
   BENCHMARK_RESULT_DELIVERY_HEADROOM_MS,
   BENCHMARK_RESULT_DELIVERY_RETRY_DELAYS_MS,
+  BenchmarkCaseIdentitySchema,
+  BenchmarkCaseInvocationSchema,
   BenchmarkCaseStopReasonSchema,
   BenchmarkGatewayAssignmentSchema,
   BenchmarkInferenceApiSchema,
@@ -215,6 +217,39 @@ describe('benchmark project id', () => {
   it('treats the platform value as reserved but not a pool', () => {
     expect(isBenchmarkProjectId(BENCHMARK_PLATFORM_PROJECT_ID)).toBe(true);
     expect(parseBenchmarkProjectId(BENCHMARK_PLATFORM_PROJECT_ID)).toBeNull();
+  });
+});
+
+describe('benchmark case invocation schema', () => {
+  it('keeps the encoded identity key order and derives from the shared identity bounds', () => {
+    const parsed = BenchmarkCaseInvocationSchema.parse({
+      engineIdentity: 'engine',
+      runId: 'run',
+      model: 'openai/gpt-4o',
+      variant: '',
+      caseId: 'case',
+      repetition: 0,
+      generation: 1,
+      startedAt: 1,
+    });
+    expect(Object.keys(parsed)).toEqual(Object.keys(BenchmarkCaseInvocationSchema.shape));
+    expect(Object.keys(BenchmarkCaseIdentitySchema.shape)).toEqual([
+      'runId',
+      'model',
+      'variant',
+      'caseId',
+      'repetition',
+    ]);
+    expect(Object.keys(parsed)).toEqual([
+      'engineIdentity',
+      'runId',
+      'model',
+      'variant',
+      'caseId',
+      'repetition',
+      'generation',
+      'startedAt',
+    ]);
   });
 });
 

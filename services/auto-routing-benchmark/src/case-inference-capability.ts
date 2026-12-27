@@ -7,6 +7,7 @@ import {
   BENCHMARK_CASE_RESULT_HEADER,
   BENCHMARK_CASE_RESULT_SCOPE,
   BENCHMARK_CASE_TTL_MS,
+  BenchmarkCaseIdentitySchema,
   BenchmarkCaseInvocationSchema,
   benchmarkCaseCapabilityParts,
   type BenchmarkCaseInvocation,
@@ -17,6 +18,30 @@ import { deriveCallbackToken, verifyCallbackToken } from '@kilocode/worker-utils
 export { BENCHMARK_CASE_HEADER, BENCHMARK_CASE_RESULT_HEADER, BENCHMARK_CASE_RESULT_SCOPE };
 export const BENCHMARK_CASE_CAPABILITY_TTL_MS = BENCHMARK_CASE_TTL_MS;
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+const AUTHORIZATION_SCHEME = 'Bearer';
+const AUTHORIZATION_PREFIX_LENGTH = AUTHORIZATION_SCHEME.length + 1;
+
+function decodeSignedHeader(headers: Headers, header: string) {
+  const encoded = headers.get(header);
+  const authorization = headers.get('authorization');
+  if (
+    !encoded ||
+    encoded.length > BENCHMARK_CASE_MAX_ENCODED_LENGTH ||
+    !/^[A-Za-z0-9_-]+$/.test(encoded) ||
+    !authorization ||
+    !authorization.startsWith(AUTHORIZATION_SCHEME) ||
+    authorization[AUTHORIZATION_SCHEME.length] !== ' '
+  )
+    return null;
+  try {
+    return {
+      decoded: JSON.parse(utf8.decode(base64urlToBytes(encoded))) as unknown,
+      token: authorization.slice(AUTHORIZATION_PREFIX_LENGTH),
+    };
+  } catch {
+    return null;
+  }
+}
 
 export async function issueCaseInferenceCapability(
   secret: string,
@@ -44,23 +69,9 @@ export async function verifyCaseInferenceCapability(
   headers: Headers,
   now = Date.now()
 ): Promise<BenchmarkCaseInvocation | null> {
-  const encoded = headers.get(BENCHMARK_CASE_HEADER);
-  const authorization = headers.get('authorization');
-  if (
-    !encoded ||
-    encoded.length > BENCHMARK_CASE_MAX_ENCODED_LENGTH ||
-    !/^[A-Za-z0-9_-]+$/.test(encoded) ||
-    !authorization?.startsWith('Bearer ')
-  )
-    return null;
-
-  let decoded: unknown;
-  try {
-    decoded = JSON.parse(utf8.decode(base64urlToBytes(encoded)));
-  } catch {
-    return null;
-  }
-  const invocation = BenchmarkCaseInvocationSchema.safeParse(decoded);
+  const signed = decodeSignedHeader(headers, BENCHMARK_CASE_HEADER);
+  if (!signed) return null;
+  const invocation = BenchmarkCaseInvocationSchema.safeParse(signed.decoded);
   if (!invocation.success) return null;
   if (
     invocation.data.startedAt > now + BENCHMARK_CASE_CLOCK_SKEW_MS ||
@@ -68,14 +79,13 @@ export async function verifyCaseInferenceCapability(
   )
     return null;
 
-  const token = authorization.slice('Bearer '.length);
   for (const secret of secrets) {
     // The same nonblank check `verifyCallbackToken` applies to a secret, on the exact bytes.
     if (secret.trim().length === 0) continue;
     if (
       await verifyCallbackToken({
         secret,
-        token,
+        token: signed.token,
         scope: BENCHMARK_CASE_CAPABILITY_SCOPE,
         resourceParts: benchmarkCaseCapabilityParts(invocation.data),
       })
@@ -85,12 +95,17 @@ export async function verifyCaseInferenceCapability(
   return null;
 }
 
+const { runId, model, variant, caseId, repetition, ...extraIdentityShape } =
+  BenchmarkCaseIdentitySchema.shape;
+
 export const BenchmarkCaseResultClaimSchema = z.object({
-  runId: z.string().min(1).max(256),
-  model: z.string().min(1).max(200),
-  variant: z.string().max(100),
-  rep: z.int().nonnegative(),
-  caseId: z.string().min(1).max(256),
+  // The encoded header preserves the original field order for stored claims.
+  runId,
+  model,
+  variant,
+  rep: repetition,
+  caseId,
+  ...extraIdentityShape,
   token: z.string().min(1).max(4096),
   attemptStartedAt: z.int().nonnegative(),
 });
@@ -132,23 +147,9 @@ export async function verifyCaseResultCapability(
   headers: Headers,
   now = Date.now()
 ): Promise<BenchmarkCaseResultClaim | null> {
-  const encoded = headers.get(BENCHMARK_CASE_RESULT_HEADER);
-  const authorization = headers.get('authorization');
-  if (
-    !encoded ||
-    encoded.length > BENCHMARK_CASE_MAX_ENCODED_LENGTH ||
-    !/^[A-Za-z0-9_-]+$/.test(encoded) ||
-    !authorization?.startsWith('Bearer ')
-  )
-    return null;
-
-  let decoded: unknown;
-  try {
-    decoded = JSON.parse(utf8.decode(base64urlToBytes(encoded)));
-  } catch {
-    return null;
-  }
-  const claim = BenchmarkCaseResultClaimSchema.safeParse(decoded);
+  const signed = decodeSignedHeader(headers, BENCHMARK_CASE_RESULT_HEADER);
+  if (!signed) return null;
+  const claim = BenchmarkCaseResultClaimSchema.safeParse(signed.decoded);
   if (!claim.success) return null;
   if (
     claim.data.attemptStartedAt > now + BENCHMARK_CASE_CLOCK_SKEW_MS ||
@@ -156,13 +157,12 @@ export async function verifyCaseResultCapability(
   )
     return null;
 
-  const token = authorization.slice('Bearer '.length);
   for (const secret of secrets) {
     if (secret.trim().length === 0) continue;
     if (
       await verifyCallbackToken({
         secret,
-        token,
+        token: signed.token,
         scope: BENCHMARK_CASE_RESULT_SCOPE,
         resourceParts: benchmarkCaseResultCapabilityParts(claim.data),
       })

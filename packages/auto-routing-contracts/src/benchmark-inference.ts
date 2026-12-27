@@ -84,13 +84,19 @@ export function isBenchmarkCaseStopReason(value: unknown): value is BenchmarkCas
   return BENCHMARK_CASE_STOP_REASONS.some(reason => reason === value);
 }
 
-export const BenchmarkCaseInvocationSchema = z.object({
-  engineIdentity: z.string().min(1).max(128),
+/** Identity bounds shared by the signed invocation and result-claim credentials. */
+export const BenchmarkCaseIdentitySchema = z.object({
   runId: z.string().min(1).max(256),
   model: z.string().min(1).max(200),
   variant: z.string().max(100),
   caseId: z.string().min(1).max(256),
   repetition: z.int().nonnegative(),
+});
+
+export const BenchmarkCaseInvocationSchema = z.object({
+  // The encoded header and capability parts preserve the original field order.
+  engineIdentity: z.string().min(1).max(128),
+  ...BenchmarkCaseIdentitySchema.shape,
   generation: z.int().positive(),
   startedAt: z.int().positive(),
 });

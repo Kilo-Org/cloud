@@ -16,6 +16,58 @@ export const ADMIN_SIGNING_KEYS_PATH = '/admin/signing-keys';
 /** The admin read-proxy page, a step-up-gated staff surface. */
 export const ADMIN_READ_PROXY_PATH = '/admin/read-proxy';
 
+/** The admin return path used when a candidate is absent or invalid. */
+export const DEFAULT_ADMIN_RETURN_PATH = '/admin';
+/** The maximum length of a candidate admin return path. */
+export const MAX_ADMIN_RETURN_PATH_LENGTH = 2048;
+
+const ADMIN_RETURN_PATH = /^\/admin(?:\/|\?|#|$)/;
+const ADMIN_RETURN_BASE = 'https://admin.invalid';
+
+/**
+ * Validates an admin return path, accepting relative `/admin` paths and same-origin absolute
+ * URLs when `allowedOrigin` is given. Rejects unsafe or ambiguous candidates and returns the
+ * normalized pathname, search, and hash; relative candidates are returned without an origin.
+ */
+export function safeAdminReturnPath(
+  candidate: string | null | undefined,
+  allowedOrigin?: string
+): string | null {
+  if (
+    candidate === null ||
+    candidate === undefined ||
+    candidate.length === 0 ||
+    candidate.length > MAX_ADMIN_RETURN_PATH_LENGTH ||
+    candidate.includes('\\') ||
+    candidate.includes('@')
+  ) {
+    return null;
+  }
+  const absolute = candidate.startsWith('http://') || candidate.startsWith('https://');
+  if (absolute) {
+    if (allowedOrigin === undefined) return null;
+  } else if (!ADMIN_RETURN_PATH.test(candidate)) {
+    return null;
+  }
+  const afterScheme = absolute ? candidate.slice(candidate.indexOf('://') + 3) : candidate;
+  if (afterScheme.includes('//')) return null;
+  const baseOrigin = allowedOrigin ?? ADMIN_RETURN_BASE;
+  let url: URL;
+  try {
+    url = new URL(candidate, `${baseOrigin}/`);
+  } catch {
+    return null;
+  }
+  if (url.origin !== baseOrigin || url.username !== '' || url.password !== '') return null;
+  if (
+    url.pathname !== DEFAULT_ADMIN_RETURN_PATH &&
+    !url.pathname.startsWith(`${DEFAULT_ADMIN_RETURN_PATH}/`)
+  ) {
+    return null;
+  }
+  return `${url.pathname}${url.search}${url.hash}`;
+}
+
 /**
  * The exact admin destinations a sign-in callback may return to. Web's callback allowlist
  * matches these exact spellings; any other `/admin/*` path is not a sign-in destination.

@@ -6,11 +6,14 @@ import {
   ADMIN_SIGN_IN_CALLBACK_PATHS,
   ADMIN_SIGNING_KEYS_PATH,
   ADMIN_STEP_UP_PATHS,
+  DEFAULT_ADMIN_RETURN_PATH,
+  MAX_ADMIN_RETURN_PATH_LENGTH,
   PRODUCTION_SECRETS_REAUTH_PATH,
   REAUTH_REQUIRED_PARAM,
   REAUTH_REQUIRED_VALUE,
   markReauthRequired,
   reauthRequiredFromSearch,
+  safeAdminReturnPath,
   scrubbedReauthUrl,
 } from './signin';
 
@@ -60,6 +63,41 @@ describe('the admin return-path and re-auth contract', () => {
     expect(scrubbedReauthUrl('/admin/secrets', '?a=1&reauth_required=1&b=2', '#frag')).toBe(
       '/admin/secrets?a=1&b=2#frag'
     );
+  });
+
+  it('validates admin return paths from one shared contract', () => {
+    expect(DEFAULT_ADMIN_RETURN_PATH).toBe('/admin');
+    expect(MAX_ADMIN_RETURN_PATH_LENGTH).toBe(2048);
+    expect(safeAdminReturnPath('/admin/secrets?tab=production')).toBe(
+      '/admin/secrets?tab=production'
+    );
+    expect(safeAdminReturnPath('/admin/secrets%2F%2Fevil')).toBe('/admin/secrets%2F%2Fevil');
+    expect(
+      safeAdminReturnPath(`/admin?pad=${'a'.repeat(2048 - '/admin?pad='.length)}`)
+    ).not.toBeNull();
+    expect(safeAdminReturnPath(`/admin?pad=${'a'.repeat(2048)}`)).toBeNull();
+    for (const candidate of [
+      null,
+      undefined,
+      '',
+      '/users/sign_in',
+      '/admin/../users',
+      '/admin/secrets//evil',
+      '/admin?next=//evil.test',
+      '/admin#//evil.test',
+      '/admin@evil.test',
+      String.raw`/admin\evil`,
+      'https://app.kilo.ai/admin/secrets',
+    ]) {
+      expect(safeAdminReturnPath(candidate)).toBeNull();
+    }
+    const origin = 'https://app.kilo.ai';
+    expect(safeAdminReturnPath(`${origin}/admin/secrets`, origin)).toBe('/admin/secrets');
+    expect(safeAdminReturnPath(`${origin}/admin?next=//evil.test`, origin)).toBeNull();
+    expect(safeAdminReturnPath(`${origin}/admin#//evil.test`, origin)).toBeNull();
+    expect(safeAdminReturnPath('https://evil.test/admin', origin)).toBeNull();
+    expect(safeAdminReturnPath('https://user@example.com/admin', origin)).toBeNull();
+    expect(safeAdminReturnPath(`${origin}/admin/secrets`, 'https://other.kilo.ai')).toBeNull();
   });
 
   it('marks a destination with the shared recovery flag', () => {

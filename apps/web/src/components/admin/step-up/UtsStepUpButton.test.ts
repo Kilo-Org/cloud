@@ -8,6 +8,11 @@ jest.mock('./StepUpSignInAgainButton', () => ({
   resolveStepUpCallbackPath: () => '/admin',
 }));
 
+import {
+  DEFAULT_ADMIN_RETURN_PATH,
+  MAX_ADMIN_RETURN_PATH_LENGTH,
+  safeAdminReturnPath,
+} from '@kilocode/uts-contracts';
 import { isUtsStepUpAdminPath } from './admin-return-path';
 import { buildUtsPasskeyStepUpUrl, currentAdminReturnPath } from './UtsStepUpButton';
 
@@ -39,13 +44,33 @@ describe('buildUtsPasskeyStepUpUrl', () => {
       '/users/sign_in',
       'https://evil.test/admin',
       '/admin//evil.test',
+      '/admin?next=//evil.test',
+      '/admin#//evil.test',
+      '/admin/../users',
       '/admin@evil.test',
       String.raw`/\evil.test/admin`,
+      `/admin?pad=${'a'.repeat(MAX_ADMIN_RETURN_PATH_LENGTH)}`,
     ]) {
       expect(buildUtsPasskeyStepUpUrl(ISSUER, path)).toBe(
         `${ISSUER}/signin/passkey/step-up?return_to=%2Fadmin`
       );
     }
+  });
+
+  it('shares the admin return-path contract with UTS', () => {
+    expect(DEFAULT_ADMIN_RETURN_PATH).toBe('/admin');
+    expect(MAX_ADMIN_RETURN_PATH_LENGTH).toBe(2048);
+    expect(safeAdminReturnPath('/admin?next=//evil.test')).toBeNull();
+    expect(safeAdminReturnPath('/admin#//evil.test')).toBeNull();
+    expect(safeAdminReturnPath(`${ISSUER}/admin?next=//evil.test`, ISSUER)).toBeNull();
+    expect(safeAdminReturnPath(`${ISSUER}/admin#//evil.test`, ISSUER)).toBeNull();
+    expect(safeAdminReturnPath(`${ISSUER}/admin/secrets`, ISSUER)).toBe('/admin/secrets');
+    expect(safeAdminReturnPath(`${ISSUER}/admin/secrets`)).toBeNull();
+    expect(safeAdminReturnPath('https://evil.test/admin', ISSUER)).toBeNull();
+    expect(
+      safeAdminReturnPath(`/admin?pad=${'a'.repeat(2048 - '/admin?pad='.length)}`)
+    ).not.toBeNull();
+    expect(safeAdminReturnPath(`/admin?pad=${'a'.repeat(2048)}`)).toBeNull();
   });
 });
 
@@ -103,6 +128,7 @@ describe('currentAdminReturnPath', () => {
     for (const search of [
       '?email=alice@example.com',
       '?source=https://example.test',
+      '?next=//evil.test',
       `?pad=${'a'.repeat(2100)}`,
     ]) {
       Object.defineProperty(globalThis, 'window', {

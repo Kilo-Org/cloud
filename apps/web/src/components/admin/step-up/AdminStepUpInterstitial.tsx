@@ -7,7 +7,7 @@ import {
   reauthRequiredFromSearch,
   scrubbedReauthUrl,
 } from './StepUpSignInAgainButton';
-import { safeAdminReturnPath } from './admin-return-path';
+import { DEFAULT_ADMIN_RETURN_PATH, safeAdminReturnPath } from '@kilocode/uts-contracts';
 import { setStepUpInterstitialVisible } from './step-up-interstitial-state';
 import type { StepUpRequirement } from './step-up-error';
 
@@ -26,7 +26,7 @@ export function AdminStepUpInterstitial({
     const { pathname, search, hash } = window.location;
     if (reauthRequiredFromSearch(search)) {
       const returnPath = scrubbedReauthUrl(pathname, search, '');
-      setRecoveryPath(safeAdminReturnPath(returnPath) ?? '/admin');
+      setRecoveryPath(safeAdminReturnPath(returnPath) ?? DEFAULT_ADMIN_RETURN_PATH);
       try {
         window.history.replaceState(window.history.state, '', `${returnPath}${hash}`);
       } catch {

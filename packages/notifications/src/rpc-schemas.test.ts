@@ -5,11 +5,14 @@ import {
   securityFindingNotificationKindSchema as NOTIFICATION_EVENTS_SECURITY_FINDING_NOTIFICATION_KIND_SCHEMA,
 } from './notification-events';
 import {
+  AGENT_SESSION_NOTIFICATION_ID_MAX_LENGTH,
+  AGENT_SESSION_NOTIFICATION_MESSAGE_MAX_LENGTH,
   internalDispatchRequestSchema,
   internalDispatchSecurityFindingRequestSchema,
   internalDispatchSpendAlertRequestSchema,
   perRecipientResultSchema,
   refreshGlanceableSessionsInputSchema,
+  sendAgentSessionNotificationInputSchema,
   sendCloudAgentSessionNotificationInputSchema,
 } from './rpc-schemas';
 
@@ -279,5 +282,51 @@ describe('perRecipientResultSchema', () => {
 
   it('rejects an empty recipient id two recipients would collapse onto', () => {
     expect(perRecipientResultSchema.safeParse({ ...result, userId: '' }).success).toBe(false);
+  });
+});
+
+describe('sendAgentSessionNotificationInputSchema', () => {
+  const base = { userId: 'user-1', cliSessionId: 'ses-1' } as const;
+
+  it.each([
+    ['notificationId', 64, true],
+    ['notificationId', 65, false],
+    ['message', 500, true],
+    ['message', 501, false],
+  ] as const)('enforces the shared %s boundary at %i characters', (field, length, accepted) => {
+    const input = {
+      ...base,
+      notificationId: 'n'.repeat(10),
+      message: 'message',
+      [field]: 'x'.repeat(length),
+    };
+    expect(sendAgentSessionNotificationInputSchema.safeParse(input).success).toBe(accepted);
+  });
+
+  it('accepts the exact shared limits', () => {
+    expect(
+      sendAgentSessionNotificationInputSchema.safeParse({
+        ...base,
+        notificationId: 'n'.repeat(AGENT_SESSION_NOTIFICATION_ID_MAX_LENGTH),
+        message: 'm'.repeat(AGENT_SESSION_NOTIFICATION_MESSAGE_MAX_LENGTH),
+      }).success
+    ).toBe(true);
+  });
+
+  it('rejects one character past the shared limits', () => {
+    expect(
+      sendAgentSessionNotificationInputSchema.safeParse({
+        ...base,
+        notificationId: 'n'.repeat(AGENT_SESSION_NOTIFICATION_ID_MAX_LENGTH + 1),
+        message: 'm',
+      }).success
+    ).toBe(false);
+    expect(
+      sendAgentSessionNotificationInputSchema.safeParse({
+        ...base,
+        notificationId: 'n',
+        message: 'm'.repeat(AGENT_SESSION_NOTIFICATION_MESSAGE_MAX_LENGTH + 1),
+      }).success
+    ).toBe(false);
   });
 });

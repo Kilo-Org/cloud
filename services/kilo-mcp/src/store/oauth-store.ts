@@ -491,12 +491,7 @@ export class KiloMcpOAuthStore
       .get();
     if (!row) return null;
     const role = resolveRefreshTokenRole(row.current, row.previous, row.role);
-    return {
-      userId: row.user_id,
-      grantId: row.grant_id,
-      current: role === 'current',
-      previous: role === 'previous',
-    };
+    return { userId: row.user_id, grantId: row.grant_id, role };
   }
 
   async rememberRefreshToken(

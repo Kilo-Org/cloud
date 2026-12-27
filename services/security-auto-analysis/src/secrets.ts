@@ -53,6 +53,13 @@ export type SecurityAutoAnalysisSecretsEnv = StsBrokerEnv &
 
 export type SecretsSource = 'secrets-store' | 'sts';
 
+export const SECURITY_AUTO_ANALYSIS_SECRET_CONFIG_ERROR_MESSAGES = {
+  unsupportedEnvironment: 'ENVIRONMENT must be "production" or "development"',
+  missingStsBinding: 'production requires the STS service binding',
+  internalApiSecretUnavailable:
+    'INTERNAL_API_SECRET is only served by the development Secrets Store profile',
+} as const;
+
 /** The source `ENVIRONMENT` fixes, or `undefined` for an environment this Worker does not run in. */
 export function secretsSource(
   env: Pick<SecurityAutoAnalysisSecretsEnv, 'ENVIRONMENT'>
@@ -72,9 +79,13 @@ export async function readSecurityAutoAnalysisSecret(
   ctx?: SecretsExecutionContext
 ): Promise<string> {
   const source = secretsSource(env);
-  if (source === undefined) throw new Error('ENVIRONMENT must be "production" or "development"');
+  if (source === undefined) {
+    throw new Error(SECURITY_AUTO_ANALYSIS_SECRET_CONFIG_ERROR_MESSAGES.unsupportedEnvironment);
+  }
   if (source === 'secrets-store') return readLegacyBinding(env, BINDINGS[name]);
-  if (env.STS === undefined) throw new Error('production requires the STS service binding');
+  if (env.STS === undefined) {
+    throw new Error(SECURITY_AUTO_ANALYSIS_SECRET_CONFIG_ERROR_MESSAGES.missingStsBinding);
+  }
   const secrets = workerSecretsFor(env.STS, { brokerProof: stsBrokerProof(env) });
   const canonical = CANONICAL_STS_NAMES[name];
   if (canonical === undefined) return secrets.get(name, ctx);
@@ -99,7 +110,9 @@ export async function readSecurityAutoAnalysisInternalApiSecret(
   env: SecurityAutoAnalysisSecretsEnv
 ): Promise<string> {
   if (secretsSource(env) !== 'secrets-store') {
-    throw new Error('INTERNAL_API_SECRET is only served by the development Secrets Store profile');
+    throw new Error(
+      SECURITY_AUTO_ANALYSIS_SECRET_CONFIG_ERROR_MESSAGES.internalApiSecretUnavailable
+    );
   }
   return readLegacyBinding(env, 'INTERNAL_API_SECRET');
 }

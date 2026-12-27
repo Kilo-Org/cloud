@@ -18,6 +18,8 @@ import { deriveCallbackToken, verifyCallbackToken } from '@kilocode/worker-utils
 export { BENCHMARK_CASE_HEADER, BENCHMARK_CASE_RESULT_HEADER, BENCHMARK_CASE_RESULT_SCOPE };
 export const BENCHMARK_CASE_CAPABILITY_TTL_MS = BENCHMARK_CASE_TTL_MS;
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+const AUTHORIZATION_SCHEME = 'Bearer';
+const AUTHORIZATION_PREFIX_LENGTH = AUTHORIZATION_SCHEME.length + 1;
 
 function decodeSignedHeader(headers: Headers, header: string) {
   const encoded = headers.get(header);
@@ -26,13 +28,15 @@ function decodeSignedHeader(headers: Headers, header: string) {
     !encoded ||
     encoded.length > BENCHMARK_CASE_MAX_ENCODED_LENGTH ||
     !/^[A-Za-z0-9_-]+$/.test(encoded) ||
-    !authorization?.startsWith('Bearer ')
+    !authorization ||
+    !authorization.startsWith(AUTHORIZATION_SCHEME) ||
+    authorization[AUTHORIZATION_SCHEME.length] !== ' '
   )
     return null;
   try {
     return {
       decoded: JSON.parse(utf8.decode(base64urlToBytes(encoded))) as unknown,
-      token: authorization.slice('Bearer '.length),
+      token: authorization.slice(AUTHORIZATION_PREFIX_LENGTH),
     };
   } catch {
     return null;

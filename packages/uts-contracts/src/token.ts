@@ -342,3 +342,50 @@ export function isInteractiveUserUtsGrant(claims: InteractiveGrantClaims): boole
 export function amrSatisfiesSso(amr: readonly string[] | undefined): boolean {
   return amr?.includes('sso') === true;
 }
+
+/**
+ * Token sources minted by a service or automation workflow rather than an interactive user
+ * client. A legacy credential that names one of these carries its own admission and does not
+ * follow the organization's live SSO policy.
+ */
+export const NON_INTERACTIVE_LEGACY_TOKEN_SOURCES: ReadonlySet<string> = new Set([
+  'cloud-agent',
+  'webhook-trigger',
+  'code-review',
+  'security-agent',
+  'kilo-bot',
+  'mcp-catalog',
+  'internal-bot',
+  'discord-bot',
+]);
+
+/** Normalized fields from a verified legacy Kilo credential used to classify its origin. */
+export type LegacyCredentialClassificationInput = {
+  deletionAudience?: boolean;
+  botId?: unknown;
+  cloudAgentAuthority?: unknown;
+  internalApiUse?: unknown;
+  tokenPurpose?: string;
+  runtimeAdmissionSource?: 'user' | 'automation';
+  tokenSource?: string;
+};
+
+/**
+ * Whether a verified legacy Kilo credential represents an interactive user rather than a
+ * service, automation or delegated workload. Only those credentials follow the organization's
+ * live SSO policy; every other credential carries its own admission.
+ */
+export function isInteractiveLegacyCredential(input: LegacyCredentialClassificationInput): boolean {
+  if (input.deletionAudience) return false;
+  if (input.botId !== undefined || input.cloudAgentAuthority !== undefined) return false;
+  if (input.internalApiUse === true) return false;
+  if (input.tokenPurpose !== undefined) {
+    return input.tokenPurpose === 'human-api' || input.tokenPurpose === 'device-access';
+  }
+  if (input.runtimeAdmissionSource === 'automation') return false;
+  if (input.runtimeAdmissionSource === 'user') return true;
+  if (input.tokenSource !== undefined) {
+    return !NON_INTERACTIVE_LEGACY_TOKEN_SOURCES.has(input.tokenSource);
+  }
+  return true;
+}

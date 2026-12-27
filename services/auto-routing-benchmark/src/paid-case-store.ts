@@ -46,6 +46,7 @@ import {
 import { STAGE_SLICE_MAX_SLOTS } from './d1-limits';
 import { formatError } from './error-log';
 import { liveBenchmarkRunSql, readyProfileSql } from './profile-readiness';
+import { LIVE_BENCHMARK_CHUNK_STATUS_SQL } from './profile-entry-claims';
 import { permanentProfileFailureMatchSql, permanentProfileFailureSql } from './profile-failure';
 import {
   SCHEDULER_SETTLED_RUN_PREDICATE,
@@ -4134,7 +4135,7 @@ function promoteCopiedRunResultStatement(
           SELECT 1 FROM case_results AS res
           WHERE res.run_id = ? AND res.model = rc.model AND res.variant = rc.variant
             AND res.case_id = rc.case_id AND res.rep = rc.rep
-            AND res.error IS NULL AND res.timed_out = 0 AND res.exit_code = 0
+            AND ${usableGradedResultSql('res')}
         )`
     )
     .bind(iso(input.now ?? Date.now()), input.requestId, input.runId);
@@ -4228,7 +4229,7 @@ export function closeTerminalIncompletePaidRequestStatements(
               AND chunk_run.engine_identity = pending_run.engine_identity
               AND live_chunk.model = pending_run.model
               AND live_chunk.variant = pending_run.variant
-              AND live_chunk.status IN ('queued', 'active')
+              AND live_chunk.status ${LIVE_BENCHMARK_CHUNK_STATUS_SQL}
           )
         )
       )

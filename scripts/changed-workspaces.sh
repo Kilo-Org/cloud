@@ -36,21 +36,25 @@ while [[ $# -gt 0 ]]; do
 done
 
 # Compute the diff base SHA by GitHub event type.
+# - `merge_group` events: use only the resolved BASE_SHA from the caller's
+#   base step (a cumulative merge base since the target branch tip). An empty
+#   or unresolved BASE_SHA selects every workspace with tests; the event's
+#   merge_group.base_sha is never read here.
 # - `push` event: use the BEFORE sha from $GITHUB_EVENT_PATH so the diff covers
 #   the pushed range. `git merge-base origin/main HEAD` on a push to main
 #   resolves to HEAD, which would produce an empty matrix and skip the
 #   workspace-tests job.
-# - `pull_request` and `merge_group` events: use the PR base SHA or the merge
-#   group base SHA from $GITHUB_EVENT_PATH. On pull requests this is the base
-#   the affected workspace detector uses; in the merge queue that detector
-#   checks every workspace instead. For a stacked PR the base is the parent
-#   branch, so the matrix covers this PR's changes, not the whole stack's.
+# - `pull_request` events: use the PR base SHA from $GITHUB_EVENT_PATH (or the
+#   PR merge commit's HEAD^1). For a stacked PR the base is the parent branch,
+#   so the matrix covers this PR's changes, not the whole stack's.
 # - Otherwise (or when that SHA is unavailable, and locally with no GitHub
 #   env): use the merge-base against origin/main.
 # - All-zeros before-sha (force-push / first push / branch creation) or any
 #   invalid/unreachable before-sha falls back to HEAD~1.
 base=""
-if [ "${GITHUB_EVENT_NAME:-}" = "push" ] && [ -n "${GITHUB_EVENT_PATH:-}" ] && [ -f "$GITHUB_EVENT_PATH" ]; then
+if [ "${GITHUB_EVENT_NAME:-}" = "merge_group" ]; then
+  base="${BASE_SHA:-}"
+elif [ "${GITHUB_EVENT_NAME:-}" = "push" ] && [ -n "${GITHUB_EVENT_PATH:-}" ] && [ -f "$GITHUB_EVENT_PATH" ]; then
   before=$(jq -r '.before // ""' "$GITHUB_EVENT_PATH" 2>/dev/null || true)
   if [ -n "$before" ] \
       && [ "$before" != "0000000000000000000000000000000000000000" ] \
@@ -63,7 +67,7 @@ else
   event_base=""
   pr_head=""
   if [ -n "${GITHUB_EVENT_PATH:-}" ] && [ -f "$GITHUB_EVENT_PATH" ]; then
-    event_base=$(jq -r '.pull_request.base.sha // .merge_group.base_sha // ""' "$GITHUB_EVENT_PATH" 2>/dev/null || true)
+    event_base=$(jq -r '.pull_request.base.sha // ""' "$GITHUB_EVENT_PATH" 2>/dev/null || true)
     pr_head=$(jq -r '.pull_request.head.sha // ""' "$GITHUB_EVENT_PATH" 2>/dev/null || true)
   fi
   if [ "${GITHUB_EVENT_NAME:-}" = "pull_request" ] && [ -n "$pr_head" ]; then

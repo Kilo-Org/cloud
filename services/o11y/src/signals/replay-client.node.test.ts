@@ -5,6 +5,12 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
+import {
+  INTERNAL_READ_PROXY_AXIOM_MAX_SPAN_MS,
+  INTERNAL_READ_PROXY_MAX_RESULT_ROWS,
+  INTERNAL_READ_PROXY_REDACTION_PLACEHOLDERS,
+} from '@kilocode/sts-contracts';
+
 import type { AxiomClient, AxiomQuery, AxiomQueryResult } from './axiom';
 import { routeAggregateKey } from './detectors';
 import { createClosedEpisode } from './episode-machine';
@@ -22,6 +28,8 @@ import {
   onTickGrid,
   parseKiloReadResult,
   queryShape,
+  REDACTION_PLACEHOLDERS,
+  REPLAY_PROXY_MAX_ROWS,
   ReplayCutoffError,
   ReplayTransportError,
   replayCacheKey,
@@ -531,6 +539,22 @@ describe('replay tick', () => {
     expect(second.payloads).toEqual(first.payloads);
     expect(second.complete).toBe(true);
     expect(calls).toBe(callsAfterFirst);
+  });
+});
+
+describe('read-proxy contract parity', () => {
+  it('uses the shared row cap, span cap, and redaction placeholders', () => {
+    expect(REPLAY_PROXY_MAX_ROWS).toBe(INTERNAL_READ_PROXY_MAX_RESULT_ROWS);
+    expect(INTERNAL_READ_PROXY_AXIOM_MAX_SPAN_MS).toBe(7 * DAY);
+    expect(Object.keys(REDACTION_PLACEHOLDERS).sort()).toEqual(
+      Object.values(INTERNAL_READ_PROXY_REDACTION_PLACEHOLDERS).sort()
+    );
+    expect(INTERNAL_READ_PROXY_REDACTION_PLACEHOLDERS).toEqual({
+      ip: '[ip]',
+      secret: '[secret]',
+      email: '[email]',
+      truncated: '[truncated]',
+    });
   });
 });
 

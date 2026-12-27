@@ -126,13 +126,42 @@ function storeCached(key: string, entry: CacheEntry): void {
 }
 
 /**
- * A read that started before the cached answer must never replace it: every entry carries the
- * sequence assigned when its read started, so an older in-flight read cannot overwrite a newer one.
+ * One precedence rule for every cache write for a key: authoritative observations (including
+ * revocations) outrank TTL-only reads regardless of start order and are ordered by database clock
+ * with start-sequence tie-breaking, while TTL-only reads are ordered by start sequence and never
+ * replace or suppress an authoritative observation that is still live.
  */
-function storeRead(key: string, entry: CacheEntry, started: CacheEntry | undefined): void {
+function storeObservation(
+  key: string,
+  value: CustomRouterDefinition | null,
+  observedAtMs: number | null,
+  startedAt: number,
+  sequence: number,
+  started: CacheEntry | undefined
+): void {
   const existing = cachedEntry(key);
-  if (existing !== undefined && existing !== started && existing.sequence > entry.sequence) return;
-  storeCached(key, entry);
+  if (existing !== undefined) {
+    if (observedAtMs === null) {
+      if (existing.observedAtMs !== null && existing.expiresAt > startedAt) return;
+      if (existing !== started && existing.sequence > sequence) return;
+    } else if (existing.observedAtMs !== null) {
+      if (existing.observedAtMs > observedAtMs) return;
+      if (
+        existing.observedAtMs === observedAtMs &&
+        existing !== started &&
+        existing.sequence > sequence
+      ) {
+        return;
+      }
+    }
+  }
+  storeCached(key, {
+    // The TTL runs from the start of the read, not from when the database answered.
+    expiresAt: startedAt + CUSTOM_ROUTER_CACHE_TTL_MS,
+    value,
+    observedAtMs,
+    sequence,
+  });
 }
 
 async function cached(
@@ -149,11 +178,7 @@ async function cached(
   const value = await load();
   // The TTL runs from the start of the read, so a slow read cannot extend how long an old answer is
   // served.
-  storeRead(
-    key,
-    { expiresAt: startedAt + CUSTOM_ROUTER_CACHE_TTL_MS, value, observedAtMs: null, sequence },
-    started
-  );
+  storeObservation(key, value, null, startedAt, sequence, started);
   return value;
 }
 
@@ -167,7 +192,7 @@ export type ServingCustomRouter = {
 };
 
 type AuthoritativeCustomRouter = {
-  router: CustomRouterDefinition;
+  router: CustomRouterDefinition | null;
   aliasTargets: ReadonlyMap<string, string>;
   observedAtMs: number;
 };
@@ -184,22 +209,29 @@ async function findAuthoritativeCustomRouter(
   env: Pick<Env, 'HYPERDRIVE'>,
   owner: CustomRouterOwner,
   slug: string
-): Promise<AuthoritativeCustomRouter | null> {
+): Promise<AuthoritativeCustomRouter> {
   const db = getWorkerDb(env.HYPERDRIVE.connectionString, { statement_timeout: 2_000 });
+  // The anchor row keeps the statement returning a row (and its database clock) even when the
+  // router is absent, so a revocation carries the same authoritative ordering as a snapshot.
   const [row] = await db
     .select({
       router: auto_routing_custom_routers,
       aliasTargets: ai_gateway_config.latest_alias_targets,
       observedAtMs: sql<number>`(extract(epoch FROM clock_timestamp()) * 1000)::float8`,
     })
-    .from(auto_routing_custom_routers)
+    .from(sql`(select 1) as anchor`)
+    .leftJoin(auto_routing_custom_routers, ownerSlugWhere(owner, slug))
     .leftJoin(ai_gateway_config, eq(ai_gateway_config.id, 1))
-    .where(ownerSlugWhere(owner, slug))
     .limit(1);
-  if (!row) return null;
+  if (!row) {
+    throw new Error('custom router freshness read returned no row');
+  }
   const observedAtMs: unknown = row.observedAtMs;
   if (typeof observedAtMs !== 'number' || !Number.isFinite(observedAtMs)) {
     throw new Error('custom router freshness read returned no database clock');
+  }
+  if (!row.router?.id) {
+    return { router: null, aliasTargets: new Map(), observedAtMs };
   }
   const router = toCustomRouterDefinition(row.router);
   return {
@@ -207,34 +239,6 @@ async function findAuthoritativeCustomRouter(
     aliasTargets: hasGatewayAlias(router) ? parseLatestAliasTargetMap(row.aliasTargets) : new Map(),
     observedAtMs,
   };
-}
-
-function rememberObservation(
-  key: string,
-  router: CustomRouterDefinition | null,
-  observedAtMs: number,
-  startedAt: number,
-  sequence: number,
-  started: CacheEntry | undefined
-): void {
-  const hit = cachedEntry(key);
-  if (hit !== undefined) {
-    if (hit.observedAtMs !== null) {
-      // Database time orders non-null observations; equal clock values fall back to start order.
-      if (hit.observedAtMs > observedAtMs) return;
-      if (hit.observedAtMs === observedAtMs && hit.sequence > sequence) return;
-    } else if (hit !== started && hit.sequence > sequence) {
-      // A newer read cached a value without a database clock (a null or a TTL read).
-      return;
-    }
-  }
-  storeCached(key, {
-    // The TTL runs from the start of the freshness read, not from when the database answered.
-    expiresAt: startedAt + CUSTOM_ROUTER_CACHE_TTL_MS,
-    value: router,
-    observedAtMs,
-    sequence,
-  });
 }
 
 export function findCustomRouter(
@@ -273,21 +277,8 @@ export async function findServingCustomRouter(
   readSequence += 1;
   const sequence = readSequence;
   const observed = await findAuthoritativeCustomRouter(env, owner, slug);
-  if (!observed) {
-    storeRead(
-      key,
-      {
-        // The TTL runs from the start of the freshness read, not from when the database answered.
-        expiresAt: startedAt + CUSTOM_ROUTER_CACHE_TTL_MS,
-        value: null,
-        observedAtMs: null,
-        sequence,
-      },
-      started
-    );
-    return null;
-  }
-  rememberObservation(key, observed.router, observed.observedAtMs, startedAt, sequence, started);
+  storeObservation(key, observed.router, observed.observedAtMs, startedAt, sequence, started);
+  if (!observed.router) return null;
   return { router: observed.router, aliasTargets: observed.aliasTargets };
 }
 

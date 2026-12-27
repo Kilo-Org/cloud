@@ -3,6 +3,7 @@ import {
   INTERNAL_READ_PROXY_AXIOM_MAX_COLUMNS,
   INTERNAL_READ_PROXY_AXIOM_MAX_SPAN_MS,
   INTERNAL_READ_PROXY_MAX_RESULT_ROWS,
+  INTERNAL_READ_PROXY_REDACTION_PLACEHOLDERS,
   INTERNAL_READ_PROXY_REQUEST_PREVIEW_MAX_CHARS,
   InternalReadProxyAxiomAplRequestSchema,
 } from '@kilocode/sts-contracts';
@@ -219,7 +220,7 @@ async function executeAxiomAplWithSignal(
       rows.push(
         sourceColumns.map((column, columnIndex) =>
           sensitiveCols[columnIndex] === true && column[i] !== null && column[i] !== undefined
-            ? '[secret]'
+            ? INTERNAL_READ_PROXY_REDACTION_PLACEHOLDERS.secret
             : redactSensitiveDeep(column[i], 0, redact)
         )
       );

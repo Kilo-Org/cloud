@@ -4,7 +4,6 @@ import {
   transitionQueueBacklogState,
   writeQueueBacklogState,
 } from './queue-backlog-state';
-import { queryQueueBacklog } from './queue-backlog-query';
 import { sendAlertNotification, type AlertPayload } from './notify';
 import type { O11ySecretsEnv } from '../secrets';
 
@@ -21,7 +20,7 @@ type NotifyFn = (alert: AlertPayload, env: QueueBacklogEnv) => Promise<void>;
 
 export async function evaluateQueueBacklogAlert(
   env: QueueBacklogEnv,
-  queryFn: QueryFn = queryQueueBacklog,
+  queryFn: QueryFn,
   notifyFn: NotifyFn = sendAlertNotification
 ): Promise<void> {
   const metrics = await queryFn(env);

@@ -10,6 +10,7 @@ import {
 } from '@jest/globals';
 import { createServer, type Server } from 'node:http';
 import { TRPCClientError } from '@trpc/client';
+import { CONTROL_PLANE_DEADLINE_MS } from '@kilocode/event-service';
 import { createConnectRetryFetch } from './connect-retry-fetch';
 import {
   WORKER_CALL_REPLAY_DEADLINE_MS,
@@ -36,6 +37,26 @@ function scopeWith(overrides: Partial<WorkerCallScope> = {}): WorkerCallScope {
 }
 
 describe('createConnectRetryFetch', () => {
+  it('derives the replay cutoff from the shared control-plane deadline', async () => {
+    expect(WORKER_CALL_REPLAY_DEADLINE_MS).toBe(CONTROL_PLANE_DEADLINE_MS);
+
+    const overriddenDeadlineMs = CONTROL_PLANE_DEADLINE_MS + 1_000;
+    let isolatedReplayDeadlineMs: number | undefined;
+    await jest.isolateModulesAsync(async () => {
+      try {
+        jest.doMock('@kilocode/event-service', () => ({
+          CONTROL_PLANE_DEADLINE_MS: overriddenDeadlineMs,
+        }));
+        const isolated = await import('./worker-call-scope');
+        isolatedReplayDeadlineMs = isolated.WORKER_CALL_REPLAY_DEADLINE_MS;
+      } finally {
+        jest.dontMock('@kilocode/event-service');
+      }
+    });
+
+    expect(isolatedReplayDeadlineMs).toBe(overriddenDeadlineMs);
+  });
+
   let log: jest.SpiedFunction<typeof console.log>;
 
   beforeEach(() => {

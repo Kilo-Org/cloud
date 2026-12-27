@@ -3,7 +3,12 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import test from 'node:test';
 
-import { DEPENDENCY_INPUTS, relativeReferences, workspaceDirs } from '../affected-workspaces.mjs';
+import {
+  DEPENDENCY_INPUTS,
+  isNeutral,
+  relativeReferences,
+  workspaceDirs,
+} from '../affected-workspaces.mjs';
 
 import {
   CAN_DISJOINT_PREFIXES,
@@ -286,6 +291,178 @@ test('merge_group fails closed to full web tests for shared inputs, too many fil
     'apps/web/src/routers/user-router.ts',
     ...WEB_SOURCE_GUARD_TESTS,
   ]);
+});
+
+test('a neutral file matching the web test filter alone keeps full web tests', () => {
+  for (const eventName of ['pull_request', 'merge_group']) {
+    const out = evaluateFilters({
+      changedFiles: ['apps/web/src/scripts/mcp-catalog/skill-template.md'],
+      baseValid: true,
+      eventName,
+    });
+    assert.equal(out.web_test_mode, 'full', eventName);
+    assert.deepEqual(JSON.parse(out.web_test_files), [], eventName);
+  }
+});
+
+test('a neutral file matching the web test filter cannot narrow web tests beside a web source', () => {
+  const neutralFiles = [
+    'apps/web/src/scripts/mcp-catalog/skill-template.md',
+    'packages/web-shared/src/README.md',
+    'apps/ai-gateway/src/README.md',
+  ];
+  for (const neutral of neutralFiles) {
+    for (const eventName of ['pull_request', 'merge_group']) {
+      const out = evaluateFilters({
+        changedFiles: [neutral, 'apps/web/src/components/X.tsx'],
+        baseValid: true,
+        eventName,
+      });
+      assert.equal(out.web_test_mode, 'full', `${neutral} (${eventName})`);
+      assert.deepEqual(JSON.parse(out.web_test_files), [], `${neutral} (${eventName})`);
+    }
+  }
+});
+
+test('a neutral file outside the web test filter keeps related web tests', () => {
+  for (const eventName of ['pull_request', 'merge_group']) {
+    const out = evaluateFilters({
+      changedFiles: ['README.md', 'apps/web/src/components/X.tsx'],
+      baseValid: true,
+      eventName,
+    });
+    assert.equal(out.web_test_mode, 'related', eventName);
+    assert.deepEqual(JSON.parse(out.web_test_files), [
+      'apps/web/src/components/X.tsx',
+      ...WEB_SOURCE_GUARD_TESTS,
+    ]);
+  }
+});
+
+test('a doc file alone keeps full web tests', () => {
+  for (const eventName of ['pull_request', 'merge_group']) {
+    const out = evaluateFilters({
+      changedFiles: ['docs/kfactory-operations.md'],
+      baseValid: true,
+      eventName,
+    });
+    assert.equal(out.kilocode_backend, 'true', eventName);
+    assert.equal(out.web_test_mode, 'full', eventName);
+    assert.deepEqual(JSON.parse(out.web_test_files), [], eventName);
+  }
+});
+
+test('a doc file beside a web source stays full web mode', () => {
+  for (const eventName of ['pull_request', 'merge_group']) {
+    const out = evaluateFilters({
+      changedFiles: ['docs/kfactory-operations.md', 'apps/web/src/components/X.tsx'],
+      baseValid: true,
+      eventName,
+    });
+    assert.equal(out.kilocode_backend, 'true', eventName);
+    assert.equal(out.web_test_mode, 'full', eventName);
+    assert.deepEqual(JSON.parse(out.web_test_files), [], eventName);
+  }
+});
+
+test('the MCP skill doc beside a web source stays full web mode', () => {
+  for (const eventName of ['pull_request', 'merge_group']) {
+    const out = evaluateFilters({
+      changedFiles: ['.kilo/skills/kilo-mcp/SKILL.md', 'apps/web/src/components/X.tsx'],
+      baseValid: true,
+      eventName,
+    });
+    assert.equal(out.kilocode_backend, 'true', eventName);
+    assert.equal(out.web_test_mode, 'full', eventName);
+    assert.deepEqual(JSON.parse(out.web_test_files), [], eventName);
+  }
+});
+
+test('a kfactory skill doc beside a web source stays full web mode', () => {
+  for (const eventName of ['pull_request', 'merge_group']) {
+    const out = evaluateFilters({
+      changedFiles: [
+        'docs/kfactory-skills/kfactory-planning/SKILL.md',
+        'apps/web/src/components/X.tsx',
+      ],
+      baseValid: true,
+      eventName,
+    });
+    assert.equal(out.kilocode_backend, 'true', eventName);
+    assert.equal(out.web_test_mode, 'full', eventName);
+    assert.deepEqual(JSON.parse(out.web_test_files), [], eventName);
+  }
+});
+
+test('a neutral file beside a web source is full whenever it alone starts web tests', () => {
+  const filters = loadFilters();
+  const startsWebTestsAlone = file =>
+    filters.kilocode_backend.some(pattern => matchesFilterPattern(file, pattern));
+  const neutralPaths = [
+    'README.md',
+    'docs/notes.md',
+    'docs/kfactory-operations.md',
+    'docs/kfactory-messages-api.md',
+    'docs/kfactory-configurations-api.md',
+    'docs/kfactory-examples/x.json',
+    '.kilo/skills/kilo-mcp/SKILL.md',
+    'packages/usage-contracts/routing-metadata.md',
+    'apps/web/src/README.md',
+    'apps/web/src/scripts/mcp-catalog/README.md',
+    'packages/web-shared/README.md',
+    'apps/ai-gateway/src/README.md',
+    'packages/notifications/README.md',
+    'tools/lib/README.md',
+    'packages/trpc/README.md',
+    'apps/web/README.md',
+  ];
+  for (const file of neutralPaths) {
+    assert.equal(isNeutral(file), true, file);
+    const expected = startsWebTestsAlone(file) ? 'full' : 'related';
+    for (const eventName of ['pull_request', 'merge_group']) {
+      const out = evaluateFilters({
+        changedFiles: [file, 'apps/web/src/components/X.tsx'],
+        baseValid: true,
+        eventName,
+      });
+      assert.equal(out.web_test_mode, expected, `${file} (${eventName})`);
+    }
+  }
+});
+
+function webJestDependencyEntries() {
+  const text = readFileSync(new URL('../../apps/web/jest.config.ts', import.meta.url), 'utf8');
+  const marker = text.indexOf("'**': [");
+  assert.ok(marker >= 0, 'apps/web/jest.config.ts must declare a ** dependency list');
+  const open = text.indexOf('[', marker);
+  const close = text.indexOf(']', open);
+  assert.ok(close > open, 'apps/web/jest.config.ts ** dependency list must close');
+  const body = text.slice(open + 1, close);
+  const entries = [];
+  for (const match of body.matchAll(/'([^'\n]+)'/g)) entries.push(match[1]);
+  const leftovers = body
+    .replace(/'[^'\n]+'/g, '')
+    .replace(/\/\/[^\n]*/g, '')
+    .replace(/[\s,]/g, '');
+  assert.equal(leftovers, '', 'the web Jest ** dependency list must contain only literal strings');
+  assert.ok(entries.length > 0, 'the web Jest ** dependency list must not be empty');
+  return entries;
+}
+
+test('every neutral web Jest dependency input matches the web test gate filter', () => {
+  const filter = loadFilters().kilocode_backend;
+  const representative = entry => entry.replace(/\*\*/g, 'a').replace(/\*/g, 'a');
+  const neutralEntries = webJestDependencyEntries().filter(entry =>
+    isNeutral(representative(entry))
+  );
+  assert.ok(neutralEntries.length > 0, 'the dependency list has neutral inputs to check');
+  for (const entry of neutralEntries) {
+    const sample = representative(entry);
+    assert.ok(
+      filter.some(pattern => matchesFilterPattern(sample, pattern)),
+      `neutral web Jest dependency ${entry} must match kilocode_backend`
+    );
+  }
 });
 
 test('browser ACL and firewall rule filters match their inputs and not docs', () => {

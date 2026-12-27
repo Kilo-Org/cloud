@@ -36,7 +36,7 @@ jobs:
       # selects the extension for a web-source change as well, because the tRPC
       # declaration program reads the web routers, and that selection would
       # start the shards for an input the bundle cannot observe.
-      extension_e2e: ${{ steps.filter.outputs.extension_e2e == 'true' }}
+      extension_e2e: ${{ steps.filter.outputs.extension_e2e == 'true' || (github.event_name == 'merge_group' && steps.base.outputs.base_sha == '') }}
     steps:
       # Shallow blobless checkout (fetch-depth: 2) already carries HEAD, HEAD^1,
       # and HEAD^2 for pull_request merge commits. Non-PR bases are fetched
@@ -147,7 +147,8 @@ jobs:
           echo "reused=$(jq -r '.reused' <<< "$res")" >> "$GITHUB_OUTPUT"
 
       # Resolve the exact diff base once: HEAD^1 on a pull_request merge commit,
-      # github.event.before on a main push, merge_group.base_sha in the queue.
+      # github.event.before on a main push, and the cumulative merge base since
+      # the target branch tip on merge_group (scripts/ci/resolve-base-sha.mjs).
       # Fetch a missing base commit lazily, matching ci.yml and kilo-app-ci.yml.
       - name: Fetch diff base
         id: base
@@ -155,6 +156,7 @@ jobs:
         env:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          MERGE_GROUP_BASE_REF: ${{ github.event.merge_group.base_ref }}
           PUSH_BEFORE_SHA: ${{ github.event.before }}
         run: |
           set -euo pipefail
@@ -164,7 +166,7 @@ jobs:
           elif [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
             base="${PR_BASE_SHA:-}"
           elif [ "$GITHUB_EVENT_NAME" = "merge_group" ]; then
-            base="${MERGE_GROUP_BASE_SHA:-}"
+            base=$(node scripts/ci/resolve-base-sha.mjs) || base=""
           else
             base="${PUSH_BEFORE_SHA:-}"
           fi
@@ -252,6 +254,7 @@ jobs:
         if: steps.main_reuse.outputs.reused != 'true'
         uses: dorny/paths-filter@fbd0ab8f3e69293af611ebaee6363fc25e6d187d # v4.0.1
         with:
+          base: ${{ github.event_name == 'merge_group' && steps.base.outputs.base_sha || '' }}
           filters: |
             extension:
               - 'apps/extension/**'
@@ -259,6 +262,7 @@ jobs:
               - 'scripts/changed-workspaces.sh'
               - 'scripts/affected-workspaces.mjs'
               - 'scripts/changed-dependencies.mjs'
+              - 'scripts/ci/resolve-base-sha.mjs'
               - 'scripts/changed-dependencies.test.mjs'
               - 'package.json'
               - '.nvmrc'
@@ -294,6 +298,8 @@ jobs:
       - name: Detect affected workspaces
         id: workspaces
         if: steps.main_reuse.outputs.reused != 'true'
+        env:
+          BASE_SHA: ${{ steps.base.outputs.base_sha }}
         run: |
           matrix=$(scripts/changed-workspaces.sh)
           echo "extension=$(jq -r 'any(.[]; .dir == "apps/extension")' <<< "$matrix")" >> "$GITHUB_OUTPUT"

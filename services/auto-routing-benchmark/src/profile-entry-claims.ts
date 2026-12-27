@@ -17,7 +17,7 @@ type LiveBenchmarkChunkQueryScope = {
 };
 
 /** The canonical status filter for scheduler chunks that still own a pair's next attempt. */
-const LIVE_BENCHMARK_CHUNK_STATUS_SQL = `IN ('queued', 'active')`;
+export const LIVE_BENCHMARK_CHUNK_STATUS_SQL = `IN ('queued', 'active')`;
 
 type PredicatePart<T> = { text: string } | { value: T };
 

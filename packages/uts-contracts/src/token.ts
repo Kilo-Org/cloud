@@ -8,6 +8,7 @@ import {
 } from '@kilocode/sts-contracts';
 import {
   INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
+  SECRET_CRUD_APPROVAL_ACTIONS,
   SECRET_CRUD_EXECUTE_WRITE_ACTION,
   STS_SECRET_CRUD,
   STS_SECRET_CRUD_APPROVE,
@@ -266,7 +267,7 @@ function withUtsAccessTokenRefinements<T extends z.ZodObject<typeof UtsAccessTok
       if (claims.scope === STS_SECRET_CRUD_APPROVE.scope) {
         return (
           binding !== undefined &&
-          (binding.action === 'secret_crud_approve' || binding.action === 'secret_crud_reject')
+          SECRET_CRUD_APPROVAL_ACTIONS.some(action => action === binding.action)
         );
       }
       if (claims.scope === STS_SECRET_CRUD.scope) {

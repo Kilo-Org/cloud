@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type { SECRET_CRUD_APPROVAL_ACTIONS } from '@kilocode/sts-contracts/service-names';
 import {
   INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
   KILO_WEB_CLIENT_ID,
@@ -242,7 +243,7 @@ function decisionBindingOf(confirmation: {
   nonce: string;
 }): UtsDecisionBinding {
   return {
-    action: confirmation.action as 'secret_crud_approve' | 'secret_crud_reject',
+    action: confirmation.action as (typeof SECRET_CRUD_APPROVAL_ACTIONS)[number],
     request_id: confirmation.requestId,
     nonce: confirmation.nonce,
   };

@@ -8,6 +8,7 @@ import {
   writeAlertEpisodeState,
   type AlertEpisodeState,
 } from '../src/alerting/alert-episode';
+import { observePageEpisode } from '../src/alerting/page-episode';
 
 function makeKv(entries?: Record<string, string>) {
   const store = new Map(Object.entries(entries ?? {}));
@@ -448,5 +449,109 @@ describe('alert episode state storage', () => {
       absent: true,
     });
     expect(reads.size).toBe(205);
+  });
+});
+
+describe('observePageEpisode', () => {
+  const dimension = { provider: 'openai', model: 'gpt-4', clientName: 'kilo-gateway' };
+  const episodeKey = 'o11y:episode:page:error_rate:openai:gpt-4:kilo-gateway';
+  const markerKey = 'o11y:alert:page:error_rate:openai:gpt-4:kilo-gateway';
+
+  it('notifies before writing the episode state, then records the cooldown marker', async () => {
+    const events: string[] = [];
+    const store = new Map<string, string>();
+    const kv = {
+      get: async (key: string) => store.get(key) ?? null,
+      put: async (key: string, value: string) => {
+        events.push(key === episodeKey ? 'episode' : 'marker');
+        store.set(key, value);
+      },
+      delete: async (key: string) => {
+        store.delete(key);
+      },
+    } as unknown as KVNamespace;
+
+    await observePageEpisode(kv, 'error_rate', dimension, 'above', {
+      notify: async () => {
+        events.push('notify');
+      },
+    });
+
+    expect(events).toEqual(['notify', 'episode', 'marker']);
+    expect(store.get(episodeKey)).toBe(JSON.stringify({ active: true, consecutiveBelowCount: 0 }));
+    expect(store.has(markerKey)).toBe(true);
+  });
+
+  it('seeds an absent episode from a legacy marker instead of paging or rewriting the marker', async () => {
+    const markerValue = new Date().toISOString();
+    const makeStore = () => {
+      const store = new Map<string, string>([[markerKey, markerValue]]);
+      const puts: string[] = [];
+      return {
+        store,
+        puts,
+        kv: {
+          get: async (key: string) => store.get(key) ?? null,
+          put: async (key: string, value: string) => {
+            puts.push(key);
+            store.set(key, value);
+          },
+          delete: async (key: string) => {
+            store.delete(key);
+          },
+        } as unknown as KVNamespace,
+      };
+    };
+
+    let pages = 0;
+    const above = makeStore();
+    await observePageEpisode(above.kv, 'error_rate', dimension, 'above', {
+      notify: async () => {
+        pages += 1;
+      },
+    });
+    expect(pages).toBe(0);
+    expect(above.puts).toEqual([episodeKey]);
+    expect(above.store.get(episodeKey)).toBe(
+      JSON.stringify({ active: true, consecutiveBelowCount: 0 })
+    );
+
+    const below = makeStore();
+    await observePageEpisode(below.kv, 'error_rate', dimension, 'below', {
+      notify: async () => {
+        pages += 1;
+      },
+    });
+    expect(pages).toBe(0);
+    expect(below.puts).toEqual([episodeKey]);
+    expect(below.store.get(episodeKey)).toBe(
+      JSON.stringify({ active: true, consecutiveBelowCount: 1 })
+    );
+  });
+
+  it('pages a closed episode again even while its cooldown marker is still live', async () => {
+    const store = new Map<string, string>([
+      [episodeKey, JSON.stringify({ active: false, consecutiveBelowCount: 0 })],
+      [markerKey, new Date().toISOString()],
+    ]);
+    const kv = {
+      get: async (key: string) => store.get(key) ?? null,
+      put: async (key: string, value: string) => {
+        store.set(key, value);
+      },
+      delete: async (key: string) => {
+        store.delete(key);
+      },
+    } as unknown as KVNamespace;
+    let pages = 0;
+
+    await observePageEpisode(kv, 'error_rate', dimension, 'above', {
+      notify: async () => {
+        pages += 1;
+      },
+    });
+
+    expect(pages).toBe(1);
+    expect(store.get(episodeKey)).toBe(JSON.stringify({ active: true, consecutiveBelowCount: 0 }));
   });
 });

@@ -1,5 +1,4 @@
 import {
-  type HomeWidgetGrantResponse,
   KILO_API_HOME_WIDGET_SCOPE,
   KILO_MOBILE_CLIENT_ID,
   UTS_ACCESS_TOKEN_TYPE_URN,
@@ -25,6 +24,7 @@ import {
   randomCredential,
   sha256,
 } from '../token/credentials';
+import { tokenResponseBody } from '../token/mint';
 
 /**
  * The home-widget exchange at `POST /token` (design 5.5, 9.3; wire contract in
@@ -162,29 +162,13 @@ export async function handleHomeWidgetExchange(
   await deps.publish(result.feedEntries);
   const signed = await signMinted(deps, client, widgetGrantId, result);
   if (signed instanceof Response) return signed;
-  const [claims] = signed.claims;
-  const [accessToken] = signed.tokens;
-  const expiresIn = claims.exp - claims.iat;
-  const body: HomeWidgetGrantResponse = {
-    access_token: accessToken,
-    issued_token_type: UTS_ACCESS_TOKEN_TYPE_URN,
-    token_type: 'Bearer',
-    expires_in: expiresIn,
-    scope: KILO_API_HOME_WIDGET_SCOPE,
-    issued_tokens: [
-      {
-        access_token: accessToken,
-        token_type: 'Bearer',
-        expires_in: expiresIn,
-        audience: claims.aud,
-        scope: claims.scope,
-      },
-    ],
-    refresh_token: widgetToken,
-    refresh_token_expires_in: Math.max(
-      1,
-      Math.floor((result.refreshExpiresAt.getTime() - signed.nowMs) / 1000)
-    ),
-  };
-  return jsonResponse(body, 200, { Pragma: 'no-cache' });
+  const body = tokenResponseBody(
+    signed.claims,
+    signed.tokens,
+    { token: widgetToken, expiresAt: result.refreshExpiresAt },
+    signed.nowMs
+  );
+  return jsonResponse({ ...body, issued_token_type: UTS_ACCESS_TOKEN_TYPE_URN }, 200, {
+    Pragma: 'no-cache',
+  });
 }

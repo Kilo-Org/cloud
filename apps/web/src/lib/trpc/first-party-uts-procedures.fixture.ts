@@ -276,7 +276,12 @@ export const FIRST_PARTY_UTS_PROCEDURES: Readonly<
       'modelPreferences.setFavorites',
       'modelPreferences.setLastSelected',
     ],
-    'kilo-api:models.read': ['modelPreferences.get', 'models.list', 'models.providerNames'],
+    'kilo-api:models.read': [
+      'modelPreferences.get',
+      'models.byProvider',
+      'models.list',
+      'models.providerNames',
+    ],
     'kilo-api:organizations.audit.read': [
       'organizations.auditLogs.list',
       'organizations.requestLogs.list',

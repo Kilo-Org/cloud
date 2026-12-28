@@ -448,7 +448,9 @@
         "descriptionDisabled": "Päringud, mida organisatsiooni BYOK-võtmed, liikmete ChatGPT-ühendused või Claude'i link ei suuda teenindada (kiiruse piirang, kvoot otsas või tõrge), nurjuvad selle asemel veaga. Nende jaoks ei kasutata kunagi organisatsiooni Kilo krediiti.",
         "scopeNote": "Päringud mudelitele, millel pole BYOK-marsruuti või mille võtmed ja ühendused on lahti ühendatud või kõik välja lülitatud, kasutavad alati Kilo krediiti. Automaatsed mudelid kasutavad alati varuvariandina Kilo krediiti.",
         "readOnly": "Seda seadet saavad muuta ainult organisatsiooni omanikud ja administraatorid.",
-        "loadFailed": "Seda seadet ei õnnestunud laadida."
+        "loadFailed": "Seda seadet ei õnnestunud laadida.",
+        "personalDescriptionEnabled": "Päringud, mida sinu BYOK-võtmed, ChatGPT-ühendus või Claude'i link ei suuda teenindada (kiiruspiirang, kvoot otsas või tõrge), suunatakse Kilo enda teenusepakkujatele ja need lähevad sinu Kilo krediidi arvelt.",
+        "personalDescriptionDisabled": "Päringud, mida sinu BYOK-võtmed, ChatGPT-ühendus või Claude'i link ei suuda teenindada (kiiruspiirang, kvoot otsas või tõrge), ebaõnnestuvad veaga. Nende jaoks ei kasutata sinu Kilo krediiti kunagi."
       }
     },
     "dataExport": {

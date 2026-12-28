@@ -14,7 +14,12 @@ type FallbackSwitchProps = {
 };
 
 const world = vi.hoisted(() => ({
-  queryKey: (organizationId: string) => ['byok', 'getKiloCreditsFallback', { organizationId }],
+  queryKey: (organizationId?: string) =>
+    organizationId === undefined
+      ? ['byok', 'getKiloCreditsFallback', {}]
+      : ['byok', 'getKiloCreditsFallback', { organizationId }],
+  queryInputs: [] as { organizationId?: string }[],
+  mutationInputs: [] as { organizationId?: string; enabled: boolean }[],
   queryValue: { enabled: true } satisfies FallbackValue,
   resolvePending: undefined as (() => void) | undefined,
 }));
@@ -49,19 +54,24 @@ vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
     byok: {
       getKiloCreditsFallback: {
-        queryKey: (input: { organizationId: string }) => world.queryKey(input.organizationId),
-        queryOptions: (input: { organizationId: string }) => ({
-          queryKey: world.queryKey(input.organizationId),
-          queryFn: () => Promise.resolve(world.queryValue),
-        }),
+        queryKey: (input: { organizationId?: string }) => world.queryKey(input.organizationId),
+        queryOptions: (input: { organizationId?: string }) => {
+          world.queryInputs.push(input);
+          return {
+            queryKey: world.queryKey(input.organizationId),
+            queryFn: () => Promise.resolve(world.queryValue),
+          };
+        },
       },
       setKiloCreditsFallback: {
         mutationOptions: (options: Record<string, unknown>) => ({
           ...options,
-          mutationFn: () =>
-            new Promise<void>(resolve => {
+          mutationFn: (input: { organizationId?: string; enabled: boolean }) => {
+            world.mutationInputs.push(input);
+            return new Promise<void>(resolve => {
               world.resolvePending = resolve;
-            }),
+            });
+          },
         }),
       },
     },
@@ -73,15 +83,24 @@ const queryKey = world.queryKey(ORG_ID);
 
 let cleanup: (() => void) | undefined = undefined;
 
-async function mount() {
+async function mount(organizationId: string | null = ORG_ID) {
+  const scopeId = organizationId ?? undefined;
+  const scopeQueryKey = world.queryKey(scopeId);
   const queryClient = createTestQueryClient();
-  queryClient.setQueryData<FallbackValue>(queryKey, { ...world.queryValue });
+  queryClient.setQueryData<FallbackValue>(scopeQueryKey, { ...world.queryValue });
   const view = await renderWithProviders(
-    createElement(ByokKiloCreditsFallbackCard, { organizationId: ORG_ID, canEdit: true }),
+    createElement(
+      ByokKiloCreditsFallbackCard,
+      scopeId === undefined ? { canEdit: true } : { organizationId: scopeId, canEdit: true }
+    ),
     { queryClient }
   );
   cleanup = view.unmount;
-  return { root: view.renderer.root, queryClient };
+  return { root: view.renderer.root, queryClient, queryKey: scopeQueryKey };
+}
+
+function textValues(root: ReactTestRenderer['root']) {
+  return root.findAll(node => Object.is(node.type, 'Text')).map(node => node.props.children);
 }
 
 function fallbackSwitch(root: ReactTestRenderer['root']): FallbackSwitchProps {
@@ -100,6 +119,8 @@ async function toggle(root: ReactTestRenderer['root']) {
 }
 
 beforeEach(() => {
+  world.queryInputs = [];
+  world.mutationInputs = [];
   world.queryValue = { enabled: true };
   world.resolvePending = undefined;
 });
@@ -137,5 +158,59 @@ describe('ByokKiloCreditsFallbackCard', () => {
 
     world.resolvePending?.();
     await waitFor(() => !fallbackSwitch(root).disabled);
+  });
+
+  it('reads the personal fallback with an empty input and writes only enabled', async () => {
+    const { root, queryClient } = await mount(null);
+
+    expect(world.queryInputs.at(-1)).toEqual({});
+    expect(world.queryInputs.at(-1)).not.toHaveProperty('organizationId');
+
+    await toggle(root);
+    await waitFor(() => world.mutationInputs.length > 0);
+
+    const input = world.mutationInputs.at(-1);
+    expect(input).toEqual({ enabled: false });
+    expect(input).not.toHaveProperty('organizationId');
+    expect(queryClient.getQueryData<FallbackValue>(world.queryKey(undefined))).toEqual({
+      enabled: false,
+    });
+  });
+
+  it('sends the organization id when writing an organization fallback', async () => {
+    const { root } = await mount();
+
+    await toggle(root);
+    await waitFor(() => world.mutationInputs.length > 0);
+
+    expect(world.queryInputs.at(-1)).toEqual({ organizationId: ORG_ID });
+    expect(world.mutationInputs.at(-1)).toEqual({ organizationId: ORG_ID, enabled: false });
+  });
+
+  it('uses the personal description copy for a personal account', async () => {
+    const { root } = await mount(null);
+
+    expect(textValues(root)).toContain(
+      'profile.providerKeys.kiloCreditsFallback.personalDescriptionEnabled'
+    );
+    expect(textValues(root)).not.toContain(
+      'profile.providerKeys.kiloCreditsFallback.descriptionEnabled'
+    );
+
+    await toggle(root);
+    expect(textValues(root)).toContain(
+      'profile.providerKeys.kiloCreditsFallback.personalDescriptionDisabled'
+    );
+  });
+
+  it('keeps the organization description copy for an organization', async () => {
+    const { root } = await mount();
+
+    expect(textValues(root)).toContain(
+      'profile.providerKeys.kiloCreditsFallback.descriptionEnabled'
+    );
+    expect(textValues(root)).not.toContain(
+      'profile.providerKeys.kiloCreditsFallback.personalDescriptionEnabled'
+    );
   });
 });

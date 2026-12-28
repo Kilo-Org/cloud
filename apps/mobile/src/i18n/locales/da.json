@@ -448,7 +448,9 @@
         "descriptionDisabled": "Anmodninger, som organisationens BYOK-nøgler, medlemmernes ChatGPT-forbindelser eller Claude-linket ikke kan betjene (ratebegrænsning, opbrugt kvote eller fejl), mislykkes i stedet med en fejl. Organisationens Kilo-kreditter bruges aldrig til dem.",
         "scopeNote": "Anmodninger til modeller uden en BYOK-rute, eller hvis nøgler og forbindelser er afbrudt eller alle slået fra, bruger altid Kilo-kreditter. Automodeller falder altid tilbage til Kilo-kreditter.",
         "readOnly": "Kun organisationsejere og administratorer kan ændre denne indstilling.",
-        "loadFailed": "Denne indstilling kunne ikke indlæses."
+        "loadFailed": "Denne indstilling kunne ikke indlæses.",
+        "personalDescriptionEnabled": "Forespørgsler, som dine BYOK-nøgler, ChatGPT-forbindelse eller Claude-link ikke kan betjene (ratebegrænset, løbet tør for kvote eller fejler), fortsætter hos Kilos egne udbydere og opkræves på dine Kilo-kreditter.",
+        "personalDescriptionDisabled": "Forespørgsler, som dine BYOK-nøgler, ChatGPT-forbindelse eller Claude-link ikke kan betjene (ratebegrænset, løbet tør for kvote eller fejler), ender i stedet med en fejl. Dine Kilo-kreditter bruges aldrig til dem."
       }
     },
     "dataExport": {

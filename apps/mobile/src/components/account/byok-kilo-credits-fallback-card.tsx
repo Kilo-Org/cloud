@@ -65,15 +65,28 @@ function FallbackTrailing({
   });
 }
 
+function fallbackDescriptionKey(enabled: boolean, isOrganization: boolean) {
+  if (isOrganization) {
+    return enabled
+      ? 'profile.providerKeys.kiloCreditsFallback.descriptionEnabled'
+      : 'profile.providerKeys.kiloCreditsFallback.descriptionDisabled';
+  }
+  return enabled
+    ? 'profile.providerKeys.kiloCreditsFallback.personalDescriptionEnabled'
+    : 'profile.providerKeys.kiloCreditsFallback.personalDescriptionDisabled';
+}
+
 function FallbackBody({
   enabled,
   canEdit,
+  isOrganization,
   loadFailed,
   isRetrying,
   onRetry,
 }: Readonly<{
   enabled: boolean | undefined;
   canEdit: boolean;
+  isOrganization: boolean;
   loadFailed: boolean;
   isRetrying: boolean;
   onRetry?: () => void;
@@ -101,13 +114,7 @@ function FallbackBody({
   }
   return (
     <View className="gap-2">
-      <Text variant="muted">
-        {t(
-          enabled
-            ? 'profile.providerKeys.kiloCreditsFallback.descriptionEnabled'
-            : 'profile.providerKeys.kiloCreditsFallback.descriptionDisabled'
-        )}
-      </Text>
+      <Text variant="muted">{t(fallbackDescriptionKey(enabled, isOrganization))}</Text>
       <Text variant="muted">{t('profile.providerKeys.kiloCreditsFallback.scopeNote')}</Text>
       {canEdit ? null : (
         <Text variant="muted">{t('profile.providerKeys.kiloCreditsFallback.readOnly')}</Text>
@@ -117,12 +124,14 @@ function FallbackBody({
 }
 
 /**
- * The fall-back-to-Kilo-credits card for an organization. The view owns the
- * four states so the design-gate fixture can render each one without a backend.
+ * The fall-back-to-Kilo-credits card for a personal account or an
+ * organization. The view owns the four states so the design-gate fixture can
+ * render each one without a backend.
  */
 export function ByokKiloCreditsFallbackCardView({
   enabled,
   canEdit,
+  isOrganization = true,
   isPending = false,
   loadFailed = false,
   isRetrying = false,
@@ -133,6 +142,8 @@ export function ByokKiloCreditsFallbackCardView({
   enabled: boolean | undefined;
   /** Organization owners and admins edit it; every other member reads it. */
   canEdit: boolean;
+  /** Personal accounts use the personal copy; organizations the shared copy. */
+  isOrganization?: boolean;
   isPending?: boolean;
   loadFailed?: boolean;
   isRetrying?: boolean;
@@ -160,6 +171,7 @@ export function ByokKiloCreditsFallbackCardView({
       <FallbackBody
         enabled={enabled}
         canEdit={canEdit}
+        isOrganization={isOrganization}
         loadFailed={loadFailed}
         isRetrying={isRetrying}
         onRetry={onRetry}
@@ -169,20 +181,22 @@ export function ByokKiloCreditsFallbackCardView({
 }
 
 /**
- * The organization's fall-back-to-Kilo-credits setting. The server limits
- * changes to owners and admins, while any member may read the setting.
+ * The personal or organization fall-back-to-Kilo-credits setting. For an
+ * organization the server limits changes to owners and admins while any member
+ * may read it; personal accounts own and edit their own setting.
  */
 export function ByokKiloCreditsFallbackCard({
   organizationId,
   canEdit,
-}: Readonly<{ organizationId: string; canEdit: boolean }>) {
+}: Readonly<{ organizationId?: string; canEdit: boolean }>) {
   const { t } = useTranslation();
   const trpc = useTRPC();
   const queryClient = useQueryClient();
-  const queryInput = { organizationId };
+  const queryInput: { organizationId?: string } =
+    organizationId === undefined ? {} : { organizationId };
   const queryKey = trpc.byok.getKiloCreditsFallback.queryKey(queryInput);
   const query = useQuery(trpc.byok.getKiloCreditsFallback.queryOptions(queryInput));
-  const generationKey = `byok.kiloCreditsFallback:${organizationId}`;
+  const generationKey = `byok.kiloCreditsFallback:${organizationId ?? 'personal'}`;
   const retryable = query.isError && isRetryableTrpcError(query.error);
 
   const setFallbackOptions = trpc.byok.setKiloCreditsFallback.mutationOptions({
@@ -251,6 +265,7 @@ export function ByokKiloCreditsFallbackCard({
     <ByokKiloCreditsFallbackCardView
       enabled={enabled}
       canEdit={canEdit}
+      isOrganization={organizationId !== undefined}
       isPending={setFallback.isPending}
       loadFailed={query.isError}
       isRetrying={query.isFetching}
@@ -265,7 +280,8 @@ export function ByokKiloCreditsFallbackCard({
         if (!canEdit) {
           return;
         }
-        const variables = { organizationId, enabled: next };
+        const variables: { organizationId?: string; enabled: boolean } =
+          organizationId === undefined ? { enabled: next } : { organizationId, enabled: next };
         operationEpochs.set(variables, currentAuthEpoch());
         setFallback.mutate(variables);
       }}

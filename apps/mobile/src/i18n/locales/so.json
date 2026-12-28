@@ -448,7 +448,9 @@
         "descriptionDisabled": "Codsiyada ay fureyaasha BYOK ee ururka, xiriiriyeyaasha ChatGPT ee xubnaha ama xiriirka Claude aanay u adeegi karin (xaddidan xawaaraha, ka baxay qoota, ama fashilaya) waxay taa beddelkeeda khalad ku fashilmaan. Lacagta isticmaalka Kilo ee ururka marnaba lama isticmaalo iyaga.",
         "scopeNote": "Codsiyada moodooyinka aan lahayn waddo BYOK, ama fureyaashooda iyo xiriirahooda la gooyay ama dhammaantood la damiyay, had iyo jeer waxay isticmaalaan lacagta isticmaalka Kilo. Moodooyinka Auto had iyo jeer waxay ku noqdaan lacagta isticmaalka Kilo.",
         "readOnly": "Kaliya milkiilayaasha iyo maamulayaasha ururka ayaa beddeli kara dejintan.",
-        "loadFailed": "Dejintan lama soo shubi karin."
+        "loadFailed": "Dejintan lama soo shubi karin.",
+        "personalDescriptionEnabled": "Codsiyada ay furayaashaada BYOK, xiriirka ChatGPT ama xiriirka Claude aan u adeegi karin (la xaddiday xawaaraha, qoontada ka baxay, ama fashilaya) waxay ku sii socdaan bixiyeyaasha Kilo ee gaarka ah oo laga qaado kiredit-kaaga Kilo.",
+        "personalDescriptionDisabled": "Codsiyada ay furayaashaada BYOK, xiriirka ChatGPT ama xiriirka Claude aan u adeegi karin (la xaddiday xawaaraha, qoontada ka baxay, ama fashilaya) halkii waxay ku fashilmaan iyagoo khalad soo saaraya. Kiredit-kaaga Kilo marnaba looma isticmaalo iyaga."
       }
     },
     "dataExport": {

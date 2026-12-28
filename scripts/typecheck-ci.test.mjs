@@ -625,7 +625,11 @@ test('required static publishers reject missing decisions, failures and skipped 
     assert.equal(runFanIn({ selected: ['trpc'] }), 1, `${fanIn}: selected trpc cannot defer`);
     assert.equal(runFanIn({ selected: ['trpc'], trpc: 'success' }), 0);
     assert.equal(runFanIn({ deferred: 'false', selected: [] }), 0, `${fanIn}: empty selection`);
-    assert.equal(runFanIn({ deferred: 'false', groups: 'success' }), 0, `${fanIn}: ran groups pass`);
+    assert.equal(
+      runFanIn({ deferred: 'false', groups: 'success' }),
+      0,
+      `${fanIn}: ran groups pass`
+    );
     assert.equal(runFanIn({ deferred: 'false' }), 1, `${fanIn}: skipped selected groups fail`);
     assert.equal(runFanIn({ deferred: '' }), 1, `${fanIn}: a missing decision fails`);
     assert.equal(runFanIn({ groups: 'failure' }), 1, `${fanIn}: failure overrides deferral`);

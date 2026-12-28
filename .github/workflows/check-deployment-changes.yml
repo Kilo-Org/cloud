@@ -122,18 +122,18 @@ jobs:
             done
           }
 
-          # The deploy gate reader runs from this checkout only because this
-          # workflow always checks out the caller's main revision
-          # (github.sha), never the candidate. Off, absent or shadow keeps
-          # the legacy success lookup below exactly as it was. Exit 1 from
-          # the reader is a hold (no deploy this cycle); any other non-zero
-          # exit is broken evidence and fails the job.
+          # Node itself can exit 1 before the reader starts. Only an explicit
+          # reader hold skips this deployment cycle.
           run_deploy_gate() {
-            local out status
-            out=$(mktemp)
-            node scripts/ci/deploy-candidate.mjs "$@" > "$out" && status=0 || status=$?
-            cat "$out"
-            rm -f "$out"
+            local out status diagnostic
+            out=$(mktemp) || return 2
+            diagnostic=$(node scripts/ci/deploy-candidate.mjs "$@" 2>&1 > "$out") && status=0 || status=$?
+            if [ "$status" -eq 0 ]; then
+              cat "$out" || status=2
+            elif [ "$status" -ne 1 ] || [[ ! "$diagnostic" =~ ^held:\ [a-z-]+$ ]]; then
+              status=2
+            fi
+            rm -f "$out" || return 2
             return "$status"
           }
 

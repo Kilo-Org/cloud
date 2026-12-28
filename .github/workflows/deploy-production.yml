@@ -65,6 +65,7 @@ jobs:
     timeout-minutes: 45
     environment: production
     permissions:
+      actions: read
       contents: read
       id-token: write
 
@@ -83,6 +84,25 @@ jobs:
             enforce|hold) echo 'gate=on' >> "$GITHUB_OUTPUT" ;;
             *) echo '::error::Invalid CI_DEPLOY_GATE' >&2; exit 1 ;;
           esac
+
+      - name: Checkout trusted deploy gate reader
+        if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          ref: ${{ github.sha }}
+          path: .deploy-gate-trusted
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+
+      - name: Require deploy gate admission
+        if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
+        uses: ./.deploy-gate-trusted/.github/actions/require-deploy-gate # zizmor: ignore[self-repository]
+        with:
+          mode: ${{ vars.CI_DEPLOY_GATE }}
+          sha: ${{ needs.check-changes.outputs.target_sha }}
 
       - name: Checkout code
         uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
@@ -108,30 +128,6 @@ jobs:
       # reads a path tracked by Git LFS.
       - name: Install dependencies
         run: pnpm install --frozen-lockfile --filter '@kilocode/db...' --filter kilocode-monorepo
-
-      # Re-verify deploy gate admission immediately before the first
-      # protected mutation (the migration lease) from a trusted checkout of
-      # this workflow's own main revision, not the candidate tree above.
-      # Skipped entirely unless CI_DEPLOY_GATE leaves the legacy modes
-      # (off, absent or shadow).
-      - name: Checkout trusted deploy gate reader
-        if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
-        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
-        env:
-          BLACKSMITH_VM_ID: ''
-        with:
-          ref: ${{ github.sha }}
-          path: .deploy-gate-trusted
-          fetch-depth: 0
-          filter: blob:none
-          persist-credentials: false
-
-      - name: Require deploy gate admission
-        if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
-        uses: ./.deploy-gate-trusted/.github/actions/require-deploy-gate # zizmor: ignore[self-repository]
-        with:
-          mode: ${{ vars.CI_DEPLOY_GATE }}
-          sha: ${{ needs.check-changes.outputs.target_sha }}
 
       - name: Issue DB migration lease from STS
         id: db-lease
@@ -361,6 +357,7 @@ jobs:
     timeout-minutes: 15
     environment: production-github-app-relay
     permissions:
+      actions: read
       contents: read
       id-token: write
     steps:
@@ -375,6 +372,25 @@ jobs:
             enforce|hold) echo 'gate=on' >> "$GITHUB_OUTPUT" ;;
             *) echo '::error::Invalid CI_DEPLOY_GATE' >&2; exit 1 ;;
           esac
+
+      - name: Checkout trusted deploy gate reader
+        if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          ref: ${{ github.sha }}
+          path: .deploy-gate-trusted
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+
+      - name: Require deploy gate admission
+        if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
+        uses: ./.deploy-gate-trusted/.github/actions/require-deploy-gate # zizmor: ignore[self-repository]
+        with:
+          mode: ${{ vars.CI_DEPLOY_GATE }}
+          sha: ${{ needs.check-changes.outputs.target_sha }}
 
       - name: Checkout code
         uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
@@ -395,25 +411,6 @@ jobs:
 
       - name: Install relay dependencies
         run: pnpm install --frozen-lockfile --ignore-scripts --filter 'github-app-relay...' --filter kilocode-monorepo
-
-      - name: Checkout trusted deploy gate reader
-        if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
-        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
-        env:
-          BLACKSMITH_VM_ID: ''
-        with:
-          ref: ${{ github.sha }}
-          path: .deploy-gate-trusted
-          fetch-depth: 0
-          filter: blob:none
-          persist-credentials: false
-
-      - name: Require deploy gate admission
-        if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
-        uses: ./.deploy-gate-trusted/.github/actions/require-deploy-gate # zizmor: ignore[self-repository]
-        with:
-          mode: ${{ vars.CI_DEPLOY_GATE }}
-          sha: ${{ needs.check-changes.outputs.target_sha }}
 
       - name: Authenticate to Google Cloud
         uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0

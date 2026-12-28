@@ -21,7 +21,9 @@ const COMPLETED = new Set([
   'action_required',
   'stale',
 ]);
-const MAX_REQUESTS = 32;
+const MAX_REQUESTS = 100;
+const CONCURRENCY = 4;
+const MAX_WINDOWS = 3;
 const DEADLINE_MS = 45_000;
 
 export function isSha(value) {
@@ -65,14 +67,20 @@ function admitted(sha, runId, runAttempt) {
 }
 
 function isCanonicalRun(run, workflowId) {
-  return (
-    run?.workflow_id === workflowId &&
-    run.path === CANONICAL_WORKFLOW_PATH &&
-    run.event === 'push' &&
-    run.head_branch === 'main' &&
-    run.repository?.full_name === CANONICAL_REPOSITORY &&
-    run.head_repository?.full_name === CANONICAL_REPOSITORY
-  );
+  let incomplete = !positive(run?.workflow_id);
+  if (!incomplete && run.workflow_id !== workflowId) return false;
+  for (const [actual, expected] of [
+    [run?.path, CANONICAL_WORKFLOW_PATH],
+    [run?.event, 'push'],
+    [run?.head_branch, 'main'],
+    [run?.repository?.full_name, CANONICAL_REPOSITORY],
+    [run?.head_repository?.full_name, CANONICAL_REPOSITORY],
+  ]) {
+    if (typeof actual !== 'string' || !actual.trim()) incomplete = true;
+    else if (actual !== expected) return false;
+  }
+  if (incomplete) throw new Error('incomplete-run-identity');
+  return true;
 }
 
 function validateStatus(row) {
@@ -115,7 +123,7 @@ function validateJobs(run) {
       !job.name ||
       typeof job.name !== 'string' ||
       !Array.isArray(job.steps) ||
-      (job.started_at !== null && typeof job.started_at !== 'string')
+      (job.runner_id != null && (!Number.isSafeInteger(job.runner_id) || job.runner_id < 0))
     ) {
       throw new Error('invalid-job');
     }
@@ -128,10 +136,11 @@ function validateJobs(run) {
 
 function jobStarted(job) {
   return (
-    job.started_at !== null ||
+    job.status === 'in_progress' ||
+    job.runner_id > 0 ||
     job.steps.some(
       step =>
-        step.started_at != null ||
+        (step.started_at != null && step.conclusion !== 'skipped') ||
         step.status === 'in_progress' ||
         (step.status === 'completed' && step.conclusion !== 'skipped')
     )
@@ -204,7 +213,7 @@ function groupRuns(workflow, positions, rows) {
   for (const row of rows) {
     if (!isCanonicalRun(row, workflow.id)) continue;
     validateRun(row);
-    if (!positions.has(row.head_sha)) throw new Error('run-outside-main-history');
+    if (!positions.has(row.head_sha)) throw new WindowChanged('run-outside-main-history');
     if (ids.has(row.id)) throw new Error('duplicate-run-id');
     ids.add(row.id);
     if (!groups.has(row.head_sha)) groups.set(row.head_sha, []);
@@ -324,17 +333,26 @@ function pageRows(payload, key) {
 // Only an attempt's jobs or one exact SHA require a complete, stable list.
 // Never require a stable total across the repository's entire push history.
 async function completeList(get, url, key) {
-  const rows = [];
-  let total;
-  for (let page = 1; ; page++) {
-    const payload = await get(`${url}per_page=100&page=${page}`);
-    const batch = pageRows(payload, key);
-    total ??= payload.total_count;
-    if (payload.total_count !== total) throw new Error('github-api-total-count-changed');
-    rows.push(...batch);
-    if (rows.length === total) return rows;
-    if (batch.length < 100 || rows.length > total) throw new Error('github-api-list-incomplete');
+  const size = key === 'jobs' ? 30 : 100;
+  const width = key === 'jobs' ? CONCURRENCY : 1;
+  const fetchPage = page => get(`${url}per_page=${size}&page=${page}`);
+  const first = await fetchPage(1);
+  const rows = pageRows(first, key);
+  const total = first.total_count;
+  if (rows.length !== Math.min(size, total)) throw new Error('github-api-list-incomplete');
+  const pages = Math.ceil(total / size);
+  for (let page = 2; page <= pages; page += width) {
+    const count = Math.min(width, pages - page + 1);
+    const batch = await Promise.all(Array.from({ length: count }, (_, i) => fetchPage(page + i)));
+    for (const payload of batch) {
+      const items = pageRows(payload, key);
+      if (payload.total_count !== total) throw new Error('github-api-total-count-changed');
+      if (items.length !== Math.min(size, total - rows.length))
+        throw new Error('github-api-list-incomplete');
+      rows.push(...items);
+    }
   }
+  return rows;
 }
 
 export function firstParentChainFromGit(cwd, deadline = performance.now() + DEADLINE_MS) {
@@ -375,6 +393,92 @@ async function hydrateRun(get, run, candidate) {
   }
 }
 
+class WindowChanged extends Error {}
+class RequestLimit extends Error {}
+
+function checkRows(before, after, complete) {
+  if (
+    (complete && before.length !== after.length) ||
+    before.some(
+      row =>
+        !after.some(
+          other =>
+            other.id === row.id &&
+            other.run_attempt === row.run_attempt &&
+            other.status === row.status &&
+            other.conclusion === row.conclusion
+        )
+    )
+  )
+    throw new WindowChanged('github-api-run-window-changed');
+}
+
+async function readWindow(get, workflow, chain, sha, baselineSha) {
+  const url = `/actions/workflows/${workflow.id}/runs?branch=main&event=push&`;
+  const positions = indexChain(chain);
+  const readPrefix = async () => {
+    const page = await get(`${url}per_page=100&page=1`);
+    const rows = pageRows(page, 'workflow_runs');
+    return {
+      groups: groupRuns(workflow, positions, rows),
+      truncated: rows.length < page.total_count,
+    };
+  };
+  const { groups, truncated } = await readPrefix();
+  const exact = async head => {
+    const rows = await completeList(get, `${url}head_sha=${head}&`, 'workflow_runs');
+    const bySha = groupRuns(workflow, positions, rows);
+    if (bySha.size > 1 || (bySha.size && !bySha.has(head))) throw new Error('wrong-exact-sha');
+    return bySha.get(head) ?? [];
+  };
+  const runs = [];
+  const stop = Math.min(
+    positions.get(sha) ?? chain.length - 1,
+    positions.get(baselineSha) ?? chain.length - 1
+  );
+  const window = new Map();
+  let decision;
+  for (let i = 0; i <= stop && !decision;) {
+    const count = truncated && i > 0 ? CONCURRENCY : 1;
+    const heads = chain.slice(i, Math.min(i + count, stop + 1));
+    const batch = truncated ? await Promise.all(heads.map(exact)) : null;
+    for (const [index, head] of heads.entries()) {
+      const prefix = groups.get(head) ?? [];
+      const group = batch ? batch[index] : prefix;
+      if (batch) checkRows(prefix, group, false);
+      window.set(head, group);
+      const red = group.find(run => BLOCKING_CONCLUSIONS.has(run.conclusion));
+      if (red) {
+        runs.push(red);
+        return runs;
+      }
+      const candidate = sha === null || sha === head;
+      for (const run of group) await hydrateRun(get, run, candidate);
+      runs.push(...group);
+      decision = decidePosition(group, candidate);
+      if (decision) break;
+    }
+    i += heads.length;
+  }
+
+  // A queued run can fail while an older SHA's jobs load without moving main.
+  if (decision?.kind === 'admitted') {
+    if (truncated) {
+      for (let i = 0; i < window.size; i += CONCURRENCY) {
+        const heads = chain.slice(i, Math.min(i + CONCURRENCY, window.size));
+        const batch = await Promise.all(heads.map(exact));
+        for (const [index, head] of heads.entries())
+          checkRows(window.get(head), batch[index], true);
+      }
+    } else {
+      const closing = await readPrefix();
+      if (closing.truncated) throw new WindowChanged('github-api-run-window-changed');
+      for (const [head, rows] of window) checkRows(rows, closing.groups.get(head) ?? [], true);
+    }
+  }
+  return runs;
+}
+
 // A workflow list is ordered by run creation, not first-parent position.
 // When truncated, prove every relevant position (including gaps and same-SHA
 // siblings) with narrow searches instead of guessing where older pages start.
@@ -396,66 +500,33 @@ export async function collectEvidence({
   let requests = 0;
   const get = async path => {
     remaining(deadline);
-    if (++requests > MAX_REQUESTS) throw new Error('github-api-request-limit');
+    if (++requests > MAX_REQUESTS) throw new RequestLimit('github-api-request-limit');
     return fetchJson(fetchFn, `${apiBase}/repos/${CANONICAL_REPOSITORY}${path}`, token, signal);
   };
   const workflow = await get(`/actions/workflows/${CANONICAL_WORKFLOW_FILE}`);
   validateWorkflow(workflow);
-  const url = `/actions/workflows/${workflow.id}/runs?branch=main&event=push&`;
-  const chain = firstParentChain ?? firstParentChainFromGit(cwd, deadline);
-  const page = await get(`${url}per_page=100&page=1`);
-  const rows = pageRows(page, 'workflow_runs');
-  const positions = indexChain(chain);
-  const groups = groupRuns(workflow, positions, rows);
-  const truncated = rows.length < page.total_count;
-  const runs = [];
-  for (const head of chain) {
-    let group = groups.get(head) ?? [];
-    if (truncated) {
-      const exact = await completeList(get, `${url}head_sha=${head}&`, 'workflow_runs');
-      const bySha = groupRuns(workflow, positions, exact);
-      const confirmed = bySha.get(head) ?? [];
-      if (
-        bySha.size > (confirmed.length ? 1 : 0) ||
-        group.some(
-          row =>
-            !confirmed.some(
-              other =>
-                other.id === row.id &&
-                other.run_attempt === row.run_attempt &&
-                other.status === row.status &&
-                other.conclusion === row.conclusion
-            )
-        )
-      ) {
-        throw new Error('github-api-run-window-changed');
+  for (let attempt = 1; ; attempt++) {
+    const chain = firstParentChain ?? firstParentChainFromGit(cwd, deadline);
+    try {
+      const runs = await readWindow(get, workflow, chain, sha, baselineSha);
+      if (firstParentChain === undefined) {
+        const tip = await get('/git/ref/heads/main');
+        if (!isSha(tip?.object?.sha)) throw new Error('invalid-main-tip');
+        if (tip.object.sha !== chain[0]) throw new WindowChanged('main-tip-changed');
       }
-      group = confirmed;
+      remaining(deadline);
+      return {
+        workflow,
+        firstParentChain: chain,
+        runs,
+        runsComplete: true,
+        forSha: sha,
+        forBaseline: baselineSha,
+      };
+    } catch (caught) {
+      if (attempt >= MAX_WINDOWS || !(caught instanceof WindowChanged)) throw caught;
     }
-    // A definitive failure settles this position without consulting sibling jobs.
-    const red = group.find(run => BLOCKING_CONCLUSIONS.has(run.conclusion));
-    if (red) {
-      runs.push(red);
-      break;
-    }
-    const candidate = sha === null || sha === head;
-    for (const run of group) await hydrateRun(get, run, candidate);
-    runs.push(...group);
-    if (decidePosition(group, candidate) || head === sha || head === baselineSha) break;
   }
-  if (firstParentChain === undefined) {
-    const tip = await get('/git/ref/heads/main');
-    if (tip?.object?.sha !== chain[0]) throw new Error('main-tip-changed');
-  }
-  remaining(deadline);
-  return {
-    workflow,
-    firstParentChain: chain,
-    runs,
-    runsComplete: true,
-    forSha: sha,
-    forBaseline: baselineSha,
-  };
 }
 
 export function parseCliArgs(argv) {
@@ -516,6 +587,10 @@ async function main(argv, env, cwd) {
           : decideLatestAdmitted({ mode });
     }
   } catch (caught) {
+    if (caught instanceof RequestLimit) {
+      process.stderr.write(`held: ${caught.message}\n`);
+      return 1;
+    }
     process.stderr.write(
       `error: ${boundedReason(caught instanceof Error ? caught.message : 'unknown')}\n`
     );

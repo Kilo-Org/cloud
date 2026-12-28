@@ -83,6 +83,7 @@ export function mobileExtensionCoverageProblems({
   mobileJobNames,
   extensionJobNames,
   mobileShards,
+  mobileTestRuns = [],
   extensionShards,
   extensionVerifyRuns,
 }) {
@@ -116,6 +117,11 @@ export function mobileExtensionCoverageProblems({
   };
   compareShards('mobile', MOBILE_SHARDS, mobileShards);
   compareShards('extension', EXTENSION_SHARDS, extensionShards);
+  if (!mobileTestRuns.some(run => run.includes(`--shard="$SHARD/${MOBILE_SHARDS.length}"`))) {
+    problems.push(
+      `mobile test command shard denominator differs from the ${MOBILE_SHARDS.length}-row matrix`
+    );
+  }
   if (!extensionVerifyRuns.some(run => run.includes('build:firefox'))) {
     problems.push('extension verify job runs no Firefox build for the build-firefox identity');
   }
@@ -421,7 +427,10 @@ export function missingObligations(inventory, { workspaceIdentities = null } = {
     )
   );
   if (workspaceIdentities) {
-    requireAll('workspaces', workspaceIdentities);
+    requireAll(
+      'workspaces',
+      workspaceIdentities.filter(id => !id.startsWith('kilo-extension#'))
+    );
   } else if ((inventory.families.workspaces ?? []).length === 0) {
     missing.push('workspaces:<all>');
   }

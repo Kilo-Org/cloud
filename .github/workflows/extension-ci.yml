@@ -16,7 +16,7 @@ on:
 # Cancel in-progress runs when a new commit is pushed to the same PR; give main
 # pushes and merge groups unique run groups so queued runs are never cancelled.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && !inputs.force_full && github.event.pull_request.number || github.run_id }}
+  group: ${{ inputs.force_full && 'extension-full-' || '' }}${{ github.workflow }}-${{ github.event_name == 'pull_request' && !inputs.force_full && github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' && !inputs.force_full }}
 
 # Every job runs repository and dependency code from the triggering ref, which

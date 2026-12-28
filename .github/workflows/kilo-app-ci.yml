@@ -55,7 +55,7 @@ on:
 # still drops a run that is only pending when a third run enters the group, and
 # such a run never started, so it costs no work.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && !inputs.force_full && github.event.pull_request.number || github.run_id }}
+  group: ${{ inputs.force_full && 'mobile-full-' || '' }}${{ github.workflow }}-${{ github.event_name == 'pull_request' && !inputs.force_full && github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' && !inputs.force_full }}
 
 permissions:

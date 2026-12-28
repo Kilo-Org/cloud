@@ -204,14 +204,20 @@ export async function runAccountImport(
         return row;
     }
   } catch (error) {
-    // A concurrent link can win after the pre-check. PostgreSQL rolls back the entire import.
-    if (
-      error instanceof IdentityStoreError &&
-      error.sqlState === '23505' &&
-      error.table === 'sign_in_methods' &&
-      error.constraint === 'sign_in_methods_provider_subject_key'
-    ) {
-      return { outcome: 'refused', error: 'identity_taken' };
+    // A concurrent link or passkey can win after the pre-check. PostgreSQL rolls back the import.
+    if (error instanceof IdentityStoreError && error.sqlState === '23505') {
+      if (
+        error.table === 'sign_in_methods' &&
+        error.constraint === 'sign_in_methods_provider_subject_key'
+      ) {
+        return { outcome: 'refused', error: 'identity_taken' };
+      }
+      if (
+        error.table === 'passkey_credentials' &&
+        error.constraint === 'passkey_credentials_credential_id_key'
+      ) {
+        return { outcome: 'refused', error: 'passkey_taken' };
+      }
     }
     const failure = storeFailure(error, 'accounts.import');
     return failure.kind === 'invalid_request'

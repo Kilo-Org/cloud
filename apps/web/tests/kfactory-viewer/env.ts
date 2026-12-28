@@ -1,3 +1,4 @@
+import { createHash, generateKeyPairSync } from 'node:crypto';
 import path from 'node:path';
 
 export type KFactoryViewerMode = 'enabled' | 'missing-stores';
@@ -42,6 +43,30 @@ export function kfactoryViewerPrimaryBaseUrl(): string {
 
 export function kfactoryViewerBlobUrl(): string {
   return kfactoryViewerBaseUrl(kfactoryViewerPorts().blob);
+}
+
+/**
+ * The generated `kilo-web` private JWK of this run. The Playwright config creates it for the app
+ * server; workers inherit the environment, so the fake UTS verifies with the same key.
+ */
+export function kfactoryViewerUtsClientKey(): string {
+  const existing = process.env.KFACTORY_VIEWER_UTS_CLIENT_KEY;
+  if (existing) return existing;
+  const { crv, kty, x, d } = generateKeyPairSync('ed25519').privateKey.export({ format: 'jwk' });
+  const thumbprint = createHash('sha256')
+    .update(JSON.stringify({ crv, kty, x }))
+    .digest('base64url');
+  const key = JSON.stringify({
+    kty,
+    crv,
+    alg: 'EdDSA',
+    use: 'sig',
+    kid: `kilo-web-${thumbprint}`,
+    x,
+    d,
+  });
+  process.env.KFACTORY_VIEWER_UTS_CLIENT_KEY = key;
+  return key;
 }
 
 export const kfactoryViewerBlobStoreId = 'store_kfactory_viewer_e2e';

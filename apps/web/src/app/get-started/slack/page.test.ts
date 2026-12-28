@@ -38,10 +38,6 @@ jest.mock('@trpc/tanstack-react-query', () => ({
   })),
 }));
 
-jest.mock('@/components/auth/SignInForm', () => ({
-  SignInForm: () => null,
-}));
-
 jest.mock('@/components/auth/AuthPageLayout', () => ({
   AuthPageLayout: ({ children }: { children: React.ReactNode }) => children,
 }));

@@ -16,7 +16,11 @@ import {
 } from '@/lib/auth/passkey';
 import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import { authenticationResponseSchema } from '@/lib/auth/passkey-response';
-import { auditAuthRoute, authAuditRequestFromHeaders, type AuthAuditAttempt } from '@/lib/auth/auth-audit';
+import {
+  auditAuthRoute,
+  authAuditRequestFromHeaders,
+  type AuthAuditAttempt,
+} from '@/lib/auth/auth-audit';
 import {
   consumeBrowserContinuation,
   hasBrowserBinding,
@@ -82,8 +86,9 @@ export async function POST(request: NextRequest) {
     hasBrowserBinding(cookieHeader) ||
     hasScopedBrowserAuthority(cookieHeader);
   const confirm = request.headers.get(PASSKEY_WEB_SIGN_IN_HEADER) === '1';
-  const web: WebPasskeyRequest | null =
-    marked ? { cookieHeader, mode: confirm ? 'confirm' : 'refuse' } : null;
+  const web: WebPasskeyRequest | null = marked
+    ? { cookieHeader, mode: confirm ? 'confirm' : 'refuse' }
+    : null;
   const attempt: AuthAuditAttempt = {
     action: 'auth.sign_in',
     method: 'passkey',

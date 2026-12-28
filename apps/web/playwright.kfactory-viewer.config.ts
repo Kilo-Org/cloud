@@ -8,6 +8,7 @@ import {
   kfactoryViewerMode,
   kfactoryViewerPorts,
   kfactoryViewerTokenPath,
+  kfactoryViewerUtsClientKey,
   requiredPostgresUrl,
 } from './tests/kfactory-viewer/env';
 
@@ -85,9 +86,12 @@ export default defineConfig({
       APP_URL_OVERRIDE: baseUrl,
       NEXTAUTH_URL: baseUrl,
       PORT: String(port),
-      VERCEL_ENV: '',
-      VERCEL_TARGET_ENV: '',
-      VERCEL: '',
+      // UTS browser sessions are served locally only with `VERCEL` unset and these labels.
+      VERCEL_ENV: 'development',
+      VERCEL_TARGET_ENV: 'development',
+      // A local STS would replace the client key below.
+      STS_URL: '',
+      UTS_KILO_WEB_CLIENT_KEY: kfactoryViewerUtsClientKey(),
       LOCAL_EMAIL_OUTBOX_IN_AUTOMATED_TEST: '1',
       LOCAL_EMAIL_OPEN_BROWSER: 'false',
       ...modeFactoryEnv,

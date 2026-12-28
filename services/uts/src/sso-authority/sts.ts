@@ -146,7 +146,7 @@ async function readWebAnswer(
   try {
     // A faulty Web answer must never buffer unbounded in the mint isolate: cap the body at the
     // caller's bound and treat overflow as invalid.
-    const text = await readBoundedText(response.body, maxBytes);
+    const text = await readBoundedText(response.body, maxBytes, call.signal);
     if (text === null) throw new Error('authority response too large');
     body = JSON.parse(text) as unknown;
   } catch {

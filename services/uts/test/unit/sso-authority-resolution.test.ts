@@ -978,6 +978,46 @@ describe('stsSsoAuthority cancellation', () => {
     }
   });
 
+  it('cancels a stalled Web response body when the caller signal aborts without logging a failure', async () => {
+    vi.useFakeTimers();
+    const sts = binding();
+    const body = new ReadableStream<Uint8Array>({
+      start() {
+        // Never enqueue or close: the response body stalls after the headers arrive.
+      },
+    });
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(new Response(body, { status: 200 }));
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const controller = new AbortController();
+      const authority = stsSsoAuthority(
+        sts as unknown as Parameters<typeof stsSsoAuthority>[0],
+        config,
+        ctx,
+        BROKER_PROOF
+      );
+      const pending = authority(
+        { kind: 'domain', domain: DOMAIN },
+        { signal: controller.signal, timeoutMs: 5_000 }
+      );
+      await vi.advanceTimersByTimeAsync(10);
+      controller.abort();
+      await vi.advanceTimersByTimeAsync(1);
+      const stalled = new Promise<'stalled'>(resolve => {
+        setTimeout(() => resolve('stalled'), 1_000);
+      });
+      const outcome = await Promise.race([pending, stalled]);
+      expect(outcome).toEqual({ outcome: 'retry' });
+      expect(errorSpy).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      fetchSpy.mockRestore();
+      errorSpy.mockRestore();
+    }
+  });
+
   it('propagates timeoutMs so a stalled Web request aborts at the caller deadline', async () => {
     vi.useFakeTimers();
     const sts = binding();

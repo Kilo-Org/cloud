@@ -661,8 +661,10 @@ describe('identityStoreWebSessions mint observe-mode domain SSO deferral', () =>
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const stalled = Promise.withResolvers<UtsSsoResolveResponse>();
     const sso = vi.fn(
-      (_request: UtsSsoResolveRequest, _options?: { signal?: AbortSignal; timeoutMs?: number }) =>
-        stalled.promise
+      (
+        _request: UtsSsoResolveRequest,
+        _options?: { allowCachedDomainMiss?: boolean; signal?: AbortSignal; timeoutMs?: number }
+      ) => stalled.promise
     );
     const sessionId = '55555555-5555-4555-8555-555555555555';
     const captured: Array<Promise<unknown>> = [];
@@ -689,6 +691,7 @@ describe('identityStoreWebSessions mint observe-mode domain SSO deferral', () =>
       const [request, options] = sso.mock.calls[0] ?? [];
       expect(request).toEqual({ kind: 'domain', domain: 'target.example' });
       expect(options?.timeoutMs).toBe(10);
+      expect(options?.allowCachedDomainMiss).toBe(true);
       expect(options?.signal?.aborted).toBe(true);
       expect(warn).toHaveBeenCalledTimes(1);
       const line = String(warn.mock.calls[0]?.[0]);

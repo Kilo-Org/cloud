@@ -621,6 +621,7 @@ async function probeObserveDomainSso(
       return OBSERVE_DOMAIN_SSO_TIMEOUT;
     }
     return await ssoAuthorityForDomain(ssoAuthority, domain, {
+      allowCachedDomainMiss: true,
       signal: controller.signal,
       timeoutMs: remainingMs,
     });

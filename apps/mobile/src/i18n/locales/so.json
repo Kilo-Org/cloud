@@ -1626,6 +1626,14 @@
         "majority": "Aqlabiyad",
         "majorityDescription": "Waxay xannibtaa isku-darka oo kaliya marka aqlabiyadda takhasusleyaashu ay soo sheegto arrin halis daran ah."
       }
+    },
+    "compute": {
+      "title": "Xisaabta dib-u-eegista",
+      "defaultLabel": "Xisaabta caadiga ah",
+      "defaultDescription": "Isticmaal xisaabta dib-u-eegista ee gaarka ah",
+      "emptyTitle": "Ma jiraan qoondayn xisaabta oo la heli karo",
+      "emptyDescription": "Ururkan ma laha qoondayn xisaabta oo la heli karo dib-u-eegista koodhka. Dib-u-eegista koodhku waxay isticmaalaan xisaabta dib-u-eegista ee Kilo ee gaarka ah.",
+      "notOffered": "Qoondayntan xisaabta lama bixinayo mar dambe."
     }
   },
   "securityAgent": {

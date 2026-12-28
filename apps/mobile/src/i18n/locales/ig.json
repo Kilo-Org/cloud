@@ -1601,6 +1601,14 @@
         "majority": "Ọtụtụ",
         "majorityDescription": "Na-egbochi njikọta naanị mgbe ọtụtụ ndị ọkachamara kọrọ nsogbu dị oké njọ."
       }
+    },
+    "compute": {
+      "title": "Mgbakọ nyocha",
+      "defaultLabel": "Mgbakọ ndabara",
+      "defaultDescription": "Jiri mgbakọ nyocha ahaziri iche",
+      "emptyTitle": "Ọnweghị oke mgbakọ dịnụ",
+      "emptyDescription": "Otu a enweghị oke mgbakọ dịnụ maka nyocha koodu. Nyocha koodu na-eji mgbakọ nyocha Kilo ahaziri iche.",
+      "notOffered": "A naghịzi enye oke mgbakọ a."
     }
   },
   "securityAgent": {

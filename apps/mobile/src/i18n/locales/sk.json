@@ -1686,6 +1686,14 @@
         "majority": "Väčšina",
         "majorityDescription": "Zablokuje zlúčenie len vtedy, keď väčšina špecialistov nahlási kritický problém."
       }
+    },
+    "compute": {
+      "title": "Výpočtový výkon na kontrolu",
+      "defaultLabel": "Predvolený výpočtový výkon",
+      "defaultDescription": "Použiť vyhradený výpočtový výkon na kontrolu",
+      "emptyTitle": "Nie sú dostupné žiadne alokácie výpočtového výkonu",
+      "emptyDescription": "Táto organizácia nemá k dispozícii žiadne alokácie výpočtového výkonu na kontrolu kódu. Kontrola kódu používa vyhradený výpočtový výkon Kilo na kontrolu.",
+      "notOffered": "Táto alokácia výpočtového výkonu sa už neponúka."
     }
   },
   "securityAgent": {

@@ -1064,6 +1064,14 @@
         "majority": "Mehrheit",
         "majorityDescription": "Blockiert den Merge nur, wenn die meisten Spezialisten ein kritisches Problem melden."
       }
+    },
+    "compute": {
+      "title": "Review-Compute",
+      "defaultLabel": "Standard-Compute",
+      "defaultDescription": "Dediziertes Review-Compute verwenden",
+      "emptyTitle": "Keine Compute-Zuteilungen verfügbar",
+      "emptyDescription": "Diese Organisation hat keine Compute-Zuteilungen für Code-Reviews. Code-Reviews verwenden das dedizierte Kilo-Review-Compute.",
+      "notOffered": "Diese Compute-Zuteilung wird nicht mehr angeboten."
     }
   },
   "securityAgent": {

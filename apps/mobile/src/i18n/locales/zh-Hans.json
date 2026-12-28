@@ -1060,6 +1060,14 @@
         "majority": "多数决定",
         "majorityDescription": "只有在多数专家报告严重问题时才阻止合并。"
       }
+    },
+    "compute": {
+      "title": "审查计算资源",
+      "defaultLabel": "默认计算资源",
+      "defaultDescription": "使用专用的审查计算资源",
+      "emptyTitle": "没有可用的计算资源分配",
+      "emptyDescription": "此组织没有可用于代码审查的计算资源分配。代码审查使用专用的 Kilo 审查计算资源。",
+      "notOffered": "此计算资源分配已不再提供。"
     }
   },
   "securityAgent": {

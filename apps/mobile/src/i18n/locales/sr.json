@@ -1656,6 +1656,14 @@
         "majority": "Većina",
         "majorityDescription": "Blokira spajanje samo kada većina stručnjaka prijavi kritičan problem."
       }
+    },
+    "compute": {
+      "title": "Računarski resursi za pregled",
+      "defaultLabel": "Podrazumevani računarski resursi za pregled",
+      "defaultDescription": "Koristi namenske računarske resurse za pregled",
+      "emptyTitle": "Nema dostupnih alokacija računarskih resursa",
+      "emptyDescription": "Ova organizacija nema dostupne alokacije računarskih resursa za pregled koda. Pregledi koda koriste namenske Kilo računarske resurse za pregled.",
+      "notOffered": "Ova alokacija računarskih resursa se više ne nudi."
     }
   },
   "securityAgent": {

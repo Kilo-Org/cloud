@@ -1626,6 +1626,14 @@
         "majority": "Wengi",
         "majorityDescription": "Huzuia muunganisho tu wakati wataalamu wengi wanaripoti suala la hatari sana."
       }
+    },
+    "compute": {
+      "title": "Kompyuta ya ukaguzi",
+      "defaultLabel": "Kompyuta chaguo-msingi",
+      "defaultDescription": "Tumia kompyuta maalum ya ukaguzi",
+      "emptyTitle": "Hakuna mgao wa kompyuta unaopatikana",
+      "emptyDescription": "Shirika hili halina mgao wa kompyuta unaopatikana kwa ukaguzi wa msimbo. Ukaguzi wa msimbo hutumia kompyuta maalum ya ukaguzi ya Kilo.",
+      "notOffered": "Mgao huu wa kompyuta hautolewi tena."
     }
   },
   "securityAgent": {

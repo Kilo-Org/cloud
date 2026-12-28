@@ -1626,6 +1626,14 @@
         "majority": "Nuinga",
         "majorityDescription": "Ka ārai i te whakakotahitanga ina pūrongohia e te nuinga o ngā mātanga he take tino kino anake."
       }
+    },
+    "compute": {
+      "title": "Te tatauranga arotake",
+      "defaultLabel": "Te tatauranga taunoa",
+      "defaultDescription": "Whakamahia te tatauranga arotake motuhake",
+      "emptyTitle": "Kāore he toha tatauranga e wātea ana",
+      "emptyDescription": "Kāore he toha tatauranga e wātea ana mō ngā arotake waehere i tēnei whakahaere. Ka whakamahi ngā arotake waehere i te tatauranga arotake motuhake a Kilo.",
+      "notOffered": "Kua kore e tukuna tēnei toha tatauranga."
     }
   },
   "securityAgent": {

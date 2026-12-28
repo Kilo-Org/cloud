@@ -1064,6 +1064,14 @@
         "majority": "Çoğunluk",
         "majorityDescription": "Birleştirmeyi yalnızca uzmanların çoğu kritik bir sorun bildirirse engeller."
       }
+    },
+    "compute": {
+      "title": "İnceleme işlem gücü",
+      "defaultLabel": "Varsayılan işlem gücü",
+      "defaultDescription": "Özel inceleme işlem gücünü kullan",
+      "emptyTitle": "Kullanılabilir işlem gücü tahsisi yok",
+      "emptyDescription": "Bu kuruluşun kod incelemeleri için kullanılabilir işlem gücü tahsisi yok. Kod incelemeleri özel Kilo inceleme işlem gücünü kullanır.",
+      "notOffered": "Bu işlem gücü tahsisi artık sunulmuyor."
     }
   },
   "securityAgent": {

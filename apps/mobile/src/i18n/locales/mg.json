@@ -1626,6 +1626,14 @@
         "majority": "Maro an'isa",
         "majorityDescription": "Manakana ny fampiraisana ihany raha ny ankamaroan'ny manam-pahaizana no mitatitra olana mafy."
       }
+    },
+    "compute": {
+      "title": "Kajy fanamarinana",
+      "defaultLabel": "Kajy mahazatra",
+      "defaultDescription": "Ampiasao ny kajy fanamarinana natokana",
+      "emptyTitle": "Tsy misy fizarana kajy azo ampiasaina",
+      "emptyDescription": "Tsy manana fizarana kajy azo ampiasaina amin'ny fanamarinana kaody ity fikambanana ity. Mampiasa ny kajy fanamarinana Kilo natokana ny fanamarinana kaody.",
+      "notOffered": "Tsy atolotra intsony ity fizarana kajy ity."
     }
   },
   "securityAgent": {

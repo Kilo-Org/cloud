@@ -1626,6 +1626,14 @@
         "majority": "Iningi",
         "majorityDescription": "Ivimba ukuhlanganisa kuphela uma iningi lochwepheshe libika inkinga ebucayi."
       }
+    },
+    "compute": {
+      "title": "Ikhomphutha yokuhlola",
+      "defaultLabel": "Ikhomphutha ejwayelekile",
+      "defaultDescription": "Sebenzisa ikhomphutha yokuhlola ekhethekile",
+      "emptyTitle": "Akukho ukwabiwa kwekhomphutha okutholakalayo",
+      "emptyDescription": "Le nhlangano ayinakho ukwabiwa kwekhomphutha okutholakalayo kokuhlola kwekhodi. Ukuhlola kwekhodi kusebenzisa ikhomphutha yokuhlola ye-Kilo ekhethekile.",
+      "notOffered": "Lokhu kwabiwa kwekhomphutha akusanikezwa."
     }
   },
   "securityAgent": {

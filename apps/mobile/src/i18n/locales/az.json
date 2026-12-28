@@ -1626,6 +1626,14 @@
         "majority": "Əksəriyyət",
         "majorityDescription": "Birləşdirməni yalnız mütəxəssislərin əksəriyyəti kritik problem bildirdikdə bloklayır."
       }
+    },
+    "compute": {
+      "title": "Yoxlama hesablaması",
+      "defaultLabel": "Standart hesablama",
+      "defaultDescription": "Xüsusi yoxlama hesablamasından istifadə et",
+      "emptyTitle": "Mövcud hesablama ayrılması yoxdur",
+      "emptyDescription": "Bu təşkilatın kod yoxlamaları üçün mövcud hesablama ayrılması yoxdur. Kod yoxlamaları xüsusi Kilo yoxlama hesablamasından istifadə edir.",
+      "notOffered": "Bu hesablama ayrılması artıq təklif edilmir."
     }
   },
   "securityAgent": {

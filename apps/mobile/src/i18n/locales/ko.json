@@ -1060,6 +1060,14 @@
         "majority": "다수결",
         "majorityDescription": "전문가 과반수가 치명적인 문제를 보고할 때만 병합을 막습니다."
       }
+    },
+    "compute": {
+      "title": "리뷰 컴퓨트",
+      "defaultLabel": "기본 컴퓨트",
+      "defaultDescription": "전용 리뷰 컴퓨트 사용",
+      "emptyTitle": "사용 가능한 컴퓨트 할당이 없습니다",
+      "emptyDescription": "이 조직에는 코드 리뷰에 사용할 수 있는 컴퓨트 할당이 없습니다. 코드 리뷰는 전용 Kilo 리뷰 컴퓨트를 사용합니다.",
+      "notOffered": "이 컴퓨트 할당은 더 이상 제공되지 않습니다."
     }
   },
   "securityAgent": {

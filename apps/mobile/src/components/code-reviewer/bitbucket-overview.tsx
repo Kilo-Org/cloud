@@ -25,7 +25,7 @@ import { TabScreenScrollView } from '@/components/tab-screen';
 import { bitbucketRepair, classifyBitbucketConnection } from '@/lib/code-reviewer-bitbucket';
 import { bitbucketConnectHref } from '@/lib/bitbucket-connect-navigation';
 import { useBitbucketIntegrationStatus } from '@/lib/hooks/use-bitbucket';
-import { PLATFORM_CAPABILITIES } from '@/lib/code-reviewer-config';
+import { isPersonal, PLATFORM_CAPABILITIES } from '@/lib/code-reviewer-config';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { encodeRouteSegment } from '@/lib/route-params';
 import { selectReducedMotionEntrance, useMotionPolicy } from '@/lib/a11y/motion';
@@ -225,10 +225,16 @@ export function BitbucketOverview({
     data == null
       ? null
       : buildOverviewRows({
+          scope,
           data,
           capabilities,
           models,
           modelsLoading,
+          onOpenCompute: isPersonal(scope)
+            ? undefined
+            : () => {
+                pushField('compute');
+              },
           onOpenModelPicker: () => {
             openModelPicker(pushOnce, {
               options: models,

@@ -1626,6 +1626,14 @@
         "majority": "Enemmistö",
         "majorityDescription": "Estää yhdistämisen vain, jos useimmat asiantuntijat raportoivat kriittisen ongelman."
       }
+    },
+    "compute": {
+      "title": "Katselmoinnin laskentateho",
+      "defaultLabel": "Oletuslaskentateho",
+      "defaultDescription": "Käytä koodikatselmoinnin omaa laskentatehoa",
+      "emptyTitle": "Laskentatehoallokaatioita ei ole saatavilla",
+      "emptyDescription": "Tällä organisaatiolla ei ole koodikatselmointeihin käytettävissä laskentatehoallokaatioita. Koodikatselmoinnit käyttävät Kilon omaa katselmointilaskentatehoa.",
+      "notOffered": "Tätä laskentatehoallokaatiota ei ole enää tarjolla."
     }
   },
   "securityAgent": {

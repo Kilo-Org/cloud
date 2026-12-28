@@ -1656,6 +1656,14 @@
         "majority": "Većina",
         "majorityDescription": "Blokira spajanje samo kada većina specijalista prijavi kritičan problem."
       }
+    },
+    "compute": {
+      "title": "Računarski kapacitet za pregled",
+      "defaultLabel": "Zadani računarski kapacitet",
+      "defaultDescription": "Koristi namjenski računarski kapacitet za pregled",
+      "emptyTitle": "Nema dostupnih dodjela računarskih kapaciteta",
+      "emptyDescription": "Ova organizacija nema dostupnih dodjela računarskih kapaciteta za preglede koda. Pregledi koda koriste namjenski Kilo računarski kapacitet za pregled.",
+      "notOffered": "Ova dodjela računarskog kapaciteta više se ne nudi."
     }
   },
   "securityAgent": {

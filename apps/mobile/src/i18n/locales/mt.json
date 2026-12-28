@@ -1716,6 +1716,14 @@
         "majority": "Maġġoranza",
         "majorityDescription": "Jibblokka l-għaqda biss meta l-maġġoranza tal-ispeċjalisti tirrapporta problema kritika."
       }
+    },
+    "compute": {
+      "title": "Komputazzjoni tar-reviżjoni",
+      "defaultLabel": "Komputazzjoni predeterminata",
+      "defaultDescription": "Uża l-komputazzjoni ddedikata għar-reviżjoni",
+      "emptyTitle": "M'hemm l-ebda allokazzjoni tal-komputazzjoni disponibbli",
+      "emptyDescription": "Din l-organizzazzjoni m'għandhiex allokazzjoni tal-komputazzjoni disponibbli għar-reviżjonijiet tal-kodiċi. Ir-reviżjonijiet tal-kodiċi jużaw il-komputazzjoni ddedikata ta' Kilo għar-reviżjoni.",
+      "notOffered": "Din l-allokazzjoni tal-komputazzjoni m'għadhiex offruta."
     }
   },
   "securityAgent": {

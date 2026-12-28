@@ -1626,6 +1626,14 @@
         "majority": "Shumicë",
         "majorityDescription": "Bllokon bashkimin vetëm kur shumica e ekspertëve raporton një problem kritik."
       }
+    },
+    "compute": {
+      "title": "Llogaritja e shqyrtimit",
+      "defaultLabel": "Llogaritja e paracaktuar",
+      "defaultDescription": "Përdor llogaritjen e dedikuar për shqyrtimin",
+      "emptyTitle": "Nuk ka alokime llogaritjeje të disponueshme",
+      "emptyDescription": "Kjo organizatë nuk ka alokime llogaritjeje të disponueshme për shqyrtimet e kodit. Shqyrtimet e kodit përdorin llogaritjen e dedikuar të Kilo për shqyrtimin.",
+      "notOffered": "Ky alokim llogaritjeje nuk ofrohet më."
     }
   },
   "securityAgent": {

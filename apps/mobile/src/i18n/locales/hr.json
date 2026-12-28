@@ -1656,6 +1656,14 @@
         "majority": "Većina",
         "majorityDescription": "Blokira spajanje samo kada većina stručnjaka prijavi kritičan problem."
       }
+    },
+    "compute": {
+      "title": "Računalni resursi za pregled",
+      "defaultLabel": "Zadani računalni resursi",
+      "defaultDescription": "Koristi namjenske računalne resurse za pregled",
+      "emptyTitle": "Nema dostupnih dodjela računalnih resursa",
+      "emptyDescription": "Ova organizacija nema dostupnih dodjela računalnih resursa za preglede koda. Pregledi koda koriste namjenske Kilo računalne resurse za pregled.",
+      "notOffered": "Ova dodjela računalnih resursa više se ne nudi."
     }
   },
   "securityAgent": {

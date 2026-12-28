@@ -1064,6 +1064,14 @@
         "majority": "Đa số",
         "majorityDescription": "Chỉ chặn việc hợp nhất khi đa số chuyên gia báo cáo vấn đề nghiêm trọng."
       }
+    },
+    "compute": {
+      "title": "Tài nguyên tính toán rà soát",
+      "defaultLabel": "Tài nguyên tính toán mặc định",
+      "defaultDescription": "Sử dụng tài nguyên tính toán rà soát chuyên dụng",
+      "emptyTitle": "Không có phân bổ tài nguyên tính toán nào",
+      "emptyDescription": "Tổ chức này không có phân bổ tài nguyên tính toán nào cho việc rà soát mã. Việc rà soát mã sử dụng tài nguyên tính toán rà soát chuyên dụng của Kilo.",
+      "notOffered": "Phân bổ tài nguyên tính toán này không còn được cung cấp."
     }
   },
   "securityAgent": {

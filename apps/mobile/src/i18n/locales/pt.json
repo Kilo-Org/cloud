@@ -1686,6 +1686,14 @@
         "majority": "Maioria",
         "majorityDescription": "Bloqueia a fusão apenas quando a maioria dos especialistas comunica um problema crítico."
       }
+    },
+    "compute": {
+      "title": "Computação de revisão",
+      "defaultLabel": "Computação predefinida",
+      "defaultDescription": "Utiliza a computação de revisão dedicada",
+      "emptyTitle": "Não há alocações de computação disponíveis",
+      "emptyDescription": "Esta organização não tem alocações de computação disponíveis para revisões de código. As revisões de código utilizam a computação de revisão dedicada do Kilo.",
+      "notOffered": "Esta alocação de computação já não é oferecida."
     }
   },
   "securityAgent": {

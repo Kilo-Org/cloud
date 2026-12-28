@@ -1626,6 +1626,14 @@
         "majority": "Flertal",
         "majorityDescription": "Blokerer kun sammenfletningen, når de fleste specialister rapporterer et kritisk problem."
       }
+    },
+    "compute": {
+      "title": "Gennemgangsberegning",
+      "defaultLabel": "Standardberegning",
+      "defaultDescription": "Brug den dedikerede gennemgangsberegning",
+      "emptyTitle": "Ingen beregningstildelinger tilgængelige",
+      "emptyDescription": "Denne organisation har ingen beregningstildelinger tilgængelige til kodegennemgange. Kodegennemgange bruger den dedikerede Kilo-gennemgangsberegning.",
+      "notOffered": "Denne beregningstildeling tilbydes ikke længere."
     }
   },
   "securityAgent": {

@@ -1034,6 +1034,14 @@
         "majority": "Majorité",
         "majorityDescription": "Bloque la fusion uniquement si la plupart des spécialistes signalent un problème critique."
       }
+    },
+    "compute": {
+      "title": "Calcul pour les revues",
+      "defaultLabel": "Calcul par défaut",
+      "defaultDescription": "Utilisez le calcul dédié aux revues",
+      "emptyTitle": "Aucune allocation de calcul disponible",
+      "emptyDescription": "Cette organisation ne dispose d'aucune allocation de calcul pour les revues de code. Les revues de code utilisent la capacité de calcul dédiée aux revues de Kilo.",
+      "notOffered": "Cette allocation de calcul n'est plus proposée."
     }
   },
   "securityAgent": {

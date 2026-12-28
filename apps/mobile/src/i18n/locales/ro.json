@@ -1656,6 +1656,14 @@
         "majority": "Majoritate",
         "majorityDescription": "Blochează îmbinarea doar când majoritatea experților raportează o problemă critică."
       }
+    },
+    "compute": {
+      "title": "Resurse de calcul pentru revizuire",
+      "defaultLabel": "Resurse de calcul implicite",
+      "defaultDescription": "Folosește resursele de calcul dedicate pentru revizuire",
+      "emptyTitle": "Nu există alocări de calcul disponibile",
+      "emptyDescription": "Această organizație nu are alocări de calcul disponibile pentru revizuirile de cod. Revizuirile de cod folosesc resursele de calcul dedicate Kilo pentru revizuire.",
+      "notOffered": "Această alocare de calcul nu mai este oferită."
     }
   },
   "securityAgent": {

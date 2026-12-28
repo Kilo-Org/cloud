@@ -1626,6 +1626,14 @@
         "majority": "Meirihluti",
         "majorityDescription": "Hindrar sameininguna aðeins þegar meirihluti sérfræðinga tilkynnir alvarlegt vandamál."
       }
+    },
+    "compute": {
+      "title": "Reikniauðlind fyrir yfirferð",
+      "defaultLabel": "Sjálfgefin reikniauðlind",
+      "defaultDescription": "Nota sérstaka reikniauðlind fyrir yfirferð",
+      "emptyTitle": "Engar reikniauðlindir tiltækar",
+      "emptyDescription": "Þessi samtök hafa engar reikniauðlindir tiltækar fyrir kóðarýni. Kóðarýni nota sérstaka reikniauðlind Kilo fyrir yfirferð.",
+      "notOffered": "Þessi reikniauðlind er ekki lengur í boði."
     }
   },
   "securityAgent": {

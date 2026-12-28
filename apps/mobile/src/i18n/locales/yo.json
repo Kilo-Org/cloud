@@ -1602,6 +1602,14 @@
         "majority": "Ọ̀pọ̀ jù",
         "majorityDescription": "Ń dènà àkópọ̀ kìkì nígbà tí ọ̀pọ̀ àwọn akọ́ṣẹ́mọṣọ́ bá sọ àbùkù tó le jù."
       }
+    },
+    "compute": {
+      "title": "Ìṣírò àtúnyẹ̀wò",
+      "defaultLabel": "Ìṣírò àdáṣe",
+      "defaultDescription": "Lo ìṣírò àtúnyẹ̀wò àkànṣe",
+      "emptyTitle": "Kò sí ìpín ìṣírò tó wà",
+      "emptyDescription": "Ẹgbẹ́ yìí kò ní ìpín ìṣírò kankan tó wà fún àwọn àtúnyẹ̀wò kóòdù. Àwọn àtúnyẹ̀wò kóòdù ń lo ìṣírò àtúnyẹ̀wò Kilo àkànṣe.",
+      "notOffered": "A kò tún ń pèsè ìpín ìṣírò yìí mọ́."
     }
   },
   "securityAgent": {

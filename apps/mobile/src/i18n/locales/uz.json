@@ -1626,6 +1626,14 @@
         "majority": "Koʻpchilik",
         "majorityDescription": "Birlashtirishni faqat mutaxassislarning koʻpchiligi jiddiy muammoni xabar qilganda toʻsadi."
       }
+    },
+    "compute": {
+      "title": "Ko'rib chiqish hisoblash resursi",
+      "defaultLabel": "Standart hisoblash resursi",
+      "defaultDescription": "Ko'rib chiqish uchun maxsus hisoblash resursidan foydalaning",
+      "emptyTitle": "Hisoblash ajratmalari mavjud emas",
+      "emptyDescription": "Bu tashkilotda kodni ko'rib chiqish uchun hisoblash ajratmalari mavjud emas. Kodni ko'rib chiqishda Kiloning maxsus ko'rib chiqish hisoblash resursidan foydalaniladi.",
+      "notOffered": "Bu hisoblash ajratmasi endi taklif etilmaydi."
     }
   },
   "securityAgent": {

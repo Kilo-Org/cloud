@@ -116,6 +116,111 @@ type RouterOutputs = inferRouterOutputs<MobileRouter>;
 type PersonalReviewConfig = RouterOutputs['personalReviewAgent']['getReviewConfig'];
 type OrgReviewConfig = RouterOutputs['organizations']['reviewAgent']['getReviewConfig'];
 
+export type ReviewerSandboxAllocation = NonNullable<OrgReviewConfig['sandboxAllocation']>;
+export type ReviewerComputeCapabilities =
+  RouterOutputs['organizations']['cloudAgentNext']['getSandboxSelectionOptions'];
+
+export type ReviewerComputeOption = {
+  allocation: ReviewerSandboxAllocation;
+  label: string;
+  unavailableReason?: string;
+};
+
+const REVIEWER_COMPUTE_DESTINATIONS = new Map<
+  string,
+  { allocation: ReviewerSandboxAllocation; label: string }
+>([
+  [
+    'cloudflare-containers:standard-3',
+    {
+      allocation: 'cloudflare-containers-standard-3',
+      label: 'Cloudflare Containers · 2 vCPU / 8 GiB',
+    },
+  ],
+  [
+    'cloudflare-containers:standard-4',
+    {
+      allocation: 'cloudflare-containers-standard-4',
+      label: 'Cloudflare Containers · 4 vCPU / 12 GiB',
+    },
+  ],
+  [
+    'aws-ec2:c7i.large',
+    {
+      allocation: 'aws-ec2-4g',
+      label: 'AWS EC2 · 2 vCPU · 4 GiB',
+    },
+  ],
+  [
+    'aws-ec2:m7i.large',
+    {
+      allocation: 'aws-ec2-8g',
+      label: 'AWS EC2 · 2 vCPU · 8 GiB',
+    },
+  ],
+  [
+    'aws-ec2:c7i.xlarge',
+    {
+      allocation: 'aws-ec2-8g-4vcpu',
+      label: 'AWS EC2 · 4 vCPU · 8 GiB',
+    },
+  ],
+  [
+    'aws-ec2:m7i.xlarge',
+    {
+      allocation: 'aws-ec2-16g',
+      label: 'AWS EC2 · 4 vCPU · 16 GiB',
+    },
+  ],
+]);
+
+const REVIEWER_COMPUTE_LABELS = {
+  'cloudflare-containers-standard-3': 'Cloudflare Containers · 2 vCPU / 8 GiB',
+  'cloudflare-containers-standard-4': 'Cloudflare Containers · 4 vCPU / 12 GiB',
+  'aws-ec2-4g': 'AWS EC2 · 2 vCPU · 4 GiB',
+  'aws-ec2-8g': 'AWS EC2 · 2 vCPU · 8 GiB',
+  'aws-ec2-8g-4vcpu': 'AWS EC2 · 4 vCPU · 8 GiB',
+  'aws-ec2-16g': 'AWS EC2 · 4 vCPU · 16 GiB',
+  'vercel-small': 'Vercel · Small',
+  'vercel-large': 'Vercel · Medium',
+} as const satisfies Record<ReviewerSandboxAllocation, string>;
+
+export function reviewerComputeAllocationLabel(allocation: string): string {
+  if (Object.hasOwn(REVIEWER_COMPUTE_LABELS, allocation)) {
+    return REVIEWER_COMPUTE_LABELS[allocation as ReviewerSandboxAllocation];
+  }
+  return allocation;
+}
+
+export function normalizeReviewerComputeOptions(
+  capabilities: ReviewerComputeCapabilities | undefined
+): ReviewerComputeOption[] {
+  if (!capabilities?.enabled) {
+    return [];
+  }
+  return capabilities.options.flatMap(option => {
+    const { provider, instanceType } = option.allocation;
+    const destination = REVIEWER_COMPUTE_DESTINATIONS.get(`${provider.id}:${instanceType}`);
+    if (!destination) {
+      return [];
+    }
+    const unavailableReason = option.unavailableReason ?? option.repositoryUnavailableReason;
+    return [
+      {
+        allocation: destination.allocation,
+        label: destination.label,
+        ...(unavailableReason === undefined ? {} : { unavailableReason }),
+      },
+    ];
+  });
+}
+
+export function reviewerSandboxAllocation(
+  data: ReviewConfigData
+): ReviewerSandboxAllocation | null {
+  return data.sandboxAllocation ?? null;
+}
+
 // The two getReviewConfig outputs differ only in their id-carrying fields:
 // personal GitHub/GitLab ids are numeric, while org Bitbucket ids are UUID
 // strings. Every other field is shared. The optimistic cache writes keep a
@@ -138,11 +243,12 @@ export type CouncilConfig = NonNullable<OrgReviewConfig['council']>;
 
 // The save/optimistic-cache patch. The mobile patch fields come from the
 // shared app-shared contract so the personal and org save paths cannot drift
-// apart; the council fields are the org-only ones the org PATCH procedure
-// accepts (its personal counterpart does not, so `useSaveReviewConfig` forwards
-// them on the org branch only).
+// apart; the council and compute fields are the org-only ones the org PATCH
+// procedure accepts (its personal counterpart does not, so `useSaveReviewConfig`
+// forwards them on the org branch only).
 export type ConfigPatch = CodeReviewConfigPatch &
   Partial<{
     council: CouncilConfig | null;
     councilEnabledRepositoryIds: (number | string)[];
+    sandboxAllocation: ReviewerSandboxAllocation | null;
   }>;

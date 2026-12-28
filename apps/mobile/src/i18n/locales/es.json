@@ -1068,6 +1068,14 @@
         "majority": "Mayoría",
         "majorityDescription": "Bloquea la fusión solo si la mayoría de los especialistas informa de un problema crítico."
       }
+    },
+    "compute": {
+      "title": "Cómputo de revisión",
+      "defaultLabel": "Cómputo predeterminado",
+      "defaultDescription": "Usar el cómputo de revisión dedicado",
+      "emptyTitle": "No hay asignaciones de cómputo disponibles",
+      "emptyDescription": "Esta organización no tiene asignaciones de cómputo disponibles para revisiones de código. Las revisiones de código usan el cómputo de revisión dedicado de Kilo.",
+      "notOffered": "Esta asignación de cómputo ya no se ofrece."
     }
   },
   "securityAgent": {

@@ -1626,6 +1626,14 @@
         "majority": "Flertall",
         "majorityDescription": "Blokkerer flettingen bare når de fleste spesialistene rapporterer et kritisk problem."
       }
+    },
+    "compute": {
+      "title": "Beregning for gjennomgang",
+      "defaultLabel": "Standardberegning",
+      "defaultDescription": "Bruk den dedikerte beregningen for gjennomgang",
+      "emptyTitle": "Ingen beregningstildelinger tilgjengelig",
+      "emptyDescription": "Denne organisasjonen har ingen beregningstildelinger tilgjengelig for kodegjennomganger. Kodegjennomganger bruker den dedikerte Kilo-beregningen for gjennomgang.",
+      "notOffered": "Denne beregningstildelingen tilbys ikke lenger."
     }
   },
   "securityAgent": {

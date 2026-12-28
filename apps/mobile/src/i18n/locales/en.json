@@ -1387,6 +1387,14 @@
       "off": "Never fail the PR check",
       "warning": "Fail on warnings and critical findings"
     },
+    "compute": {
+      "title": "Review compute",
+      "defaultLabel": "Default compute",
+      "defaultDescription": "Use the dedicated review compute",
+      "emptyTitle": "No compute allocations available",
+      "emptyDescription": "This organization has no compute allocations available for code reviews. Code reviews use the dedicated Kilo review compute.",
+      "notOffered": "This compute allocation is no longer offered."
+    },
     "instructions": {
       "title": "Custom instructions",
       "deprecation": "Custom instructions will be removed. Move these guidelines into a REVIEW.md file in your repository instead.",

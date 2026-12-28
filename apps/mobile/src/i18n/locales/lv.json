@@ -1656,6 +1656,14 @@
         "majority": "Vairākums",
         "majorityDescription": "Bloķē apvienošanu tikai tad, ja vairākums speciālistu ziņo kritisku problēmu."
       }
+    },
+    "compute": {
+      "title": "Pārskatīšanas skaitļošanas jauda",
+      "defaultLabel": "Noklusējuma skaitļošanas jauda",
+      "defaultDescription": "Izmantot īpašo pārskatīšanas skaitļošanas jaudu",
+      "emptyTitle": "Nav pieejamu skaitļošanas piešķīrumu",
+      "emptyDescription": "Šai organizācijai nav pieejamu skaitļošanas piešķīrumu koda pārskatīšanai. Koda pārskatīšana izmanto īpašo Kilo pārskatīšanas skaitļošanas jaudu.",
+      "notOffered": "Šis skaitļošanas piešķīrums vairs netiek piedāvāts."
     }
   },
   "securityAgent": {

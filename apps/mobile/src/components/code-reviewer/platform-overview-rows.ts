@@ -1,5 +1,6 @@
 import {
   Brain,
+  Cpu,
   FileSliders,
   FolderGit2,
   Gauge,
@@ -13,7 +14,13 @@ import {
 import { i18n } from '@/i18n';
 import { modelLabelFromCatalogue } from '@/lib/auto-model-name';
 import { formatList, formatNumber } from '@/lib/format';
-import { type PLATFORM_CAPABILITIES, type ReviewConfigData } from '@/lib/code-reviewer-config';
+import {
+  isPersonal,
+  type PLATFORM_CAPABILITIES,
+  type ReviewConfigData,
+  reviewerComputeAllocationLabel,
+  reviewerSandboxAllocation,
+} from '@/lib/code-reviewer-config';
 import { focusAreaLabel, GATE_LABEL_KEYS, STYLE_LABEL_KEYS } from '@/lib/code-reviewer-labels';
 import { type ModelOption } from '@/lib/hooks/use-available-models';
 
@@ -45,6 +52,8 @@ export function buildOverviewRows({
   onOpenModelPicker,
   onOpenReviewMemory,
   onOpenCouncil,
+  onOpenCompute,
+  scope,
 }: {
   data: ReviewConfigData;
   capabilities: (typeof PLATFORM_CAPABILITIES)[keyof typeof PLATFORM_CAPABILITIES];
@@ -58,7 +67,11 @@ export function buildOverviewRows({
    * the council route paints the refusal that explains it.
    */
   onOpenCouncil?: () => void;
+  /** Organization-only compute selection; personal scopes never get the row. */
+  onOpenCompute?: () => void;
+  scope?: string;
 }): OverviewRow[] {
+  const sandboxAllocation = reviewerSandboxAllocation(data);
   return [
     {
       field: 'style',
@@ -101,6 +114,20 @@ export function buildOverviewRows({
       subtitle: modelLabelFromCatalogue(models, data.modelSlug),
       onPress: modelsLoading || models.length === 0 ? undefined : onOpenModelPicker,
     },
+    ...(onOpenCompute && !isPersonal(scope ?? '')
+      ? [
+          {
+            field: 'compute',
+            icon: Cpu,
+            title: i18n.t('codeReviewer.compute.title'),
+            subtitle:
+              sandboxAllocation === null
+                ? i18n.t('codeReviewer.compute.defaultLabel')
+                : reviewerComputeAllocationLabel(sandboxAllocation),
+            onPress: onOpenCompute,
+          },
+        ]
+      : []),
     ...(capabilities.gateRow
       ? [
           {

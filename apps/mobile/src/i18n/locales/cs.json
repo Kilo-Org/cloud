@@ -1686,6 +1686,14 @@
         "majority": "Většinové",
         "majorityDescription": "Zablokuje sloučení, jen když většina specialistů nahlásí kritický problém."
       }
+    },
+    "compute": {
+      "title": "Výpočetní kapacita pro kontrolu",
+      "defaultLabel": "Výchozí výpočetní kapacita",
+      "defaultDescription": "Použít vyhrazenou výpočetní kapacitu pro kontrolu",
+      "emptyTitle": "Nejsou k dispozici žádné alokace výpočetní kapacity",
+      "emptyDescription": "Tato organizace nemá k dispozici žádné alokace výpočetní kapacity pro kontroly kódu. Kontroly kódu používají vyhrazenou výpočetní kapacitu Kilo pro kontrolu.",
+      "notOffered": "Tato alokace výpočetní kapacity již není nabízena."
     }
   },
   "securityAgent": {

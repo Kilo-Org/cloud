@@ -171,6 +171,7 @@ vi.mock('@/components/ui/preference-row', () => ({
 vi.mock('@/components/ui/icons', () => ({
   Bot: 'Bot',
   Brain: 'Brain',
+  Cpu: 'Cpu',
   FileSliders: 'FileSliders',
   FolderGit2: 'FolderGit2',
   Gauge: 'Gauge',
@@ -199,6 +200,10 @@ vi.mock('@/components/tab-screen', () => ({
   },
 }));
 vi.mock('@/lib/code-reviewer-config', () => ({
+  isPersonal: (scope: string) => scope === 'personal',
+  reviewerComputeAllocationLabel: (allocation: string) => allocation,
+  reviewerSandboxAllocation: (data: { sandboxAllocation?: string | null }) =>
+    data.sandboxAllocation ?? null,
   PLATFORM_CAPABILITIES: {
     github: { label: 'GitHub', reviewMd: true, council: true },
     gitlab: { label: 'GitLab', reviewMd: true, council: true },
@@ -1114,6 +1119,33 @@ describe('ProviderConnectState lifecycle', () => {
     expect(announceForA11y).toHaveBeenCalledTimes(1);
     expect(announceForA11y).toHaveBeenCalledWith(message);
     renderer.unmount();
+  });
+});
+
+describe('PlatformOverviewScreen compute entry', () => {
+  function computeRow() {
+    return configureRows.find(row => row.title === i18n.t('codeReviewer.compute.title'));
+  }
+
+  it('offers the compute row on an organization and pushes the compute route', async () => {
+    config.data = makeConfig({ sandboxAllocation: null });
+
+    await render('org-1', 'github');
+    const row = computeRow();
+
+    expect(row).toBeDefined();
+    await act(() => {
+      row?.onPress?.();
+    });
+    expect(routerPush).toHaveBeenCalledWith('/(app)/code-reviewer/org-1/github/compute');
+  });
+
+  it('omits the compute row on the personal scope', async () => {
+    config.data = makeConfig({ sandboxAllocation: null });
+
+    await render('personal', 'github');
+
+    expect(computeRow()).toBeUndefined();
   });
 });
 

@@ -1686,6 +1686,14 @@
         "majority": "Večina",
         "majorityDescription": "Blokira združitev le, ko večina strokovnjakov prijavi kritično težavo."
       }
+    },
+    "compute": {
+      "title": "Računalniški viri za pregled",
+      "defaultLabel": "Privzeti računalniški viri",
+      "defaultDescription": "Uporabi namenske računalniške vire za pregled",
+      "emptyTitle": "Ni na voljo nobenih dodelitev računalniških virov",
+      "emptyDescription": "Ta organizacija nima na voljo nobenih dodelitev računalniških virov za preglede kode. Pregledi kode uporabljajo namenske računalniške vire Kilo za pregled.",
+      "notOffered": "Ta dodelitev računalniških virov ni več na voljo."
     }
   },
   "securityAgent": {

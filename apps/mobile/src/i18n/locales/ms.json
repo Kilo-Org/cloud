@@ -1600,6 +1600,14 @@
         "majority": "Majoriti",
         "majorityDescription": "Menyekat penggabungan hanya apabila majoriti pakar melaporkan isu kritikal."
       }
+    },
+    "compute": {
+      "title": "Pengiraan semakan",
+      "defaultLabel": "Pengiraan lalai",
+      "defaultDescription": "Gunakan pengiraan semakan khusus",
+      "emptyTitle": "Tiada peruntukan pengiraan tersedia",
+      "emptyDescription": "Organisasi ini tidak mempunyai peruntukan pengiraan yang tersedia untuk semakan kod. Semakan kod menggunakan pengiraan semakan Kilo khusus.",
+      "notOffered": "Peruntukan pengiraan ini tidak lagi ditawarkan."
     }
   },
   "securityAgent": {

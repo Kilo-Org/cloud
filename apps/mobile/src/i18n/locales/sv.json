@@ -1626,6 +1626,14 @@
         "majority": "Majoritet",
         "majorityDescription": "Blockerar sammanfogningen endast när de flesta experter rapporterar ett kritiskt problem."
       }
+    },
+    "compute": {
+      "title": "Beräkningsresurs för granskning",
+      "defaultLabel": "Standardberäkning",
+      "defaultDescription": "Använd den dedikerade beräkningsresursen för granskning",
+      "emptyTitle": "Inga beräkningstilldelningar tillgängliga",
+      "emptyDescription": "Den här organisationen har inga beräkningstilldelningar tillgängliga för kodgranskningar. Kodgranskningar använder den dedikerade Kilo-beräkningen för granskning.",
+      "notOffered": "Den här beräkningstilldelningen erbjuds inte längre."
     }
   },
   "securityAgent": {

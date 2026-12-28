@@ -1656,6 +1656,14 @@
         "majority": "Per majoria",
         "majorityDescription": "Bloqueja la fusió només si la majoria d'especialistes informen d'una incidència crítica."
       }
+    },
+    "compute": {
+      "title": "Còmput de la revisió",
+      "defaultLabel": "Còmput predeterminat",
+      "defaultDescription": "Utilitza el còmput dedicat a la revisió",
+      "emptyTitle": "No hi ha assignacions de còmput disponibles",
+      "emptyDescription": "Aquesta organització no té assignacions de còmput disponibles per a les revisions de codi. Les revisions de codi utilitzen el còmput de revisió dedicat de Kilo.",
+      "notOffered": "Aquesta assignació de còmput ja no s'ofereix."
     }
   },
   "securityAgent": {

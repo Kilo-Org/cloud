@@ -1072,6 +1072,14 @@
         "majority": "Większość",
         "majorityDescription": "Blokuje scalanie tylko wtedy, gdy większość specjalistów zgłosi krytyczny problem."
       }
+    },
+    "compute": {
+      "title": "Moc obliczeniowa przeglądów",
+      "defaultLabel": "Domyślna moc obliczeniowa",
+      "defaultDescription": "Użyj dedykowanej mocy obliczeniowej do przeglądów",
+      "emptyTitle": "Brak dostępnych alokacji mocy obliczeniowej",
+      "emptyDescription": "Ta organizacja nie ma dostępnych alokacji mocy obliczeniowej na przeglądy kodu. Przeglądy kodu korzystają z dedykowanej mocy obliczeniowej Kilo do przeglądów.",
+      "notOffered": "Ta alokacja mocy obliczeniowej nie jest już oferowana."
     }
   },
   "securityAgent": {

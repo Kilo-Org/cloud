@@ -16,6 +16,7 @@ import { i18n } from '@/i18n';
 // `import typeof` syntax), and the icons are irrelevant to row building.
 vi.mock('@/components/ui/icons', () => ({
   Brain: 'Brain',
+  Cpu: 'Cpu',
   FileSliders: 'FileSliders',
   FolderGit2: 'FolderGit2',
   Gauge: 'Gauge',
@@ -95,6 +96,54 @@ describe('buildOverviewRows model label', () => {
     expect(modelSubtitle(makeConfig({ modelSlug: 'deepseek/deepseek-v4.1-flash-1017' }), [])).toBe(
       'deepseek v4.1 flash 1017'
     );
+  });
+});
+
+describe('buildOverviewRows compute row', () => {
+  const onOpenCompute = vi.fn<() => void>();
+
+  function computeRow(scope: string, config: ReviewConfigData, onOpen: () => void = onOpenCompute) {
+    return buildOverviewRows({
+      scope,
+      data: config,
+      capabilities,
+      models: [],
+      modelsLoading: false,
+      onOpenModelPicker: () => undefined,
+      onOpenCompute: onOpen,
+    }).find(candidate => candidate.field === 'compute');
+  }
+
+  it('offers the compute row on an organization scope when wired', () => {
+    const onOpen = vi.fn<() => void>();
+    const row = computeRow('org-1', makeConfig(), onOpen);
+
+    expect(row?.title).toBe('Review compute');
+    expect(row?.subtitle).toBe('Default compute');
+    expect(row?.onPress).toBe(onOpen);
+  });
+
+  it('labels a saved compute allocation with its readable name', () => {
+    const row = computeRow('org-1', makeConfig({ sandboxAllocation: 'aws-ec2-4g' }));
+
+    expect(row?.subtitle).toBe('AWS EC2 · 2 vCPU · 4 GiB');
+  });
+
+  it('never offers the compute row on the personal scope', () => {
+    expect(computeRow('personal', makeConfig())).toBeUndefined();
+  });
+
+  it('omits the compute row when the caller does not wire it', () => {
+    const rows = buildOverviewRows({
+      scope: 'org-1',
+      data: makeConfig(),
+      capabilities,
+      models: [],
+      modelsLoading: false,
+      onOpenModelPicker: () => undefined,
+    });
+
+    expect(rows.find(row => row.field === 'compute')).toBeUndefined();
   });
 });
 

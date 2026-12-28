@@ -1060,6 +1060,14 @@
         "majority": "Mayoritas",
         "majorityDescription": "Memblokir penggabungan hanya jika sebagian besar spesialis melaporkan masalah kritis."
       }
+    },
+    "compute": {
+      "title": "Komputasi tinjauan",
+      "defaultLabel": "Komputasi default",
+      "defaultDescription": "Gunakan komputasi tinjauan khusus",
+      "emptyTitle": "Tidak ada alokasi komputasi yang tersedia",
+      "emptyDescription": "Organisasi ini tidak memiliki alokasi komputasi yang tersedia untuk tinjauan kode. Tinjauan kode menggunakan komputasi tinjauan Kilo khusus.",
+      "notOffered": "Alokasi komputasi ini tidak lagi ditawarkan."
     }
   },
   "securityAgent": {

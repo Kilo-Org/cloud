@@ -1060,6 +1060,14 @@
         "majority": "多數決",
         "majorityDescription": "只有在多數專家回報嚴重問題時才阻止合併。"
       }
+    },
+    "compute": {
+      "title": "審查運算",
+      "defaultLabel": "預設運算",
+      "defaultDescription": "使用專用的審查運算",
+      "emptyTitle": "沒有可用的運算配置",
+      "emptyDescription": "此組織沒有可用於程式碼審查的運算配置。程式碼審查會使用專用的 Kilo 審查運算。",
+      "notOffered": "此運算配置已不再提供。"
     }
   },
   "securityAgent": {

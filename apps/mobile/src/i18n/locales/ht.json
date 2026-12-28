@@ -1626,6 +1626,14 @@
         "majority": "Majorite",
         "majorityDescription": "Bloke fizyon an sèlman lè pifò espesyalis rapòte yon pwoblèm kritik."
       }
+    },
+    "compute": {
+      "title": "Konput revizyon",
+      "defaultLabel": "Konput pa defo",
+      "defaultDescription": "Sèvi ak konput revizyon dedye a",
+      "emptyTitle": "Pa gen afektasyon konput ki disponib",
+      "emptyDescription": "Òganizasyon sa a pa gen afektasyon konput ki disponib pou revizyon kòd yo. Revizyon kòd yo sèvi ak konput revizyon Kilo dedye a.",
+      "notOffered": "Afektasyon konput sa a pa ofri ankò."
     }
   },
   "securityAgent": {

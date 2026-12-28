@@ -1626,6 +1626,14 @@
         "majority": "Enamus",
         "majorityDescription": "Blokeerib ühendamise ainult siis, kui enamik spetsialiste teatab kriitilisest probleemist."
       }
+    },
+    "compute": {
+      "title": "Ülevaatuse arvutusressurss",
+      "defaultLabel": "Vaikimisi arvutusressurss",
+      "defaultDescription": "Kasuta spetsiaalset ülevaatuse arvutusressurssi",
+      "emptyTitle": "Arvutusressursside eraldisi pole saadaval",
+      "emptyDescription": "Sellel organisatsioonil pole koodiülevaatusteks saadaval arvutusressursside eraldisi. Koodiülevaatused kasutavad spetsiaalset Kilo ülevaatuse arvutusressurssi.",
+      "notOffered": "Seda arvutusressursi eraldist enam ei pakuta."
     }
   },
   "securityAgent": {

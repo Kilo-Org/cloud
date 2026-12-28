@@ -1626,6 +1626,14 @@
         "majority": "Por maioría",
         "majorityDescription": "Bloquea a fusión só cando a maioría dos especialistas informa dun problema crítico."
       }
+    },
+    "compute": {
+      "title": "Computación para revisións",
+      "defaultLabel": "Computación predeterminada",
+      "defaultDescription": "Usa a computación dedicada ás revisións",
+      "emptyTitle": "Non hai asignacións de computación dispoñibles",
+      "emptyDescription": "Esta organización non ten asignacións de computación dispoñibles para revisións de código. As revisións de código usan a computación dedicada de revisión de Kilo.",
+      "notOffered": "Esta asignación de computación xa non se ofrece."
     }
   },
   "securityAgent": {

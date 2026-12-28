@@ -1626,6 +1626,14 @@
         "majority": "Gehiengoa",
         "majorityDescription": "Bateratzea blokeatzen du espezialista gehienek arazo kritiko bat jakinarazten dutenean soilik."
       }
+    },
+    "compute": {
+      "title": "Berrikuspen-konputua",
+      "defaultLabel": "Konputu lehenetsia",
+      "defaultDescription": "Erabili berrikuspen-konputu dedikatua",
+      "emptyTitle": "Ez dago konputu-esleipenik erabilgarri",
+      "emptyDescription": "Erakunde honek ez du kode-berrikuspenetarako konputu-esleipenik erabilgarri. Kode-berrikuspenek Kiloren berrikuspen-konputu dedikatua erabiltzen dute.",
+      "notOffered": "Konputu-esleipen hau ez da jada eskaintzen."
     }
   },
   "securityAgent": {

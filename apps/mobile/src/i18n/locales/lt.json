@@ -1686,6 +1686,14 @@
         "majority": "Dauguma",
         "majorityDescription": "Blokuoja sujungimą tik tada, kai dauguma specialistų praneša kritinę problemą."
       }
+    },
+    "compute": {
+      "title": "Peržiūros skaičiavimo ištekliai",
+      "defaultLabel": "Numatytieji skaičiavimo ištekliai",
+      "defaultDescription": "Naudoti skirtuosius peržiūros skaičiavimo išteklius",
+      "emptyTitle": "Nėra galimų skaičiavimo išteklių paskirstymų",
+      "emptyDescription": "Ši organizacija neturi galimų skaičiavimo išteklių paskirstymų kodo peržiūroms. Kodo peržiūros naudoja skirtuosius Kilo peržiūros skaičiavimo išteklius.",
+      "notOffered": "Šis skaičiavimo išteklių paskirstymas nebeteikiamas."
     }
   },
   "securityAgent": {

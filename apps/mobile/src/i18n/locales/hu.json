@@ -1626,6 +1626,14 @@
         "majority": "Többségi",
         "majorityDescription": "Csak akkor blokkolja az összevonást, ha a szakértők többsége kritikus problémát jelez."
       }
+    },
+    "compute": {
+      "title": "Ellenőrzési számítási kapacitás",
+      "defaultLabel": "Alapértelmezett számítási kapacitás",
+      "defaultDescription": "A kódellenőrzéshez fenntartott számítási kapacitás használata",
+      "emptyTitle": "Nincsenek elérhető számítási allokációk",
+      "emptyDescription": "Ennek a szervezetnek nincs elérhető számítási allokációja a kódellenőrzésekhez. A kódellenőrzések a Kilo dedikált ellenőrzési számítási kapacitását használják.",
+      "notOffered": "Ez a számítási allokáció már nem érhető el."
     }
   },
   "securityAgent": {

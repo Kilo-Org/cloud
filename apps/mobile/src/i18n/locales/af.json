@@ -1626,6 +1626,14 @@
         "majority": "Meerderheid",
         "majorityDescription": "Blokkeer die samesmelting net wanneer die meeste spesialiste 'n kritieke kwessie rapporteer."
       }
+    },
+    "compute": {
+      "title": "Hersieningsrekenkrag",
+      "defaultLabel": "Standaardrekenkrag",
+      "defaultDescription": "Gebruik die toegewyde hersieningsrekenkrag",
+      "emptyTitle": "Geen rekenkragtoewysings beskikbaar nie",
+      "emptyDescription": "Hierdie organisasie het geen rekenkragtoewysings vir kodehersienings beskikbaar nie. Kodehersienings gebruik die toegewyde Kilo-hersieningsrekenkrag.",
+      "notOffered": "Hierdie rekenkragtoewysing word nie meer aangebied nie."
     }
   },
   "securityAgent": {

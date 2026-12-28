@@ -1064,6 +1064,14 @@
         "majority": "Meerderheid",
         "majorityDescription": "Blokkeert de samenvoeging alleen wanneer de meeste deskundigen een kritiek probleem melden."
       }
+    },
+    "compute": {
+      "title": "Compute voor reviews",
+      "defaultLabel": "Standaardcompute",
+      "defaultDescription": "Gebruik de speciale compute voor reviews",
+      "emptyTitle": "Geen compute-toewijzingen beschikbaar",
+      "emptyDescription": "Deze organisatie heeft geen compute-toewijzingen beschikbaar voor codebeoordelingen. Codebeoordelingen gebruiken de speciale Kilo-compute voor reviews.",
+      "notOffered": "Deze compute-toewijzing wordt niet meer aangeboden."
     }
   },
   "securityAgent": {

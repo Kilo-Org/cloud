@@ -1746,6 +1746,14 @@
         "majority": "Mwyafrif",
         "majorityDescription": "Yn rhwystro'r cyfuno dim ond pan fydd y rhan fwyaf o'r arbenigwyr yn adrodd problem gritigol."
       }
+    },
+    "compute": {
+      "title": "Cyfrifiad adolygu",
+      "defaultLabel": "Cyfrifiad diofyn",
+      "defaultDescription": "Defnyddiwch y cyfrifiad adolygu pwrpasol",
+      "emptyTitle": "Nid oes unrhyw ddyraniadau cyfrifiad ar gael",
+      "emptyDescription": "Nid oes gan y sefydliad hwn unrhyw ddyraniadau cyfrifiad ar gael ar gyfer adolygiadau cod. Mae adolygiadau cod yn defnyddio cyfrifiad adolygu pwrpasol Kilo.",
+      "notOffered": "Nid yw'r dyraniad cyfrifiad hwn yn cael ei gynnig mwyach."
     }
   },
   "securityAgent": {

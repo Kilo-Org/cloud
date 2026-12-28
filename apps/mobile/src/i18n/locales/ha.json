@@ -1626,6 +1626,14 @@
         "majority": "Rinjaye",
         "majorityDescription": "Yana hana haɗawa ne kawai idan yawancin ƙwararru suka ba da rahoton babbar matsala."
       }
+    },
+    "compute": {
+      "title": "Ƙarfin sarrafawar bita",
+      "defaultLabel": "Ƙarfin sarrafawa na asali",
+      "defaultDescription": "Yi amfani da keɓaɓɓen ƙarfin sarrafawar bita",
+      "emptyTitle": "Babu rabon ƙarfin sarrafawa da ke akwai",
+      "emptyDescription": "Wannan ƙungiyar ba ta da rabon ƙarfin sarrafawa da ke akwai don bitar lambar shiri. Bitar lambar shiri tana amfani da keɓaɓɓen ƙarfin sarrafawar bita na Kilo.",
+      "notOffered": "Ba a ƙara bayar da wannan rabon ƙarfin sarrafawa ba."
     }
   },
   "securityAgent": {

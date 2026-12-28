@@ -1034,6 +1034,14 @@
         "majority": "Maggioranza",
         "majorityDescription": "Blocca l'unione solo se la maggior parte degli specialisti segnala un problema critico."
       }
+    },
+    "compute": {
+      "title": "Risorse di calcolo per la revisione",
+      "defaultLabel": "Risorse di calcolo predefinite",
+      "defaultDescription": "Usa le risorse di calcolo dedicate alla revisione",
+      "emptyTitle": "Nessuna allocazione di calcolo disponibile",
+      "emptyDescription": "Questa organizzazione non dispone di allocazioni di calcolo per le revisioni del codice. Le revisioni del codice usano le risorse di calcolo dedicate di Kilo per la revisione.",
+      "notOffered": "Questa allocazione di calcolo non è più disponibile."
     }
   },
   "securityAgent": {

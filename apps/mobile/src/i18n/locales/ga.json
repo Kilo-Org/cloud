@@ -1716,6 +1716,14 @@
         "majority": "Tromlach",
         "majorityDescription": "Ní bhacann sé an cumasc ach nuair a thuairiscíonn formhór na speisialtóirí fadhb chriticiúil."
       }
+    },
+    "compute": {
+      "title": "Ríomh an athbhreithnithe",
+      "defaultLabel": "Ríomh réamhshocraithe",
+      "defaultDescription": "Úsáid an ríomh tiomnaithe don athbhreithniú",
+      "emptyTitle": "Níl aon leithdháiltí ríomha ar fáil",
+      "emptyDescription": "Níl aon leithdháiltí ríomha ar fáil don eagraíocht seo le haghaidh athbhreithnithe cóid. Úsáideann athbhreithnithe cóid ríomh tiomnaithe athbhreithnithe Kilo.",
+      "notOffered": "Ní thairgtear an leithdháileadh ríomha seo a thuilleadh."
     }
   },
   "securityAgent": {

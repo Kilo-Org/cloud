@@ -1626,6 +1626,14 @@
         "majority": "Baay'ina",
         "majorityDescription": "Yoo ogeessota baay'een rakkoo cimaa gabaasan qofa walitti makuu uggura."
       }
+    },
+    "compute": {
+      "title": "Kompiitii sakatta'aa",
+      "defaultLabel": "Kompiitii durtii",
+      "defaultDescription": "Kompiitii sakatta'aa adda ta'e fayyadami",
+      "emptyTitle": "Ramaddiiwwan kompiitii hin jiran",
+      "emptyDescription": "Dhaabbanni kun ramaddiiwwan kompiitii sakatta'awwan koodiif gargaaran hin qabu. Sakatta'awwan koodii kompiitii sakatta'aa Kilo adda ta'e fayyadamu.",
+      "notOffered": "Ramaddiin kompiitii kun amma hin kennamu."
     }
   },
   "securityAgent": {

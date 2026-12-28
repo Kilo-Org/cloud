@@ -26,7 +26,11 @@ import { renderRowTrailing } from '@/components/ui/row-trailing';
 import { Text } from '@/components/ui/text';
 import { Bot, ScrollText } from '@/components/ui/icons';
 import { TabScreenScrollView } from '@/components/tab-screen';
-import { PLATFORM_CAPABILITIES, type ReviewerPlatform } from '@/lib/code-reviewer-config';
+import {
+  isPersonal,
+  PLATFORM_CAPABILITIES,
+  type ReviewerPlatform,
+} from '@/lib/code-reviewer-config';
 import { canConnectProvider } from '@/lib/code-reviewer-status';
 import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
@@ -207,11 +211,17 @@ export function PlatformOverviewScreen({
     data == null
       ? null
       : buildOverviewRows({
+          scope,
           data,
           capabilities,
           models,
           modelsLoading,
           onOpenModelPicker: openReviewerModelPicker,
+          onOpenCompute: isPersonal(scope)
+            ? undefined
+            : () => {
+                pushField('compute');
+              },
           onOpenReviewMemory:
             platform === 'github'
               ? () => {

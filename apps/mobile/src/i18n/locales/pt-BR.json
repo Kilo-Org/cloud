@@ -1038,6 +1038,14 @@
         "majority": "Maioria",
         "majorityDescription": "Bloqueia a mesclagem apenas quando a maioria dos especialistas relata um problema crítico."
       }
+    },
+    "compute": {
+      "title": "Computação de revisão",
+      "defaultLabel": "Computação padrão",
+      "defaultDescription": "Use a computação dedicada de revisão",
+      "emptyTitle": "Nenhuma alocação de computação disponível",
+      "emptyDescription": "Esta organização não tem alocações de computação disponíveis para revisões de código. As revisões de código usam a computação dedicada de revisão do Kilo.",
+      "notOffered": "Esta alocação de computação não é mais oferecida."
     }
   },
   "securityAgent": {

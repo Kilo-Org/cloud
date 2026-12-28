@@ -169,7 +169,7 @@ type Mounted = {
 
 let mounted: Mounted | undefined;
 
-function mountWrapper(): Mounted {
+function mountWrapper(shell = false): Mounted {
   const dom = installDom();
   environmentManager.setIsServer(() => false);
   const client = new QueryClient({
@@ -189,7 +189,7 @@ function mountWrapper(): Mounted {
       createElement(
         QueryClientProvider,
         { client },
-        createElement(LoginMethodsWrapper, { primaryEmail: 'user@example.com' })
+        createElement(LoginMethodsWrapper, { primaryEmail: 'user@example.com', shell })
       )
     );
   });
@@ -205,7 +205,7 @@ function mountWrapper(): Mounted {
   };
 }
 
-function renderStatic(client: QueryClient, restoring = false): string {
+function renderStatic(client: QueryClient, restoring = false, shell = false): string {
   return renderToStaticMarkup(
     createElement(
       IsRestoringProvider,
@@ -213,7 +213,7 @@ function renderStatic(client: QueryClient, restoring = false): string {
       createElement(
         QueryClientProvider,
         { client },
-        createElement(LoginMethodsWrapper, { primaryEmail: 'user@example.com' })
+        createElement(LoginMethodsWrapper, { primaryEmail: 'user@example.com', shell })
       )
     )
   );
@@ -422,6 +422,73 @@ describe('LoginMethodsWrapper', () => {
     );
   });
 
+  it('stacks connected accounts and passkeys in the right column without stretching the left card', async () => {
+    mounted = mountWrapper();
+    await tick(0);
+    await tick(0);
+
+    const grid = mounted.container.querySelector<HTMLElement>('[class~="lg:grid-cols-2"]');
+    expect(grid).not.toBeNull();
+    expect(grid!.className).toContain('items-start');
+    expect(grid!.className).not.toContain('items-stretch');
+    expect(grid!.children).toHaveLength(2);
+
+    const left = grid!.children[0]!;
+    const right = grid!.children[1]!;
+    expect(left.matches('[data-testid="login-methods-card"]')).toBe(true);
+    expect(right.className).toContain('space-y-6');
+    expect(right.children).toHaveLength(2);
+    expect(right.children[0]!.matches('[data-testid="connected-accounts-card"]')).toBe(true);
+    expect(right.children[1]!.matches('[data-testid="passkeys-card"]')).toBe(true);
+    expect(grid!.querySelectorAll(':scope > [data-testid="connected-accounts-card"]')).toHaveLength(
+      0
+    );
+    expect(grid!.querySelectorAll(':scope > [data-testid="passkeys-card"]')).toHaveLength(0);
+  });
+
+  it('omits passkeys in the shell while keeping connected accounts in the right column', async () => {
+    mounted = mountWrapper(true);
+    await tick(0);
+    await tick(0);
+
+    const grid = mounted.container.querySelector<HTMLElement>('[class~="lg:grid-cols-2"]');
+    expect(grid).not.toBeNull();
+    expect(grid!.className).toContain('items-start');
+    expect(mounted.container.querySelector('[data-testid="passkeys-card"]')).toBeNull();
+    expect(
+      mounted.container.querySelector('[data-testid="connected-accounts-card"]')
+    ).not.toBeNull();
+    const right = grid!.children[1]!;
+    expect(right.className).toContain('space-y-6');
+    expect(right.children).toHaveLength(1);
+  });
+
+  it('mirrors the two-column layout in the loading skeleton and omits passkeys in the shell', async () => {
+    mockGetAuthProviders.mockReturnValue(new Promise(() => {}));
+    mounted = mountWrapper();
+    await tick(0);
+
+    const grid = mounted.container.querySelector<HTMLElement>('[class~="lg:grid-cols-2"]');
+    expect(grid).not.toBeNull();
+    expect(grid!.getAttribute('role')).toBe('status');
+    expect(grid!.getAttribute('aria-busy')).toBe('true');
+    expect(grid!.className).toContain('items-start');
+    expect(grid!.className).not.toContain('items-stretch');
+    expect(grid!.children).toHaveLength(2);
+    const right = grid!.children[1]!;
+    expect(right.className).toContain('space-y-6');
+    expect(right.children).toHaveLength(2);
+    expect(grid!.querySelectorAll('.h-full')).toHaveLength(0);
+    mounted.cleanup();
+    mounted = undefined;
+
+    mockGetAuthProviders.mockReturnValue(new Promise(() => {}));
+    mounted = mountWrapper(true);
+    await tick(0);
+    const shellGrid = mounted.container.querySelector<HTMLElement>('[class~="lg:grid-cols-2"]');
+    expect(shellGrid!.children[1]!.children).toHaveLength(1);
+  });
+
   it('renders the loading skeleton for an unhydrated server render', () => {
     const client = new QueryClient();
 
@@ -440,6 +507,18 @@ describe('LoginMethodsWrapper', () => {
     expect(html).toContain('data-slot="skeleton"');
     expect(html).not.toContain('login-methods-card');
     expect(mockGetAuthProviders).not.toHaveBeenCalled();
+    client.clear();
+  });
+
+  it('omits the passkeys skeleton in the shell server render', () => {
+    const client = new QueryClient();
+
+    const defaultHtml = renderStatic(client);
+    const shellHtml = renderStatic(client, false, true);
+
+    const countCards = (html: string) => (html.match(/rounded-xl shadow-sm/g) ?? []).length;
+    expect(countCards(defaultHtml)).toBe(3);
+    expect(countCards(shellHtml)).toBe(2);
     client.clear();
   });
 

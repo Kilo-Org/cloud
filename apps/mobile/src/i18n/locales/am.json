@@ -3096,6 +3096,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ውጤቱ ተቆርጧል።"
+    },
+    "runtimeContinuation": {
+      "title": "በራስ-ሰር ተቀጥሏል",
+      "interrupted": "ያለፈው ምላሽ ተቋርጧል።",
+      "restarted": "ኤጀንቱ እየሰራ ሳለ አገልጋዩ እንደገና ተጀምሯል።",
+      "outputLimit": "ምላሹ የውጤት ቶከን ገደቡ ላይ ደርሷል።"
     }
   },
   "bootstrap": {

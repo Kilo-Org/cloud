@@ -3218,6 +3218,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Výsledek byl zkrácen."
+    },
+    "runtimeContinuation": {
+      "title": "Automatické pokračování",
+      "interrupted": "Předchozí odpověď byla přerušena.",
+      "restarted": "Server se restartoval, zatímco agent pracoval.",
+      "outputLimit": "Odpověď dosáhla limitu výstupních tokenů."
     }
   },
   "bootstrap": {

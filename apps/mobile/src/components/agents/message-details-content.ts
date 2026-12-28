@@ -13,6 +13,7 @@ import { formatCost } from './context-usage-display';
 import { type MessageDeliveryStatement, selectMessageFailure } from './message-failure-state';
 import { resolveMessageDisplayModel } from './message-model-label';
 import { isPartStreaming } from './part-types';
+import { parseRuntimeContinuationMessage } from './runtime-continuation';
 import { friendlyModelName } from './session-model-display';
 
 type MessageDetailsTokenRow = {
@@ -56,25 +57,34 @@ export function getMessageDetailsContent(
       ? i18n.t('agentChat.messageDetails.roleUser')
       : i18n.t('agentChat.messageDetails.roleAssistant');
   const sentTimeLabel = formatMessageSentTime(message.info.time.created);
+  // A confirmed runtime continuation is machine-generated framing: neither the
+  // selectable view nor the Copy action may expose the raw prompt. A failed
+  // delivery still keeps its transport copy detail.
+  const continuation = parseRuntimeContinuationMessage(message, deliveryState);
   // The select-text view renders every copyable part — the thinking block and
   // the tool output included — so manual selection still sees the whole
   // message. Only the Copy action (below) is scoped to the message's own text.
-  const selectable = collectCopyableText(message);
+  const selectable = continuation ? '' : collectCopyableText(message);
   // Copy message copies the message's own text only. The details sheet shows
   // the thinking block above an assistant reply as its own row; the clipboard
   // must start with the reply, so reasoning and tool parts are not collected.
   // A child-session callback row copies its result or failure copy rather than
   // the generated wrapper and JSON.
-  const callback = parseChildSessionCallbackMessage(message);
-  const copyable = callback
-    ? (childSessionCallbackCopyText(callback) ?? '')
-    : collectCopyableText({ parts: messageTextParts(message.parts) });
+  const callback = continuation ? null : parseChildSessionCallbackMessage(message);
+  let copyable = collectCopyableText({ parts: messageTextParts(message.parts) });
+  if (callback) {
+    copyable = childSessionCallbackCopyText(callback) ?? '';
+  }
+  if (continuation) {
+    copyable = '';
+  }
   const failureCopyDetail =
     selectMessageFailure({ deliveryState, info: message.info })?.copyDetail ?? '';
   const copyableText = selectable.length > 0 ? selectable : null;
   const fullCopy = [copyable, failureCopyDetail].filter(text => text.length > 0).join('\n\n');
   const copyText = fullCopy.length > 0 ? fullCopy : null;
   const canSelectText =
+    continuation === null &&
     copyableText !== null &&
     !message.parts.some(part => isPartInFlightForSelect(part, message.info.role));
 

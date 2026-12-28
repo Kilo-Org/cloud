@@ -2461,6 +2461,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Résultat tronqué."
+    },
+    "runtimeContinuation": {
+      "title": "Reprise automatique",
+      "interrupted": "La réponse précédente a été interrompue.",
+      "restarted": "Le serveur a redémarré pendant que l'agent travaillait.",
+      "outputLimit": "La réponse a atteint la limite de jetons de sortie."
     }
   },
   "bootstrap": {

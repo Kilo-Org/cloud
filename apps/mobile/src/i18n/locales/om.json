@@ -3096,6 +3096,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Bu'aan gabaabfame."
+    },
+    "runtimeContinuation": {
+      "title": "Ofii isaatiin itti fufame",
+      "interrupted": "Deebiin duraanii addaan citte.",
+      "restarted": "Sarvariin yeroo ageentiin hojjechaa jiru irra deebi'ee eegale.",
+      "outputLimit": "Deebiin daangaa tokenii ba'umsaa gahu."
     }
   },
   "bootstrap": {

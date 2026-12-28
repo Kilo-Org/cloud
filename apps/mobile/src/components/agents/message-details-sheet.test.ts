@@ -6,6 +6,7 @@ import { type Part, type StepFinishPart } from '@kilocode/cloud-agent-sdk';
 import { type SessionModelOption } from '@/lib/hooks/use-session-model-options';
 
 import { formatMessageSentTime, getMessageDetailsContent } from './message-details-content';
+import { RUNTIME_CONTINUATION_PROMPTS } from './runtime-continuation';
 import {
   assistantInfo,
   storedMessage,
@@ -274,6 +275,14 @@ function runningToolPart(id = 'p-tool'): Part {
   };
 }
 
+function syntheticTextPart(text: string, id = 'p-synthetic'): Part {
+  const part = textPart(text, id);
+  if (part.type !== 'text') {
+    throw new Error('expected a text part');
+  }
+  return { ...part, synthetic: true };
+}
+
 describe('getMessageDetailsContent — canSelectText', () => {
   it('allows selection for a finished user text part with no time', () => {
     const message = storedMessage(userInfo(), [textPart('user body')]);
@@ -463,6 +472,60 @@ describe('getMessageDetailsContent — Copy message payload', () => {
     const message = storedMessage(userInfo(), [textPart(prompt)]);
     const content = getMessageDetailsContent(message, catalogOptions);
     expect(content.copyText).toBeNull();
+  });
+
+  it('hides Copy and selection for a confirmed runtime continuation prompt', () => {
+    const message = storedMessage(userInfo(), [
+      syntheticTextPart(RUNTIME_CONTINUATION_PROMPTS.interrupted),
+    ]);
+    const content = getMessageDetailsContent(message, catalogOptions);
+
+    expect(content.copyText).toBeNull();
+    expect(content.copyableText).toBeNull();
+    expect(content.canSelectText).toBe(false);
+  });
+
+  it('keeps only the failure copy detail for a failed runtime continuation', () => {
+    const message = storedMessage(userInfo(), [
+      syntheticTextPart(RUNTIME_CONTINUATION_PROMPTS.interrupted),
+    ]);
+    const content = getMessageDetailsContent(message, catalogOptions, {
+      status: 'failed',
+      error: 'Unauthorized: Unauthorized',
+      reason: 'exhausted',
+    });
+
+    expect(content.copyText).toBe('Unauthorized: Unauthorized');
+    expect(content.copyableText).toBeNull();
+    expect(content.canSelectText).toBe(false);
+  });
+
+  it('keeps typed, optimistic, and queued continuation prompts copyable', () => {
+    const prompt = RUNTIME_CONTINUATION_PROMPTS.restarted;
+    const typed = getMessageDetailsContent(
+      storedMessage(userInfo(), [textPart(prompt)]),
+      catalogOptions
+    );
+    expect(typed.copyText).toBe(prompt);
+    expect(typed.copyableText).toBe(prompt);
+    expect(typed.canSelectText).toBe(true);
+
+    const optimistic = getMessageDetailsContent(
+      storedMessage(userInfo({ synthetic: true }), [syntheticTextPart(prompt)]),
+      catalogOptions
+    );
+    expect(optimistic.copyText).toBe(prompt);
+    expect(optimistic.copyableText).toBe(prompt);
+    expect(optimistic.canSelectText).toBe(true);
+
+    const queued = getMessageDetailsContent(
+      storedMessage(userInfo(), [syntheticTextPart(prompt)]),
+      catalogOptions,
+      { status: 'queued' }
+    );
+    expect(queued.copyText).toBe(prompt);
+    expect(queued.copyableText).toBe(prompt);
+    expect(queued.canSelectText).toBe(true);
   });
 });
 

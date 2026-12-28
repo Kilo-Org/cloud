@@ -3096,6 +3096,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Үр дүн таслагдсан."
+    },
+    "runtimeContinuation": {
+      "title": "Автоматаар үргэлжлүүлсэн",
+      "interrupted": "Өмнөх хариулт тасалдсан.",
+      "restarted": "Агент ажиллаж байхад сервер дахин эхэлсэн.",
+      "outputLimit": "Хариулт гаралтын токены хязгаарт хүрсэн."
     }
   },
   "bootstrap": {

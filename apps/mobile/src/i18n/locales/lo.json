@@ -3045,6 +3045,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ຜົນໄດ້ຮັບຖືກຕັດຫຍໍ້."
+    },
+    "runtimeContinuation": {
+      "title": "ສືບຕໍ່ໂດຍອັດຕະໂນມັດ",
+      "interrupted": "ການຕອບສະໜອງກ່ອນໜ້າໄດ້ຖືກຂັດຈັງຫວະ.",
+      "restarted": "ເຊີບເວີໄດ້ເລີ່ມໃໝ່ຂະນະທີ່ເອເຈນກຳລັງເຮັດວຽກ.",
+      "outputLimit": "ການຕອບສະໜອງຮອດຂີດຈຳກັດໂທເຄັນຜົນອອກແລ້ວ."
     }
   },
   "bootstrap": {

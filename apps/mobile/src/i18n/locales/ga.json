@@ -3279,6 +3279,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Toradh giorraithe."
+    },
+    "runtimeContinuation": {
+      "title": "Leanadh ar aghaidh go huathoibríoch",
+      "interrupted": "Cuireadh isteach ar an bhfreagra roimhe seo.",
+      "restarted": "Atosaíodh an freastalaí le linn don ghníomhaire a bheith ag obair.",
+      "outputLimit": "Shroich an freagra an teorainn comharthaí aschuir."
     }
   },
   "bootstrap": {

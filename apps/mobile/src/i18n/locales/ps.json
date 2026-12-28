@@ -3096,6 +3096,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "پایله لنډه شوه."
+    },
+    "runtimeContinuation": {
+      "title": "په اتومات ډول دوام ورکړل شو",
+      "interrupted": "مخکینی ځواب پرې شو.",
+      "restarted": "کله چې اجنټ کار کاوه، سرور بیا پیل شو.",
+      "outputLimit": "ځواب د وتلو ټوکن حد ته ورسېد."
     }
   },
   "bootstrap": {

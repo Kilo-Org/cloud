@@ -3096,6 +3096,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ਨਤੀਜਾ ਛੋਟਾ ਕੀਤਾ ਗਿਆ।"
+    },
+    "runtimeContinuation": {
+      "title": "ਆਪਣੇ ਆਪ ਜਾਰੀ ਰੱਖਿਆ ਗਿਆ",
+      "interrupted": "ਪਿਛਲਾ ਜਵਾਬ ਵਿਚਕਾਰ ਰੁਕ ਗਿਆ ਸੀ।",
+      "restarted": "ਏਜੰਟ ਦੇ ਕੰਮ ਕਰਦੇ ਦੌਰਾਨ ਸਰਵਰ ਦੁਬਾਰਾ ਸ਼ੁਰੂ ਹੋ ਗਿਆ।",
+      "outputLimit": "ਜਵਾਬ ਆਊਟਪੁੱਟ ਟੋਕਨ ਸੀਮਾ ਤੱਕ ਪਹੁੰਚ ਗਿਆ।"
     }
   },
   "bootstrap": {

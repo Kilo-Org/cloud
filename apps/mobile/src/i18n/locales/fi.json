@@ -3096,6 +3096,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Tulos katkaistu."
+    },
+    "runtimeContinuation": {
+      "title": "Jatkettiin automaattisesti",
+      "interrupted": "Edellinen vastaus keskeytettiin.",
+      "restarted": "Palvelin käynnistyi uudelleen agentin työskennellessä.",
+      "outputLimit": "Vastaus saavutti tulostokenien enimmäisrajan."
     }
   },
   "bootstrap": {

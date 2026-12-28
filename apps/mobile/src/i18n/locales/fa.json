@@ -3096,6 +3096,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "نتیجه کوتاه شد."
+    },
+    "runtimeContinuation": {
+      "title": "ادامه خودکار",
+      "interrupted": "پاسخ قبلی قطع شد.",
+      "restarted": "سرور در حین کار عامل دوباره راه‌اندازی شد.",
+      "outputLimit": "پاسخ به محدودیت توکن خروجی رسید."
     }
   },
   "bootstrap": {

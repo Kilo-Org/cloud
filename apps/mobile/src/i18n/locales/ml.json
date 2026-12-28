@@ -3096,6 +3096,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ഫലം വെട്ടിച്ചുരുക്കി."
+    },
+    "runtimeContinuation": {
+      "title": "സ്വയമേവ തുടർന്നു",
+      "interrupted": "മുമ്പത്തെ പ്രതികരണം തടസ്സപ്പെട്ടു.",
+      "restarted": "ഏജന്റ് പ്രവർത്തിക്കുന്നതിനിടയിൽ സെർവർ പുനരാരംഭിച്ചു.",
+      "outputLimit": "പ്രതികരണം ഔട്ട്പുട്ട് ടോക്കൺ പരിധിയിൽ എത്തി."
     }
   },
   "bootstrap": {

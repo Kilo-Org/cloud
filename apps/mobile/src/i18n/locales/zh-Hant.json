@@ -2502,6 +2502,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "結果已截斷。"
+    },
+    "runtimeContinuation": {
+      "title": "已自動繼續",
+      "interrupted": "先前的回應已中斷。",
+      "restarted": "代理程式執行期間伺服器已重新啟動。",
+      "outputLimit": "回應已達到輸出權杖上限。"
     }
   },
   "bootstrap": {

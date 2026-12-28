@@ -3157,6 +3157,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultat truncat."
+    },
+    "runtimeContinuation": {
+      "title": "Continuació automàtica",
+      "interrupted": "La resposta anterior es va interrompre.",
+      "restarted": "El servidor es va reiniciar mentre l'agent estava treballant.",
+      "outputLimit": "La resposta ha arribat al límit de tokens de sortida."
     }
   },
   "bootstrap": {

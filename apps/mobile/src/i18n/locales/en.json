@@ -2947,6 +2947,12 @@
       "loading": "Loading subagent session",
       "loadingDescription": "Waiting for subagent messages…"
     },
+    "runtimeContinuation": {
+      "title": "Continued automatically",
+      "interrupted": "The previous response was interrupted.",
+      "restarted": "The server restarted while the agent was working.",
+      "outputLimit": "The response reached the output token limit."
+    },
     "messageBubble": {
       "failure": "{{title}}.",
       "failureRetryAvailable": "{{title}}. Retry available.",

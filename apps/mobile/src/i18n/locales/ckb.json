@@ -3096,6 +3096,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ئەنجامەکە کورتکرایەوە."
+    },
+    "runtimeContinuation": {
+      "title": "بە شێوەیەکی خۆکار بەردەوام کرا",
+      "interrupted": "وەڵامی پێشوو پچڕا.",
+      "restarted": "سێرڤەرەکە لە کاتی کارکردنی ئەجێنتەکەدا نوێکرایەوە.",
+      "outputLimit": "وەڵامەکە گەیشتە سنووری تۆکنەکانی دەرچوون."
     }
   },
   "bootstrap": {

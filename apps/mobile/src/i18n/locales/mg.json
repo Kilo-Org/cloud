@@ -3096,6 +3096,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Voafetra ny valiny."
+    },
+    "runtimeContinuation": {
+      "title": "Notohizana ho azy",
+      "interrupted": "Tapaka ny valiny teo aloha.",
+      "restarted": "Namerina ny mpizara raha mbola niasa ny agent.",
+      "outputLimit": "Nahatratra ny fetran'ny token fivoahana ny valiny."
     }
   },
   "bootstrap": {

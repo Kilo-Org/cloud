@@ -3096,6 +3096,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ଫଳାଫଳ ଛୋଟ କରାଯାଇଛି।"
+    },
+    "runtimeContinuation": {
+      "title": "ସ୍ୱଚାଳିତ ଭାବେ ଜାରି ରଖାଯାଇଛି",
+      "interrupted": "ପୂର୍ବ ପ୍ରତିକ୍ରିୟା ବାଧାପ୍ରାପ୍ତ ହୋଇଥିଲା।",
+      "restarted": "ଏଜେଣ୍ଟ କାମ କରୁଥିବା ସମୟରେ ସର୍ଭର ପୁନଃ ଆରମ୍ଭ ହୋଇଥିଲା।",
+      "outputLimit": "ପ୍ରତିକ୍ରିୟା ଆଉଟପୁଟ୍ ଟୋକନ୍ ସୀମାରେ ପହଞ୍ଚିଛି।"
     }
   },
   "bootstrap": {

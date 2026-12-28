@@ -1,5 +1,5 @@
 /* eslint-disable max-lines -- the transcript element-tree suite asserts this component's unrendered tree, so splitting the failure footer behind a component boundary would hide every assertion's target */
-import { memo, useCallback, useMemo } from 'react';
+import { memo, type ReactNode, useCallback, useMemo } from 'react';
 import { type Part, type PreparationAttempt, type StoredMessage } from '@kilocode/cloud-agent-sdk';
 import { AlertCircle, Clock } from '@/components/ui/icons';
 import { type AccessibilityActionEvent, Platform, Pressable, View } from 'react-native';
@@ -43,6 +43,8 @@ import {
 } from './child-session-callback';
 import { ChildSessionCallbackCard } from './child-session-callback-card';
 import { type OpenChildSession } from './child-session-section';
+import { parseRuntimeContinuationMessage } from './runtime-continuation';
+import { RuntimeContinuationCard } from './runtime-continuation-card';
 
 /** Restore keeps the platform minimum target despite the compact button size. */
 const QUEUED_CONTROL_MIN_HEIGHT = Platform.OS === 'android' ? 'min-h-12' : 'min-h-11';
@@ -195,12 +197,24 @@ function MessageBubbleImpl({
     () => (childSessionCallback ? childSessionCallbackCopyText(childSessionCallback) : undefined),
     [childSessionCallback]
   );
+  // A runtime continuation prompt is machine-generated system text. Parse it
+  // locally so the row draws the continuation card instead of the raw prompt,
+  // while typed, optimistic, and queued rows keep the ordinary user bubble.
+  const runtimeContinuation = useMemo(
+    () => parseRuntimeContinuationMessage(message, deliveryState),
+    [deliveryState, message]
+  );
   // Copy message offers only the message's own text, so a reasoning-only or
   // tool-only row exposes no copy action. A callback row exposes it only when
-  // its card has result or failure copy to put on the clipboard.
-  const canCopy = childSessionCallback
-    ? callbackCopyText !== undefined
-    : hasCopyableText({ parts: messageTextParts(message.parts) });
+  // its card has result or failure copy to put on the clipboard. A runtime
+  // continuation card never exposes the raw machine prompt.
+  let canCopy = hasCopyableText({ parts: messageTextParts(message.parts) });
+  if (childSessionCallback) {
+    canCopy = callbackCopyText !== undefined;
+  }
+  if (runtimeContinuation) {
+    canCopy = false;
+  }
   const a11y = buildAgentMessageBubbleAccessibilityProps({
     isUser,
     canCopy,
@@ -218,11 +232,14 @@ function MessageBubbleImpl({
     if (!isUser) {
       return '';
     }
+    if (runtimeContinuation) {
+      return '';
+    }
     if (childSessionCallback) {
       return callbackCopyText ?? '';
     }
     return firstHumanText(parts);
-  }, [callbackCopyText, childSessionCallback, composerText, isUser, parts]);
+  }, [callbackCopyText, childSessionCallback, composerText, isUser, parts, runtimeContinuation]);
 
   // Keep actions on the separate host so interactive descendants remain reachable.
   // Accessible Copy retains the existing ActionSheet path; details matches long-press.
@@ -230,7 +247,7 @@ function MessageBubbleImpl({
   // name from its speaking non-focusable descendants in child order.
   const handleAccessibilityAction = (event: AccessibilityActionEvent) => {
     if (event.nativeEvent.actionName === 'copy' && canCopy) {
-      void copyMessage(message);
+      void copyMessage(message, deliveryState);
     } else if (event.nativeEvent.actionName === 'details') {
       handleLongPress();
     }
@@ -418,44 +435,52 @@ function MessageBubbleImpl({
     // own predicate answers for the bubble: a row whose parts render nothing —
     // or whose only part is the server's synthetic context wrapper — draws no
     // bubble, and must not leave the empty strip around it.
-    const drawsBubble = childSessionCallback !== null || userBubbleRendersContent(parts);
+    const fullWidthRow = childSessionCallback !== null || runtimeContinuation !== null;
+    const drawsBubble = fullWidthRow || userBubbleRendersContent(parts);
     const drawsControls = hasBadgeSlot === true || onRestoreQueued !== undefined;
-    const callbackBubble = childSessionCallback ? (
-      <View className="items-end gap-1">
-        <ChildSessionCallbackCard
-          callback={childSessionCallback}
-          onOpenChildSession={onOpenChildSession}
-        />
-        {fileParts.length > 0 ? (
-          <Bubble side="user">
-            <InMessageBubbleContext.Provider value>
-              {fileParts.map(part => (
-                <FilePartRenderer
-                  key={part.id}
-                  part={part}
-                  onLongPress={onLongPressDetails ? handleLongPress : undefined}
-                />
-              ))}
-            </InMessageBubbleContext.Provider>
-          </Bubble>
-        ) : null}
-      </View>
-    ) : (
-      <Bubble side="user">
-        <InMessageBubbleContext.Provider value>
-          {userTextContent ? (
-            <ChatMarkdownText value={userTextContent} variant="user" selectable={false} />
+    let userBubble: ReactNode = null;
+    if (runtimeContinuation) {
+      userBubble = <RuntimeContinuationCard continuation={runtimeContinuation} />;
+    } else if (childSessionCallback) {
+      userBubble = (
+        <View className="items-end gap-1">
+          <ChildSessionCallbackCard
+            callback={childSessionCallback}
+            onOpenChildSession={onOpenChildSession}
+          />
+          {fileParts.length > 0 ? (
+            <Bubble side="user">
+              <InMessageBubbleContext.Provider value>
+                {fileParts.map(part => (
+                  <FilePartRenderer
+                    key={part.id}
+                    part={part}
+                    onLongPress={onLongPressDetails ? handleLongPress : undefined}
+                  />
+                ))}
+              </InMessageBubbleContext.Provider>
+            </Bubble>
           ) : null}
-          {fileParts.map(part => (
-            <FilePartRenderer
-              key={part.id}
-              part={part}
-              onLongPress={onLongPressDetails ? handleLongPress : undefined}
-            />
-          ))}
-        </InMessageBubbleContext.Provider>
-      </Bubble>
-    );
+        </View>
+      );
+    } else {
+      userBubble = (
+        <Bubble side="user">
+          <InMessageBubbleContext.Provider value>
+            {userTextContent ? (
+              <ChatMarkdownText value={userTextContent} variant="user" selectable={false} />
+            ) : null}
+            {fileParts.map(part => (
+              <FilePartRenderer
+                key={part.id}
+                part={part}
+                onLongPress={onLongPressDetails ? handleLongPress : undefined}
+              />
+            ))}
+          </InMessageBubbleContext.Provider>
+        </Bubble>
+      );
+    }
 
     return (
       <View>
@@ -478,8 +503,8 @@ function MessageBubbleImpl({
                 pointerEvents="none"
               />
             ) : null}
-            <View className={cn('gap-1', childSessionCallback === null ? 'items-end' : 'w-full')}>
-              {drawsBubble ? callbackBubble : null}
+            <View className={cn('gap-1', fullWidthRow ? 'w-full' : 'items-end')}>
+              {drawsBubble ? userBubble : null}
               {hasBadgeSlot || onRestoreQueued ? (
                 <View className="flex-row items-center gap-2 self-end pr-1">
                   {hasBadgeSlot ? (

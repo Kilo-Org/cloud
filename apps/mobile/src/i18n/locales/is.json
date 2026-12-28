@@ -3096,6 +3096,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Niðurstaðan var styfð."
+    },
+    "runtimeContinuation": {
+      "title": "Hélt áfram sjálfkrafa",
+      "interrupted": "Fyrra svar var rofið.",
+      "restarted": "Þjónninn endurræsti meðan agentinn var að vinna.",
+      "outputLimit": "Svarið náði hámarki útgangstákna."
     }
   },
   "bootstrap": {

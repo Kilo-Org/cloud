@@ -3157,6 +3157,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezultāts saīsināts."
+    },
+    "runtimeContinuation": {
+      "title": "Automātiski turpināts",
+      "interrupted": "Iepriekšējā atbilde tika pārtraukta.",
+      "restarted": "Serveris restartējās, kamēr aģents strādāja.",
+      "outputLimit": "Atbilde sasniedza izvades tokenu ierobežojumu."
     }
   },
   "bootstrap": {

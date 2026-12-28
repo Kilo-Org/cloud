@@ -2501,6 +2501,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "結果は切り捨てられました。"
+    },
+    "runtimeContinuation": {
+      "title": "自動的に続行しました",
+      "interrupted": "前回の応答は中断されました。",
+      "restarted": "エージェントの作業中にサーバーが再起動しました。",
+      "outputLimit": "応答が出力トークン上限に達しました。"
     }
   },
   "bootstrap": {

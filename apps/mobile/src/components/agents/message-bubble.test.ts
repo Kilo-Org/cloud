@@ -16,10 +16,12 @@ import {
   assistantMessage,
   findElementByType,
   findText,
+  isActionsOverlayProps,
   pressableProps,
   renderBubble,
   userMessage,
 } from './message-bubble-test-utils';
+import { RUNTIME_CONTINUATION_PROMPTS } from './runtime-continuation';
 
 import { i18n } from '@/i18n';
 import type * as ReactI18next from 'react-i18next';
@@ -135,6 +137,9 @@ vi.mock('./part-renderer', () => ({
 }));
 vi.mock('./child-session-callback-card', () => ({
   ChildSessionCallbackCard: 'ChildSessionCallbackCard',
+}));
+vi.mock('./runtime-continuation-card', () => ({
+  RuntimeContinuationCard: 'RuntimeContinuationCard',
 }));
 vi.mock('./preparation-group', () => ({
   PreparationGroup: 'PreparationGroup',
@@ -1457,6 +1462,165 @@ describe('MessageBubble child session callbacks', () => {
       vi.mocked(isTextPart).mockReturnValue(false);
     }
   });
+});
+
+function continuationMessage(
+  id: string,
+  prompt: string,
+  options: { partSynthetic?: boolean; messageSynthetic?: boolean } = {}
+): StoredMessage {
+  const message = userMessage(id);
+  message.parts = [
+    {
+      id: `${id}-text`,
+      sessionID: 'ses_1',
+      messageID: id,
+      type: 'text',
+      text: prompt,
+      ...(options.partSynthetic === false ? {} : { synthetic: true }),
+    },
+  ] as typeof message.parts;
+  const info = message.info;
+  if (options.messageSynthetic === true && info.role === 'user') {
+    message.info = { ...info, synthetic: true };
+  }
+  return message;
+}
+
+describe('MessageBubble runtime continuations', () => {
+  it('renders a confirmed synthetic continuation as a full-width card instead of the user bubble', async () => {
+    const actual = await vi.importActual<typeof PartTypes>('./part-types');
+    const { isTextPart } = await import('./part-types');
+    vi.mocked(isTextPart).mockImplementation(actual.isTextPart);
+    try {
+      const prompt = RUNTIME_CONTINUATION_PROMPTS.interrupted;
+      const message = continuationMessage('m-continuation-card', prompt);
+      const tree = await renderBubbleWithHandlers(message, {
+        onLongPressDetails: () => undefined,
+      });
+      const { Bubble: MockBubble } = await import('@/components/ui/bubble');
+
+      const card = findElementByType(tree, 'RuntimeContinuationCard');
+      expect(card).not.toBeNull();
+      expect(card?.props.continuation).toEqual({ reason: 'interrupted', text: prompt });
+      expect(findElementByTypeFn(tree, MockBubble)).toBeNull();
+      expect(findText(tree, text => text.includes('Continue from where you left off'))).toBe(false);
+
+      const fullWidthWrapper = findElementByType(
+        tree,
+        'View',
+        props =>
+          typeof props.className === 'string' && props.className.split(' ').includes('w-full')
+      );
+      expect(fullWidthWrapper).not.toBeNull();
+
+      const host = findElementByType(tree, 'View', isActionsOverlayProps);
+      expect(host).not.toBeNull();
+      const actions = host?.props.accessibilityActions as { name: string }[];
+      expect(actions.map(action => action.name)).toEqual(['details']);
+
+      const withoutDetails = await renderBubbleWithHandlers(message);
+      expect(findElementByType(withoutDetails, 'View', isActionsOverlayProps)).toBeNull();
+    } finally {
+      vi.mocked(isTextPart).mockReturnValue(false);
+    }
+  });
+
+  it('suppresses copy-to-composer text for a continuation unless composerText is provided', async () => {
+    const actual = await vi.importActual<typeof PartTypes>('./part-types');
+    const { isTextPart } = await import('./part-types');
+    vi.mocked(isTextPart).mockImplementation(actual.isTextPart);
+    try {
+      const message = continuationMessage(
+        'm-continuation-copy',
+        RUNTIME_CONTINUATION_PROMPTS['output-limit']
+      );
+      const onCopyToComposer = vi.fn<(text: string) => void>();
+      const deliveryState: MessageDeliveryStatement = {
+        status: 'failed',
+        error: 'nope',
+        reason: 'exhausted',
+      };
+
+      const tree = await renderBubbleWithHandlers(message, {
+        deliveryState,
+        onCopyToComposer,
+      });
+      expect(findElementByType(tree, 'RuntimeContinuationCard')).not.toBeNull();
+      expect(
+        findElementByType(tree, 'Button', p => p.accessibilityLabel === 'Copy to composer')
+      ).toBeNull();
+
+      const withComposerText = await renderBubbleWithHandlers(message, {
+        deliveryState,
+        onCopyToComposer,
+        composerText: 'Retry prompt',
+      });
+      const copy = findElementByType(
+        withComposerText,
+        'Button',
+        p => p.accessibilityLabel === 'Copy to composer'
+      );
+      expect(copy).not.toBeNull();
+      if (!copy) {
+        throw new Error('expected Copy to composer button');
+      }
+      (copy.props.onPress as () => void)();
+      expect(onCopyToComposer).toHaveBeenCalledWith('Retry prompt');
+    } finally {
+      vi.mocked(isTextPart).mockReturnValue(false);
+    }
+  });
+
+  const fallbackCases: readonly {
+    name: string;
+    prompt: string;
+    partSynthetic: boolean;
+    messageSynthetic: boolean;
+    deliveryState?: MessageDeliveryStatement;
+  }[] = [
+    {
+      name: 'typed',
+      prompt: RUNTIME_CONTINUATION_PROMPTS.interrupted,
+      partSynthetic: false,
+      messageSynthetic: false,
+    },
+    {
+      name: 'optimistic',
+      prompt: RUNTIME_CONTINUATION_PROMPTS.restarted,
+      partSynthetic: true,
+      messageSynthetic: true,
+    },
+    {
+      name: 'queued',
+      prompt: RUNTIME_CONTINUATION_PROMPTS['output-limit'],
+      partSynthetic: true,
+      messageSynthetic: false,
+      deliveryState: { status: 'queued' },
+    },
+  ];
+
+  it.each(fallbackCases)(
+    'keeps $name continuation prompt text in the standard user bubble',
+    async ({ name, prompt, partSynthetic, messageSynthetic, deliveryState }) => {
+      const actual = await vi.importActual<typeof PartTypes>('./part-types');
+      const { isTextPart } = await import('./part-types');
+      vi.mocked(isTextPart).mockImplementation(actual.isTextPart);
+      try {
+        const message = continuationMessage(`m-continuation-${name}`, prompt, {
+          partSynthetic,
+          messageSynthetic,
+        });
+        const tree = await renderBubbleWithHandlers(message, { deliveryState });
+        const { Bubble: MockBubble } = await import('@/components/ui/bubble');
+
+        expect(findElementByType(tree, 'RuntimeContinuationCard')).toBeNull();
+        expect(findElementByTypeFn(tree, MockBubble)).not.toBeNull();
+      } finally {
+        vi.mocked(isTextPart).mockReturnValue(false);
+      }
+    }
+  );
 });
 
 describe('MessageBubble derived text memoization', () => {

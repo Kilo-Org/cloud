@@ -1,4 +1,8 @@
+import { type StoredMessage } from '@kilocode/cloud-agent-sdk';
+import type * as React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { RUNTIME_CONTINUATION_PROMPTS } from './runtime-continuation';
 
 const setStringAsync = vi.fn();
 const notificationAsync = vi.fn();
@@ -25,6 +29,39 @@ vi.mock('react-native', () => ({
     showActionSheetWithOptions: (...args: unknown[]) => showActionSheetWithOptions(...args),
   },
 }));
+vi.mock('react', async importOriginal => ({
+  ...(await importOriginal<typeof React>()),
+  useCallback: <T>(fn: T) => fn,
+}));
+
+function continuationMessage(
+  options: {
+    syntheticPart?: boolean;
+    syntheticMessage?: boolean;
+  } = {}
+): StoredMessage {
+  return {
+    info: {
+      id: 'm-continuation',
+      sessionID: 'ses-1',
+      role: 'user',
+      time: { created: 1_700_000_000_000 },
+      agent: 'test',
+      model: { providerID: 'kilo', modelID: 'claude-sonnet-4' },
+      ...(options.syntheticMessage === true ? { synthetic: true } : {}),
+    },
+    parts: [
+      {
+        id: 'p-continuation',
+        sessionID: 'ses-1',
+        messageID: 'm-continuation',
+        type: 'text',
+        text: RUNTIME_CONTINUATION_PROMPTS.interrupted,
+        ...(options.syntheticPart === false ? {} : { synthetic: true }),
+      },
+    ],
+  };
+}
 
 describe('performCopy', () => {
   beforeEach(() => {
@@ -57,4 +94,52 @@ describe('performCopy', () => {
     expect(toastSuccess).not.toHaveBeenCalled();
     expect(notificationAsync).not.toHaveBeenCalled();
   });
+});
+
+describe('useMessageCopy runtime continuations', () => {
+  beforeEach(() => {
+    setStringAsync.mockReset();
+    notificationAsync.mockReset();
+    toastSuccess.mockReset();
+    toastError.mockReset();
+    showActionSheetWithOptions.mockReset();
+  });
+
+  it('skips copying a confirmed runtime continuation prompt', async () => {
+    setStringAsync.mockResolvedValue(undefined);
+    const { useMessageCopy } = await import('./use-message-copy');
+    const { copyMessage } = useMessageCopy();
+
+    await copyMessage(continuationMessage());
+
+    expect(setStringAsync).not.toHaveBeenCalled();
+    expect(showActionSheetWithOptions).not.toHaveBeenCalled();
+    expect(notificationAsync).not.toHaveBeenCalled();
+    expect(toastSuccess).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { name: 'typed', options: { syntheticPart: false }, deliveryState: undefined },
+    {
+      name: 'optimistic',
+      options: { syntheticPart: true, syntheticMessage: true },
+      deliveryState: undefined,
+    },
+    {
+      name: 'queued',
+      options: { syntheticPart: true },
+      deliveryState: { status: 'queued' as const },
+    },
+  ])(
+    'copies $name continuation prompt text as ordinary user content',
+    async ({ options, deliveryState }) => {
+      setStringAsync.mockResolvedValue(undefined);
+      const { useMessageCopy } = await import('./use-message-copy');
+      const { copyMessage } = useMessageCopy();
+
+      await copyMessage(continuationMessage(options), deliveryState);
+
+      expect(setStringAsync).toHaveBeenCalledWith(RUNTIME_CONTINUATION_PROMPTS.interrupted);
+    }
+  );
 });

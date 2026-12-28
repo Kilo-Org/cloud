@@ -3047,6 +3047,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "A ti gé àbájáde náà kúrú."
+    },
+    "runtimeContinuation": {
+      "title": "A tẹ̀síwájú lọ́nà àìdábọ̀",
+      "interrupted": "A dá ìdáhùn tó ṣáájú dúró.",
+      "restarted": "Sápà tún bẹ̀rẹ̀ nígbà tí aṣojú ń ṣiṣẹ́.",
+      "outputLimit": "Ìdáhùn náà dé ààlà tọ́kẹ̀nì ìjáde."
     }
   },
   "bootstrap": {

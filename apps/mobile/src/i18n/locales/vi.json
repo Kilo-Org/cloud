@@ -2534,6 +2534,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Kết quả đã bị cắt ngắn."
+    },
+    "runtimeContinuation": {
+      "title": "Đã tự động tiếp tục",
+      "interrupted": "Phản hồi trước đã bị gián đoạn.",
+      "restarted": "Máy chủ đã khởi động lại trong khi agent đang làm việc.",
+      "outputLimit": "Phản hồi đã đạt giới hạn token đầu ra."
     }
   },
   "bootstrap": {

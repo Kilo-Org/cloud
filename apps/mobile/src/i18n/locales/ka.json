@@ -3096,6 +3096,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "შედეგი შეკვეცილია."
+    },
+    "runtimeContinuation": {
+      "title": "ავტომატურად გაგრძელდა",
+      "interrupted": "წინა პასუხი შეწყდა.",
+      "restarted": "სერვერი ხელახლა გაეშვა, სანამ აგენტი მუშაობდა.",
+      "outputLimit": "პასუხმა ტოკენების გამოტანის ლიმიტს მიაღწია."
     }
   },
   "bootstrap": {

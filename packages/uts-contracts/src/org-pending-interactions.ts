@@ -4,6 +4,7 @@ import { UTS_TOKEN_EXCHANGE_ACTOR } from './exchange';
 import {
   KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
+  KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
 } from './scopes';
 import { SubjectSchema } from './subjects';
 import type { UtsAccessTokenClaims } from './token';
@@ -11,6 +12,30 @@ import type { UtsAccessTokenClaims } from './token';
 export type OrgPendingInteractionsScope =
   | typeof KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE
   | typeof KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE;
+
+export type McpOrgPendingInteractionsExchangeInput = {
+  actor: string;
+  clientKind: string;
+  subjectScope: string;
+  orgId: string | null | undefined;
+};
+
+/**
+ * Whether an MCP broker token exchange may mint a pending-interactions token: the canonical broker
+ * actor and third-party client kind, the MCP pending-interactions subject scope, and an
+ * organization-bound subject.
+ */
+export function admitsMcpOrgPendingInteractionsExchange(
+  input: McpOrgPendingInteractionsExchangeInput
+): boolean {
+  return (
+    input.actor === UTS_TOKEN_EXCHANGE_ACTOR &&
+    input.clientKind === 'third_party' &&
+    input.subjectScope === KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE &&
+    input.orgId !== null &&
+    input.orgId !== undefined
+  );
+}
 
 const canonicalId = z.uuid().refine(id => id === id.toLowerCase());
 

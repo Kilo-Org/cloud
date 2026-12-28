@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { KILO_MOBILE_CLIENT_ID } from './clients';
 import { UTS_TOKEN_EXCHANGE_ACTOR } from './exchange';
 import {
+  admitsMcpOrgPendingInteractionsExchange,
   McpOrgPendingInteractionsGrantSchema,
   MobileOrgPendingInteractionsGrantSchema,
   orgPendingInteractionsGrant,
@@ -9,6 +10,7 @@ import {
 import {
   KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
+  KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
 } from './scopes';
 import { SelectedOrganizationMcpCurrentRequestSchema } from './selected-organization-mcp';
 import { SelectedOrganizationMobileCurrentRequestSchema } from './selected-organization';
@@ -165,5 +167,39 @@ describe('pending-interactions grant schemas', () => {
     expect(
       SelectedOrganizationMcpCurrentRequestSchema.safeParse({ ...mcp, extra: true }).success
     ).toBe(false);
+  });
+});
+
+describe('admitsMcpOrgPendingInteractionsExchange', () => {
+  const admitted = {
+    actor: UTS_TOKEN_EXCHANGE_ACTOR,
+    clientKind: 'third_party',
+    subjectScope: KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+    orgId: ORG_ID,
+  } as const;
+
+  it('admits the canonical MCP broker exchange', () => {
+    expect(admitsMcpOrgPendingInteractionsExchange(admitted)).toBe(true);
+  });
+
+  it.each(['first_party', 'unknown', ''])('rejects non-third-party client kind %j', clientKind => {
+    expect(admitsMcpOrgPendingInteractionsExchange({ ...admitted, clientKind })).toBe(false);
+  });
+
+  it('rejects a mismatched actor', () => {
+    expect(admitsMcpOrgPendingInteractionsExchange({ ...admitted, actor: 'other' })).toBe(false);
+  });
+
+  it('rejects a mismatched subject scope', () => {
+    expect(
+      admitsMcpOrgPendingInteractionsExchange({
+        ...admitted,
+        subjectScope: KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
+      })
+    ).toBe(false);
+  });
+
+  it.each([null, undefined])('rejects missing orgId %j', orgId => {
+    expect(admitsMcpOrgPendingInteractionsExchange({ ...admitted, orgId })).toBe(false);
   });
 });

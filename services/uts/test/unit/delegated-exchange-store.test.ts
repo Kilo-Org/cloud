@@ -432,14 +432,21 @@ describe('delegated exchange contract bindings', () => {
       const actual = await importOriginal<typeof UtsContracts>();
       return {
         ...actual,
-        UTS_TOKEN_EXCHANGE_ACTOR: 'mock-broker',
         UTS_EXCHANGED_TOKEN_MAX_LIFETIME_SECONDS: 7,
+        admitsMcpOrgPendingInteractionsExchange: (
+          exchangeInput: Parameters<typeof actual.admitsMcpOrgPendingInteractionsExchange>[0]
+        ) =>
+          exchangeInput.actor === 'mock-broker' &&
+          actual.admitsMcpOrgPendingInteractionsExchange({
+            ...exchangeInput,
+            actor: actual.UTS_TOKEN_EXCHANGE_ACTOR,
+          }),
       };
     });
     try {
       const contractsModule = await import('@kilocode/uts-contracts');
       const storeModule = await import('../../src/token/delegated-store');
-      expect(contractsModule.UTS_TOKEN_EXCHANGE_ACTOR).toBe('mock-broker');
+      expect(contractsModule.UTS_TOKEN_EXCHANGE_ACTOR).toBe('kilo-mcp');
       expect(contractsModule.UTS_EXCHANGED_TOKEN_MAX_LIFETIME_SECONDS).toBe(7);
 
       const oldActor = database(query => (isClaim(query) ? [[input.grantId]] : undefined));
@@ -460,6 +467,16 @@ describe('delegated exchange contract bindings', () => {
           authority
         )
       ).resolves.toMatchObject({ outcome: 'issued' });
+
+      const nullOrg = database(query => (isClaim(query) ? [[input.grantId]] : undefined));
+      await expect(
+        storeModule.exchangeDelegated(
+          nullOrg.db,
+          { ...mcpInput, actor: 'mock-broker', orgId: null },
+          authority
+        )
+      ).resolves.toEqual({ outcome: 'invalid_grant' });
+      expect(nullOrg.queries.some(isMcpGateFamilySelect)).toBe(false);
 
       const overCap = database(query => (isGrantSelect(query) ? grantRows(liveGrant) : undefined));
       await expect(

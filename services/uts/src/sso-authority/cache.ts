@@ -4,7 +4,7 @@ import type {
   UtsSsoResolveRequest,
   UtsSsoResolveResponse,
 } from '@kilocode/uts-contracts';
-import { AUTHORITY_CALL_DEADLINE_MS } from './ports';
+import { AUTHORITY_CALL_DEADLINE_MS, type SsoAuthorityOptions } from './ports';
 
 const MAX_CACHE_ENTRIES = 1024;
 
@@ -43,7 +43,31 @@ type InflightSlot<Result> = {
   result: Result | undefined;
 };
 
-function memoizedPort<Request, Response>(
+const POLL_ABORTED = Symbol('poll-aborted');
+
+function sleepUnlessAborted(ms: number, signal: AbortSignal | undefined): Promise<boolean> {
+  if (signal === undefined) {
+    return new Promise(resolve => {
+      setTimeout(() => resolve(true), ms);
+    });
+  }
+  if (signal.aborted) return Promise.resolve(false);
+  const abortSignal = signal;
+  return new Promise(resolve => {
+    const timer = setTimeout(() => {
+      abortSignal.removeEventListener('abort', onAbort);
+      resolve(true);
+    }, ms);
+    function onAbort() {
+      clearTimeout(timer);
+      abortSignal.removeEventListener('abort', onAbort);
+      resolve(false);
+    }
+    abortSignal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+function memoizedPort<Request, Response, Options extends SsoAuthorityOptions = SsoAuthorityOptions>(
   keyOf: (request: Request) => string | null,
   retentionOf: (response: Response) => number | 'clear' | 'skip',
   coalesceTimeout?: () => Response
@@ -71,10 +95,17 @@ function memoizedPort<Request, Response>(
       generations.clear();
       inflightReads.clear();
     },
-    memoize: (inner: (request: Request) => Promise<Response>) => {
-      return async (request: Request): Promise<Response> => {
+    memoize: (inner: (request: Request, options?: Options) => Promise<Response>) => {
+      return async (request: Request, options?: Options): Promise<Response> => {
+        const invoke = () => (options === undefined ? inner(request) : inner(request, options));
+        const signal = options?.signal;
+        const isAborted = () => signal?.aborted === true;
+        const restricted = signal !== undefined || options?.timeoutMs !== undefined;
         const key = keyOf(request);
-        if (key === null) return await inner(request);
+        if (key === null) return await invoke();
+        if (isAborted()) {
+          return coalesceTimeout !== undefined ? coalesceTimeout() : await invoke();
+        }
         const now = Date.now();
         const entry = entries.get(key);
         if (entry !== undefined && now < entry.expiresAt) return entry.response;
@@ -88,18 +119,18 @@ function memoizedPort<Request, Response>(
           const callerDeadline = now + INFLIGHT_TTL_MS;
           const pollSlot = async (
             target: InflightSlot<Response>
-          ): Promise<Response | undefined> => {
+          ): Promise<Response | undefined | typeof POLL_ABORTED> => {
             if (target.done && !target.failed && target.result !== undefined) return target.result;
             if (!target.done && Date.now() - target.startedAt < INFLIGHT_TTL_MS) {
               const deadline = Math.min(target.startedAt + INFLIGHT_TTL_MS, callerDeadline);
               let delay = INFLIGHT_POLL_MS;
               while (!target.done && Date.now() < deadline) {
+                if (isAborted()) return POLL_ABORTED;
                 if (Date.now() - target.aliveAt >= INFLIGHT_ABANDONED_MS) break;
                 const wait = Math.min(delay, deadline - Date.now());
-                const slept = Promise.withResolvers<void>();
-                setTimeout(slept.resolve, wait);
+                const slept = await sleepUnlessAborted(wait, signal);
+                if (!slept) return POLL_ABORTED;
                 delay = Math.min(delay * 2, INFLIGHT_POLL_MAX_MS);
-                await slept.promise;
               }
               const cached = entries.get(key);
               if (cached !== undefined && Date.now() < cached.expiresAt) return cached.response;
@@ -115,14 +146,19 @@ function memoizedPort<Request, Response>(
             const waited = !slot.done && Date.now() - slot.startedAt < INFLIGHT_TTL_MS;
             if (waited) {
               const answer = await pollSlot(slot);
+              if (answer === POLL_ABORTED) return coalesceTimeout();
               if (answer !== undefined) return answer;
+              if (isAborted()) return coalesceTimeout();
             }
+            if (restricted) return await invoke();
             if (inflightReads.get(key) === slot) inflightReads.delete(key);
             const replacement = inflightReads.get(key);
             if (replacement !== undefined) {
               if (Date.now() < callerDeadline) {
                 const replacedAnswer = await pollSlot(replacement);
+                if (replacedAnswer === POLL_ABORTED) return coalesceTimeout();
                 if (replacedAnswer !== undefined) return replacedAnswer;
+                if (isAborted()) return coalesceTimeout();
               }
               // Another waiter already owns a live replacement read: return retryable instead
               // of overwriting that slot and issuing duplicate upstream HTTP reads.
@@ -133,6 +169,7 @@ function memoizedPort<Request, Response>(
             }
           }
         }
+        if (restricted) return await invoke();
 
         // Store only plain data; promises cannot cross requests. A read that finishes behind a
         // newer request must not overwrite that request's answer.
@@ -162,7 +199,7 @@ function memoizedPort<Request, Response>(
         }
         let response: Response;
         try {
-          response = await inner(request);
+          response = await invoke();
           if (slot !== null) {
             slot.result = response;
             slot.done = true;
@@ -204,7 +241,8 @@ function memoizedPort<Request, Response>(
  */
 export const { memoize: memoizeSsoAuthority, reset: resetSsoAuthorityCache } = memoizedPort<
   UtsSsoResolveRequest,
-  UtsSsoResolveResponse
+  UtsSsoResolveResponse,
+  SsoAuthorityOptions
 >(
   request => {
     switch (request.kind) {

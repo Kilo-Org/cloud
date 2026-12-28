@@ -882,6 +882,157 @@ describe('selected-organization proof predicates', () => {
   });
 });
 
+describe('stsSsoAuthority cancellation', () => {
+  const config = { environment: 'production' } as Parameters<typeof stsSsoAuthority>[1];
+  const ctx = { waitUntil: () => undefined };
+
+  const binding = () => ({
+    mintTokens: vi.fn(async () => ({
+      status: 'ok' as const,
+      tokens: [
+        {
+          status: 'issued' as const,
+          audience: 'web',
+          scope: 'web:uts-sso.resolve',
+          token: 'sts-test-token',
+          jti: 'test-mint-id',
+          expiresAt: Math.floor(Date.now() / 1000) + 300,
+        },
+      ],
+    })),
+  });
+
+  it('skips the STS mint, fetch and failure log when the caller signal is already aborted', async () => {
+    const sts = binding();
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const controller = new AbortController();
+      controller.abort();
+      const authority = stsSsoAuthority(
+        sts as unknown as Parameters<typeof stsSsoAuthority>[0],
+        config,
+        ctx,
+        BROKER_PROOF
+      );
+      expect(
+        await authority(
+          { kind: 'domain', domain: DOMAIN },
+          { signal: controller.signal, timeoutMs: 10 }
+        )
+      ).toEqual({ outcome: 'retry' });
+      expect(sts.mintTokens).not.toHaveBeenCalled();
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(errorSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+      errorSpy.mockRestore();
+    }
+  });
+
+  it('aborts a stalled Web request promptly on the caller signal without logging a failure', async () => {
+    vi.useFakeTimers();
+    const sts = binding();
+    const fetchCalled = Promise.withResolvers<AbortSignal | undefined>();
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((_input, init) => {
+      const signal = init?.signal ?? undefined;
+      fetchCalled.resolve(signal);
+      return new Promise<Response>((_resolve, reject) => {
+        if (signal?.aborted) {
+          reject(signal.reason);
+          return;
+        }
+        signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+      });
+    });
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const controller = new AbortController();
+      const authority = stsSsoAuthority(
+        sts as unknown as Parameters<typeof stsSsoAuthority>[0],
+        config,
+        ctx,
+        BROKER_PROOF
+      );
+      let result: Awaited<ReturnType<typeof authority>> | undefined;
+      const pending = authority(
+        { kind: 'domain', domain: DOMAIN },
+        { signal: controller.signal, timeoutMs: 5_000 }
+      ).then(answer => {
+        result = answer;
+        return answer;
+      });
+      await vi.advanceTimersByTimeAsync(10);
+      const webSignal = await fetchCalled.promise;
+      expect(webSignal).toBeInstanceOf(AbortSignal);
+      controller.abort();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(result).toEqual({ outcome: 'retry' });
+      await expect(pending).resolves.toEqual({ outcome: 'retry' });
+      expect(webSignal?.aborted).toBe(true);
+      expect(errorSpy).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      fetchSpy.mockRestore();
+      errorSpy.mockRestore();
+    }
+  });
+
+  it('propagates timeoutMs so a stalled Web request aborts at the caller deadline', async () => {
+    vi.useFakeTimers();
+    const sts = binding();
+    const fetchCalled = Promise.withResolvers<AbortSignal | undefined>();
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((_input, init) => {
+      const signal = init?.signal ?? undefined;
+      fetchCalled.resolve(signal);
+      return new Promise<Response>((_resolve, reject) => {
+        if (signal?.aborted) {
+          reject(signal.reason);
+          return;
+        }
+        signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+      });
+    });
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const authority = stsSsoAuthority(
+        sts as unknown as Parameters<typeof stsSsoAuthority>[0],
+        config,
+        ctx,
+        BROKER_PROOF
+      );
+      let result: Awaited<ReturnType<typeof authority>> | undefined;
+      const pending = authority({ kind: 'domain', domain: DOMAIN }, { timeoutMs: 25 }).then(
+        answer => {
+          result = answer;
+          return answer;
+        }
+      );
+      await vi.advanceTimersByTimeAsync(10);
+      const webSignal = await fetchCalled.promise;
+      expect(webSignal).toBeInstanceOf(AbortSignal);
+      const fetchStartedAt = Date.now();
+      await vi.advanceTimersByTimeAsync(24);
+      expect(Date.now() - fetchStartedAt).toBe(24);
+      expect(result).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(result).toEqual({ outcome: 'retry' });
+      await expect(pending).resolves.toEqual({ outcome: 'retry' });
+      expect(webSignal?.aborted).toBe(true);
+      expect(errorSpy).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(String(errorSpy.mock.calls[0]?.[0]))).toMatchObject({
+        event: 'uts.sso_authority.failed',
+        stage: 'request',
+        error: 'timeout',
+      });
+    } finally {
+      vi.useRealTimers();
+      fetchSpy.mockRestore();
+      errorSpy.mockRestore();
+    }
+  });
+});
+
 describe('stsSignInOrgAdmission', () => {
   const config = { environment: 'production' } as Parameters<typeof stsSignInOrgAdmission>[1];
   const ctx = { waitUntil: () => undefined };

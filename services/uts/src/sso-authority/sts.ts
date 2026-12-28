@@ -83,16 +83,26 @@ async function readWebAnswer(
   binding: Env['STS'],
   config: UtsConfig,
   context: WaitUntil,
-  call: { scope: string; path: string; body: unknown; headers?: Record<string, string> },
+  call: {
+    scope: string;
+    path: string;
+    body: unknown;
+    headers?: Record<string, string>;
+    signal?: AbortSignal;
+    timeoutMs?: number;
+  },
   event: 'uts.sso_authority.failed' | 'uts.orgs_directory.failed',
   brokerProof: WebBrokerProof,
   maxBytes: number = DEFAULT_AUTHORITY_RESPONSE_MAX_BYTES
 ): Promise<{ body: unknown; headers: Headers } | null> {
   const startedAt = Date.now();
   const elapsed = () => Date.now() - startedAt;
+  const failed = (failure: Parameters<typeof logAuthorityFailed>[1]) => {
+    if (call.signal?.aborted !== true) logAuthorityFailed(event, failure);
+  };
   const posted = await postWeb(binding, config, context, { ...call, brokerProof });
   if (posted.status === 'unavailable') {
-    logAuthorityFailed(event, {
+    failed({
       stage: 'unavailable',
       reason: posted.reason,
       elapsedMs: elapsed(),
@@ -100,7 +110,7 @@ async function readWebAnswer(
     return null;
   }
   if (posted.status === 'token_failed') {
-    logAuthorityFailed(event, {
+    failed({
       stage: 'token',
       reason: posted.reason,
       elapsedMs: elapsed(),
@@ -110,7 +120,7 @@ async function readWebAnswer(
     return null;
   }
   if (posted.status === 'request_failed') {
-    logAuthorityFailed(event, {
+    failed({
       stage: 'request',
       reason: 'failed',
       elapsedMs: elapsed(),
@@ -121,7 +131,7 @@ async function readWebAnswer(
   const response = posted.response;
   if (!response.ok) {
     await response.body?.cancel().catch(() => undefined);
-    logAuthorityFailed(event, {
+    failed({
       stage: 'http',
       reason: 'not_ok',
       status: response.status,
@@ -137,7 +147,7 @@ async function readWebAnswer(
     if (text === null) throw new Error('authority response too large');
     body = JSON.parse(text) as unknown;
   } catch {
-    logAuthorityFailed(event, {
+    failed({
       stage: 'response',
       reason: 'invalid',
       elapsedMs: elapsed(),
@@ -159,7 +169,7 @@ export function stsSsoAuthority(
   context: WaitUntil,
   brokerProof: WebBrokerProof
 ): SsoAuthority {
-  return async input => {
+  return async (input, options) => {
     const answer = await readWebAnswer(
       binding,
       config,
@@ -169,6 +179,8 @@ export function stsSsoAuthority(
         path: UTS_SSO_RESOLVE_PATH,
         body: input,
         headers: { [UTS_AUTHORITY_VERSION_HEADER]: '1' },
+        ...(options?.signal === undefined ? {} : { signal: options.signal }),
+        ...(options?.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
       },
       'uts.sso_authority.failed',
       brokerProof

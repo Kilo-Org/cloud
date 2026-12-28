@@ -190,7 +190,7 @@ test('workflows use Blacksmith and only reference valid local actions', () => {
   const manifests = readdirSync(actionDirectory, { recursive: true })
     .filter(file => /(?:^|\/)action\.ya?ml$/.test(file))
     .toSorted();
-  const localReference = /^(?:\.\/(.+\/)?|\$\/)(\.github\/actions\/.+)$/;
+  const localReference = /^(?:(?:\.|\$)\/(.+\/)?)(\.github\/actions\/.+)$/;
   const localActions = new Map(
     manifests.map(file => [
       `.github/actions/${file.replace(/\/action\.ya?ml$/, '')}`,

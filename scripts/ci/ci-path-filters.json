@@ -121,7 +121,7 @@
     "services/uts/test/migration-gate.sh",
     "services/uts/package.json",
     "services/uts/production-migration-target.json",
-    "services/uts/drizzle.config.*",
+    "services/uts/drizzle.config*",
     "services/uts/tsconfig*.json",
     "packages/sts-contracts/**",
     "package.json",
@@ -134,6 +134,7 @@
     ".github/workflows/ci.yml",
     ".github/workflows/uts-production-migrations.yml",
     ".github/actions/sts-db-lease/**",
+    ".github/actions/pnpm-store/**",
     "scripts/ci/check-uts-migrations-needed.mjs",
     "scripts/ci/ci-path-filters.json",
     "scripts/ci/match-path-filters.mjs"

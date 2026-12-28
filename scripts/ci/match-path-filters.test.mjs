@@ -737,6 +737,8 @@ test('the UTS migration gate filter matches migration inputs and not other UTS f
     'services/uts/package.json',
     'packages/sts-contracts/src/index.ts',
     'pnpm-lock.yaml',
+    // The job mounts the pnpm store through this local action before installing.
+    '.github/actions/pnpm-store/action.yml',
     '.github/workflows/ci.yml',
     'scripts/ci/ci-path-filters.json',
     'scripts/ci/match-path-filters.mjs',
@@ -821,41 +823,50 @@ test('the UTS migration gate filter matches migration inputs and not other UTS f
 
 test('the UTS migration gate filter covers the production migration input patterns', () => {
   const patterns = loadFilters().uts_migration_gate;
-  // One concrete path per production pattern. A new pattern in
-  // check-uts-migrations-needed.mjs has no sample here and fails this test
-  // until the gate filter covers it too: one definition of migration inputs.
-  const samples = [
+  // Generated candidate paths: several per production pattern, including the
+  // edges where a regex and a glob can disagree (nested paths, and the
+  // extensionless or suffixed names the `drizzle.config` prefix accepts). A
+  // new pattern in check-uts-migrations-needed.mjs matches no candidate here
+  // and fails this test until the gate filter covers it too: one definition
+  // of migration inputs.
+  const candidates = [
     'services/uts/migrations/0000_roles.sql',
+    'services/uts/migrations/nested/deep.sql',
     'services/uts/drizzle/0000_baseline.sql',
+    'services/uts/drizzle/meta/_journal.json',
     'services/uts/scripts/migrate.ts',
+    'services/uts/scripts/nested/helper.ts',
     'services/uts/production-migration-target.json',
+    'services/uts/drizzle.config',
     'services/uts/drizzle.config.ts',
+    'services/uts/drizzle.config.prod.mts',
+    'services/uts/drizzle.configx',
     'services/uts/package.json',
     'packages/sts-contracts/src/index.ts',
+    'packages/sts-contracts/package.json',
     'package.json',
     'pnpm-workspace.yaml',
     'patches/example.patch',
+    'patches/nested/example.patch',
     '.github/workflows/ci.yml',
     '.github/workflows/uts-production-migrations.yml',
     '.github/actions/sts-db-lease/action.yml',
+    '.github/actions/sts-db-lease/nested/run.sh',
     'scripts/ci/check-uts-migrations-needed.mjs',
     'pnpm-lock.yaml',
     '.nvmrc',
   ];
   for (const pattern of MIGRATION_INPUT_PATTERNS) {
     assert.ok(
-      samples.some(sample => pattern.test(sample)),
-      `no sample path covers production pattern ${pattern}`
+      candidates.some(candidate => pattern.test(candidate)),
+      `no candidate path covers production pattern ${pattern}`
     );
   }
-  for (const sample of samples) {
+  for (const candidate of candidates) {
+    if (!MIGRATION_INPUT_PATTERNS.some(pattern => pattern.test(candidate))) continue;
     assert.ok(
-      MIGRATION_INPUT_PATTERNS.some(pattern => pattern.test(sample)),
-      `sample ${sample} matches no production pattern`
-    );
-    assert.ok(
-      patterns.some(pattern => matchesFilterPattern(sample, pattern)),
-      `uts_migration_gate must cover production migration input ${sample}`
+      patterns.some(pattern => matchesFilterPattern(candidate, pattern)),
+      `uts_migration_gate must cover production migration input ${candidate}`
     );
   }
 });

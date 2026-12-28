@@ -41,7 +41,7 @@ import {
   stopPrivatePostgres,
 } from './ci/private-postgres.mjs';
 import { CLOUD_AGENT_FULL_PARTS, planCloudAgentParts } from './ci/cloud-agent-plan.mjs';
-import { evaluateFilters } from './ci/match-path-filters.mjs';
+import { evaluateFilters, loadFilters, matchesFilterPattern } from './ci/match-path-filters.mjs';
 
 // GitHub resolves `$/path` (self-repository syntax) and `./path` to the same
 // in-repo action, so the suites compare one spelling.
@@ -4362,6 +4362,30 @@ test('the UTS migration-gate row is selected by the changes job matrix', () => {
   const check = ciJobs.test.steps.find(step => step.name === 'Check test results');
   assert.ok(check, 'missing Check test results step');
   assert.match(check.run, /== "success" or \. == "skipped"/);
+});
+
+test('every local action the UTS Postgres job uses selects the migration gate', () => {
+  const job = ciJobs['uts-postgres'];
+  const localActions = [
+    ...new Set(
+      (job.steps ?? [])
+        .map(step => step.uses)
+        .filter(
+          uses => typeof uses === 'string' && (uses.startsWith('./') || uses.startsWith('$/'))
+        )
+    ),
+  ];
+  assert.ok(localActions.length > 0, 'the job uses at least one local action to check');
+  const patterns = loadFilters().uts_migration_gate;
+  for (const uses of localActions) {
+    const dir = uses.replace(/^(?:\.|\$)\//, '');
+    for (const probe of [`${dir}/action.yml`, `${dir}/nested/script.cjs`]) {
+      assert.ok(
+        patterns.some(pattern => matchesFilterPattern(probe, pattern)),
+        `uts_migration_gate must cover local action ${uses} (${probe})`
+      );
+    }
+  }
 });
 
 test('the UTS Postgres warm-pool predicate agrees across every run-time surface', () => {

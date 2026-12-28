@@ -1015,7 +1015,7 @@ no token, lease or deploy token; their bundles are `/ci/<workload>`, read with
 | Workload | STS environment | GitHub environment | Workflow file | Events | Secrets |
 |---|---|---|---|---|---|
 | `ci-vercel-promote` | production | `production` | `promote-vercel-deployment.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | `AXIOM_ANNOTATION_TOKEN` |
-| `ci-cloud-agent-sentry` | production | `production` | `cloud-agent-sentry-sourcemaps.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | `SENTRY_AUTH_TOKEN` |
+| `ci-cloud-agent-sentry` | production | `production` | `cloud-agent-sentry-sourcemaps.yml` | `schedule`, `workflow_dispatch` | `SENTRY_AUTH_TOKEN` |
 | `ci-kilo-app-release` | production | `release` | `kilo-app-release.yml` | `schedule`, `workflow_dispatch` | `EXPO_TOKEN`, `AXIOM_ANNOTATION_TOKEN` |
 | `ci-cloud-extension-release` | production | `release` | `extension-store-release.yml` | `workflow_dispatch` | `AXIOM_ANNOTATION_TOKEN` (plus a `github-app-token` grant) |
 | `ci-kilo-app-release-preflight` | production | `release-expo-preflight` | `kilo-app-release.yml` | `schedule`, `workflow_dispatch` | `EXPO_TOKEN` |
@@ -2216,7 +2216,7 @@ workflow; changing a credential selector does not affect them.
 | `ci-deploy-sts` | production | `production` | `deploy-sts.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | Individual Workers Editor on `sts`; Queues Write; Workers Routes Write and Zone Read on `kilo-sts.dev` | 30 min, 2 active, 12/h, 2 per run |
 | `ci-deploy-uts` | production | `production` | `deploy-uts.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | Individual Workers Editor on `uts`; Queues Write; Workers Routes Write and Zone Read on `kiloapps.io` | 1 h, 1 active, 12/h, 2 per run |
 | `ci-deploy-uts-feed` | production | `production` | `deploy-uts-feed.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | Individual Workers Editor on `uts-feed`; Workers Routes Write and Zone Read on `kiloapps.io` | 1 h, 1 active, 12/h, 2 per run |
-| `ci-deploy-audit-relay` | production | `production` | `deploy-audit-relay.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | Individual Workers Editor on `audit-relay`; Queues, R2 Storage Write; Workers Routes Write and Zone Read on `kiloapps.io` | 1 h, 1 active, 12/h, 2 per run |
+| `ci-deploy-audit-relay` | production | `production` | `deploy-audit-relay.yml` | `schedule`, `workflow_dispatch` | Individual Workers Editor on `audit-relay`; Queues, R2 Storage Write; Workers Routes Write and Zone Read on `kiloapps.io` | 1 h, 1 active, 12/h, 2 per run |
 | `ci-deploy-internal-read-proxy` | production | `production` | `deploy-internal-read-proxy.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | Individual Workers Editor on `internal-read-proxy`; Queues Write; Workers Routes Write and Zone Read on `kiloapps.io` | 1 h, 1 active, 12/h, 2 per run |
 | `ci-deploy-cloud-agent-next` | production | `production` | `deploy-cloud-agent-next.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | Individual Workers Editor on `cloud-agent-next`; Containers, Queues, R2 Storage Write; Workers Routes Write and Zone Read on `kiloapps.ai` and `kilosessions.ai` | 1 h, 1 active, 12/h, 4 per run |
 | `ci-deploy-cloud-runtime` | production | `cloud-agent-runtime-publication` | `cloud-agent-runtime-publish.yml` | `workflow_run`, `workflow_dispatch` | Containers, R2 Storage Write | 1 h, 1 active, 30/h |

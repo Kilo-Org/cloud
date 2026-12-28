@@ -326,6 +326,7 @@ describe('Kilo-Org/cloud deploy policies', () => {
         permissionSet: 'cloud-audit-relay-deploy',
         queues: true,
         r2: true,
+        events: ['schedule', 'workflow_dispatch'],
       },
       {
         workload: 'ci-deploy-internal-read-proxy',
@@ -364,12 +365,14 @@ describe('Kilo-Org/cloud deploy policies', () => {
       const ttlSeconds = 'ttlSeconds' in entry ? entry.ttlSeconds : 3600;
       const maxActive = 'maxActive' in entry ? entry.maxActive : 1;
       const maxPerHour = 12;
+      const events =
+        'events' in entry ? entry.events : ['workflow_run', 'schedule', 'workflow_dispatch'];
       const policy = policyIndex.get('production', workload);
       if (policy?.identity.kind !== 'github-oidc') throw new Error(`${workload} is github-oidc`);
       expect(policy.identity).toMatchObject({
         jobWorkflowRefs: [workflow],
         callerWorkflowRefs: callers,
-        events: ['workflow_run', 'schedule', 'workflow_dispatch'],
+        events,
       });
       const grant = policy.dynamic[0];
       expect(grant).toMatchObject({

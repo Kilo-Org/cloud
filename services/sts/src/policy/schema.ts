@@ -2079,7 +2079,8 @@ function matchesCustomDomainDeployIdentity(policy: Policy): boolean {
       'Kilo-Org/cloud/.github/workflows/deploy-workers.yml@refs/heads/main',
       'Kilo-Org/cloud/.github/workflows/worker-version-deploy.yml@refs/heads/main',
     ]) &&
-    sameList(identity.events, ['workflow_run', 'schedule', 'workflow_dispatch'])
+    (sameList(identity.events, ['schedule', 'workflow_dispatch']) ||
+      sameList(identity.events, ['workflow_run', 'schedule', 'workflow_dispatch']))
   );
 }
 

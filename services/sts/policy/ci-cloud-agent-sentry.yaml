@@ -1,6 +1,6 @@
 # Kilo-Org/cloud's Cloud Agent source map upload after a production deploy: the
 # `upload` job of the reusable cloud-agent-sentry-sourcemaps.yml, called by deploy-workers.yml in
-# GitHub environment production. workflow_run with the other events in production: D53/M112
+# GitHub environment production. schedule and workflow_dispatch in production: D53/M112
 # (D53_M112_CI_BUNDLE_CARVE_OUT in src/policy/schema.ts).
 workload: ci-cloud-agent-sentry
 environments: [production]
@@ -18,5 +18,5 @@ identity:
     - Kilo-Org/cloud/.github/workflows/deploy-production.yml@refs/heads/main
     - Kilo-Org/cloud/.github/workflows/worker-version-deploy.yml@refs/heads/main
     - Kilo-Org/cloud/.github/workflows/deploy-workers.yml@refs/heads/main
-  events: [workflow_run, schedule, workflow_dispatch]
+  events: [schedule, workflow_dispatch]
 secrets: [SENTRY_AUTH_TOKEN]

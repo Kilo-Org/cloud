@@ -115,6 +115,68 @@ describe('authMiddleware', () => {
     expect(body.error).toContain('Authentication required');
   });
 
+  it.each([
+    { bundled: TEST_SECRET, plain: undefined },
+    { bundled: TEST_SECRET, plain: 'outdated' },
+    { bundled: undefined, plain: TEST_SECRET },
+  ])('prefers STS unless the bundle omits the key %#', async ({ bundled, plain }) => {
+    const token = await signToken({
+      kiloUserId: 'user_123',
+      apiTokenPepper: pepperFor('user_123'),
+      version: KILO_TOKEN_VERSION,
+    });
+    const getBundle = vi.fn(async () => ({
+      status: 'ok',
+      workload: 'kiloclaw',
+      environment: 'production',
+      etag: '"0123456789abcdef"',
+      stale: false,
+      fetchedAt: new Date().toISOString(),
+      secrets: bundled ? { NEXTAUTH_SECRET: { value: bundled, version: 1 } } : {},
+      missing: [],
+    }));
+    const response = await app.request(
+      '/protected/whoami',
+      { headers: { Authorization: `Bearer ${token}` } },
+      {
+        NEXTAUTH_SECRET: plain,
+        STS: { getBundle },
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-kiloclaw-test-broker-key',
+        HYPERDRIVE: { connectionString: 'postgresql://fake' },
+      }
+    );
+    expect(response.status).toBe(200);
+    expect(getBundle).toHaveBeenCalledOnce();
+  });
+
+  it('retries an STS outage instead of accepting a bearer signed by the plain key', async () => {
+    const token = await signToken({
+      kiloUserId: 'user_123',
+      apiTokenPepper: pepperFor('user_123'),
+      version: KILO_TOKEN_VERSION,
+    });
+    const getBundle = vi.fn(async () => ({
+      status: 'unavailable',
+      reason: 'manager_unreachable_no_copy',
+      retryAfterSeconds: 30,
+    }));
+    const response = await app.request(
+      '/protected/whoami',
+      { headers: { Authorization: `Bearer ${token}` } },
+      {
+        NEXTAUTH_SECRET: TEST_SECRET,
+        STS: { getBundle },
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-kiloclaw-test-broker-key',
+        HYPERDRIVE: { connectionString: 'postgresql://fake' },
+      }
+    );
+    expect(getBundle).toHaveBeenCalled();
+    expect(response.status).toBe(503);
+    expect(response.headers.get('retry-after')).toBe('30');
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(downstreamExecutions).toBe(0);
+  });
+
   it('authenticates via Bearer header', async () => {
     const token = await signToken({
       kiloUserId: 'user_123',

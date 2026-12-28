@@ -1718,6 +1718,11 @@
         "majority": "Tromlach",
         "majorityDescription": "Ní bhacann sé an cumasc ach nuair a thuairiscíonn formhór na speisialtóirí fadhb chriticiúil."
       }
+    },
+    "autoResolveFixedThreads": {
+      "title": "Réitigh snáithí athbhreithnithe deisithe",
+      "githubSubtitle": "Nuair a dhearbhaíonn athbhreithniú níos déanaí go bhfuil toradh Kilo níos luaithe deisithe, réitigh an snáithe athbhreithnithe sin. Cuimsíonn sé seo athbhreithniú láimhe a fhoilsítear chuig an PR. Fanann snáithí a bhfuil freagraí orthu, snáithí ó údair eile, agus torthaí gan fianaise chinnte oscailte.",
+      "gitlabSubtitle": "Nuair a dhearbhaíonn athbhreithniú níos déanaí go bhfuil toradh Kilo níos luaithe deisithe, réitigh an snáithe athbhreithnithe sin. Ní réitíonn ach athbhreithnithe uathoibríocha snáithí; fágann athbhreithniú láimhe oscailte iad. Fanann snáithí a bhfuil freagraí orthu, snáithí ó údair eile, agus torthaí gan fianaise chinnte oscailte."
     }
   },
   "securityAgent": {

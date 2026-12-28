@@ -17,6 +17,7 @@ type SupportCardProps = {
   logoSrc?: string;
   isProminent?: boolean;
   legacyApiKey?: boolean;
+  downloadActionVariant?: 'primary' | 'secondary';
 };
 
 function normalizeIdeName(name: string): string {
@@ -43,6 +44,7 @@ export function SupportCard({
   logoSrc,
   isProminent = false,
   legacyApiKey = false,
+  downloadActionVariant = 'primary',
 }: SupportCardProps) {
   const normalizedLastUsed = ideName ? normalizeIdeName(ideName) : null;
   const isKnownIde =
@@ -76,7 +78,7 @@ export function SupportCard({
         <div className="border-muted-foreground/20 space-y-3 border-t pt-4">
           <p className="text-muted-foreground text-sm">{installLead}</p>
           <div className="space-y-2">
-            <Button asChild className="h-9 w-full sm:w-auto">
+            <Button asChild variant={downloadActionVariant} className="h-9 w-full sm:w-auto">
               <Link
                 href="https://kilo.ai/install#desktop-downloads"
                 target="_blank"

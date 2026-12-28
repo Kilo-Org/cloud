@@ -16,6 +16,8 @@ import {
   SANDBOX_V1_SCOPES,
   GATEWAY_CI_BOTS,
   KILO_CI_BOT_PAYER_ORGANIZATION_ID,
+  RETIRED_GATEWAY_CI_BOT_WORKLOADS,
+  UTS_BOT_TOKEN_MINT_WORKLOADS,
   UTS_MINT_DEPLOYMENTS,
   readSandboxV1Allowlist,
   type UtsEnvironment,
@@ -956,7 +958,11 @@ describe('the UTS configs themselves', () => {
     const mint = experimental_readRawConfig({ config: join(repoRoot, MINT_CONFIG) }).rawConfig;
     const production = botTokenPolicies(VarsSchema.parse(mint).vars ?? {}, utsScopeEntry);
     if (production.status !== 'on') throw new Error(`production: ${production.status}`);
-    const ciBotWorkloads = Object.keys(GATEWAY_CI_BOTS) as Array<keyof typeof GATEWAY_CI_BOTS>;
+    const ciBotWorkloads = (
+      Object.keys(GATEWAY_CI_BOTS) as Array<keyof typeof GATEWAY_CI_BOTS>
+    ).filter(
+      workload => !(RETIRED_GATEWAY_CI_BOT_WORKLOADS as readonly string[]).includes(workload)
+    );
     expect(production.policies).toHaveLength(6 + ciBotWorkloads.length);
     expect(production.policies).toEqual(
       expect.arrayContaining([
@@ -1002,6 +1008,9 @@ describe('the UTS configs themselves', () => {
         })),
       ])
     );
+    expect(production.policies.map(policy => policy.workload).sort()).toEqual([
+      ...UTS_BOT_TOKEN_MINT_WORKLOADS,
+    ]);
     const dev = experimental_readRawConfig({ config: join(repoRoot, MINT_DEV_CONFIG) }).rawConfig;
     const devVars = VarsSchema.parse(dev).vars ?? {};
     expect(devVars.BOT_TOKEN_POLICIES).toBe('bundled:development');

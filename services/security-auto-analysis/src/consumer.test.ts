@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { getWorkerDb } from '@kilocode/db/client';
-import type { BundleBinding } from '@kilocode/secrets-client';
+import { SecretUnavailableError, type BundleBinding } from '@kilocode/secrets-client';
 import { UNCONFIRMED_SESSION_REGISTRATION_MESSAGE } from '@kilocode/worker-utils/cloud-agent-next-client';
 import { transitionAnalysisStartLifecycle } from './analysis-start-lifecycle.js';
 import {
@@ -546,8 +546,12 @@ describe('consumeOwnerBatch scheduled lifecycle handoff', () => {
       expect(message.retry).toHaveBeenCalledOnce();
       expect(log).toHaveBeenCalledWith(
         'Failed processing owner queue message',
-        expect.objectContaining({ error: 'owner_processing_failed' })
+        expect.objectContaining({
+          error: 'owner_processing_failed',
+          exception_name: 'Error',
+        })
       );
+      expect(log.mock.calls[0]?.[1]).not.toHaveProperty('error_code');
       expect(JSON.stringify(log.mock.calls)).not.toContain('scheduled-claim-token');
     } finally {
       log.mockRestore();
@@ -1148,6 +1152,134 @@ describe('consumeOwnerBatch claim release', () => {
     expect(startSecurityAnalysis).not.toHaveBeenCalled();
     expect(message.ack).toHaveBeenCalledTimes(1);
     expect(message.retry).not.toHaveBeenCalled();
+  });
+});
+
+describe('consumeOwnerBatch failure telemetry', () => {
+  const queue = 'security-auto-analysis-owner';
+
+  async function captureFailure(error: unknown) {
+    vi.mocked(claimRowsForOwner).mockRejectedValue(error);
+    const log = vi.spyOn(logger, 'error').mockImplementation(() => {});
+    const message = ownerMessage('dispatch-failure-telemetry');
+
+    try {
+      await consumeOwnerBatch({ queue, messages: [message] } as never, scheduledEnv());
+      const call = log.mock.calls.find(
+        ([text]) => text === 'Failed processing owner queue message'
+      );
+      expect(call).toBeDefined();
+      return {
+        payload: call?.[1] as Record<string, unknown>,
+        message,
+        calls: log.mock.calls.map(logCall => [...logCall]),
+      };
+    } finally {
+      log.mockRestore();
+    }
+  }
+
+  it('logs a direct SQLSTATE failure with exception_name and bounded error_code', async () => {
+    const error = Object.assign(
+      new Error('Failed query: bound parameter super-secret-query-parameter'),
+      { name: 'PostgresError', code: '57014' }
+    );
+
+    const { payload, message, calls } = await captureFailure(error);
+
+    expect(payload).toEqual({
+      queue,
+      owner_type: 'user',
+      owner_id: userId,
+      attempts: 1,
+      error: 'owner_processing_failed',
+      exception_name: 'PostgresError',
+      error_code: '57014',
+    });
+    expect(message.ack).not.toHaveBeenCalled();
+    expect(message.retry).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(calls)).not.toContain('super-secret-query-parameter');
+  });
+
+  it('extracts a bounded code from a nested cause without logging either message', async () => {
+    const inner = Object.assign(
+      new Error('inner query failed; bound parameter nested-secret-param'),
+      { name: 'PostgresError', code: '08006' }
+    );
+    const outer = new Error('outer failure; token outer-secret-token', { cause: inner });
+
+    const { payload, calls } = await captureFailure(outer);
+
+    expect(payload).toEqual({
+      queue,
+      owner_type: 'user',
+      owner_id: userId,
+      attempts: 1,
+      error: 'owner_processing_failed',
+      exception_name: 'Error',
+      error_code: '08006',
+    });
+    expect(JSON.stringify(calls)).not.toContain('nested-secret-param');
+    expect(JSON.stringify(calls)).not.toContain('outer-secret-token');
+  });
+
+  it('prefers a bounded SecretUnavailableError reason over its code', async () => {
+    const error = new SecretUnavailableError('missing', {
+      secretName: 'NEXTAUTH_SECRET',
+      code: 'denied',
+    });
+
+    const { payload, calls } = await captureFailure(error);
+
+    expect(payload).toEqual({
+      queue,
+      owner_type: 'user',
+      owner_id: userId,
+      attempts: 1,
+      error: 'owner_processing_failed',
+      exception_name: 'SecretUnavailableError',
+      error_code: 'missing',
+    });
+    expect(JSON.stringify(calls)).not.toContain('NEXTAUTH_SECRET');
+  });
+
+  it('drops unbounded error codes and sanitizes unsafe exception names', async () => {
+    const unsafeCode = 'secret-code-that-must-not-be-logged';
+    const error = Object.assign(new Error('sensitive failure message'), {
+      name: 'Unsafe Name\nwith newline',
+      code: unsafeCode,
+    });
+
+    const { payload, calls } = await captureFailure(error);
+
+    expect(payload).toEqual({
+      queue,
+      owner_type: 'user',
+      owner_id: userId,
+      attempts: 1,
+      error: 'owner_processing_failed',
+      exception_name: 'Error',
+    });
+    expect(payload).not.toHaveProperty('error_code');
+    expect(JSON.stringify(calls)).not.toContain(unsafeCode);
+    expect(JSON.stringify(calls)).not.toContain('sensitive failure message');
+  });
+
+  it('maps non-Error throws to UnknownError without raw values or error_code', async () => {
+    const thrown = 'raw thrown value that must not be logged';
+
+    const { payload, calls } = await captureFailure(thrown);
+
+    expect(payload).toEqual({
+      queue,
+      owner_type: 'user',
+      owner_id: userId,
+      attempts: 1,
+      error: 'owner_processing_failed',
+      exception_name: 'UnknownError',
+    });
+    expect(payload).not.toHaveProperty('error_code');
+    expect(JSON.stringify(calls)).not.toContain('raw thrown value');
   });
 });
 

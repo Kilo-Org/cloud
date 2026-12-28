@@ -4,8 +4,6 @@ import { handleDiscordStream } from './tickets/discord-stream';
 import {
   DISCORD_RUN_STREAM_PATHS,
   KILO_API_AUDIENCE,
-  KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
-  KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   SESSION_INGEST_RUNTIME_TOKEN_PATH,
   UTS_ACCOUNT_IMPORT_PATH,
   UTS_AUTHORITY_READINESS_CHECK_PATH,
@@ -351,21 +349,6 @@ function memoizedAuthorityPorts(
 }
 
 /**
- * The MCP organization pending-interactions scope gate, shared by the browser-session routes
- * and the OAuth service so `/account/browser-sessions/token` enforces the exact same rollout
- * gate as every other token route: the two MCP scopes stay unserved until the STS policy and
- * both receivers are deployed and `UTS_MCP_ORG_PENDING_INTERACTIONS_MODE=on` is enabled.
- */
-function gatedScopes(config: UtsConfig, scopes: ScopeRegistry): ScopeRegistry {
-  if (config.mcpOrgPendingInteractions === true) return scopes;
-  return scope =>
-    scope === KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE ||
-    scope === KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE
-      ? null
-      : scopes(scope);
-}
-
-/**
  * The browser-session routes' deps alone, so a BFF request never builds the whole OAuth,
  * sign-in and exchange dependency graph. The memoized authority ports are built only when an
  * organization-bound statement actually invokes one of them; an account-only route (a session
@@ -395,7 +378,7 @@ function browserSessionDeps(
     ctx,
     ports: lazyPorts,
     sign: options?.signer ?? signerAccess(env, config, ctx),
-    scopes: gatedScopes(config, options?.scopes ?? utsScopeEntry),
+    scopes: options?.scopes ?? utsScopeEntry,
     publish: feedPublisher(env, config, ctx),
     sealKey: async () => {
       const { emailHashKey } = signInConfigFor(env, await secrets(), config);
@@ -986,24 +969,8 @@ async function handleMintRequest(
   }
 
   const secrets = requestSecrets(env, config, ctx);
-  // The MCP organization pending-interactions scopes stay unserved until the STS policy and both
-  // receivers are deployed and `UTS_MCP_ORG_PENDING_INTERACTIONS_MODE=on` is enabled.
-  // The mobile scope is part of every mobile sign-in grant, so its issuance is unconditional: only
-  // the organization-bound grant's liveness route below stays gated.
-  const mobileOrgPendingEnabled = config.mobileOrgPendingInteractions === true;
-  const mcpOrgPendingEnabled = config.mcpOrgPendingInteractions === true;
   let oauth: OAuthService | null = null;
-  const oauthOf = (): OAuthService =>
-    (oauth ??= oauthService(
-      env,
-      ctx,
-      config,
-      {
-        ...mintOf(),
-        scopes: gatedScopes(config, mintOf().scopes),
-      },
-      secrets
-    ));
+  const oauthOf = (): OAuthService => (oauth ??= oauthService(env, ctx, config, mintOf(), secrets));
   // The non-OAuth routes' ports: the same isolate-wide memo the OAuth service reads, without
   // constructing the OAuth service (and its secret deps) for a selected-org current, workflow,
   // sandbox, runtime-handle, preview or work-grant request.
@@ -1173,11 +1140,11 @@ async function handleMintRequest(
     const internal = await handleInternalRequest(request, pathname, {
       bulkRequested: config.accountImportBulkReceiver === true,
       selectedOrganizationMcpCurrent:
-        mcpOrgPendingEnabled && pathname === UTS_SELECTED_ORGANIZATION_MCP_CURRENT_PATH
+        pathname === UTS_SELECTED_ORGANIZATION_MCP_CURRENT_PATH
           ? selectedOrganizationMcpCurrent(env, ctx, lightPorts())
           : undefined,
       selectedOrganizationMobileCurrent:
-        mobileOrgPendingEnabled && pathname === UTS_SELECTED_ORGANIZATION_MOBILE_CURRENT_PATH
+        pathname === UTS_SELECTED_ORGANIZATION_MOBILE_CURRENT_PATH
           ? selectedOrganizationMobileCurrent(env, ctx, lightPorts())
           : undefined,
       bulk:

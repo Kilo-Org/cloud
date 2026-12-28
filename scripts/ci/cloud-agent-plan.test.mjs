@@ -566,6 +566,40 @@ test('Cloud Agent planner command line rejects unknown event and missing next-ch
   }
 });
 
+test('Cloud Agent planner command line returns the full plan for --full and still rejects schedule', () => {
+  const result = spawnSync(process.execPath, [plannerScript, '--full'], {
+    input: '{}',
+    encoding: 'utf8',
+    env: cliEnv({
+      GITHUB_EVENT_NAME: 'push',
+      CLOUD_AGENT_OWN: 'false',
+      CLOUD_AGENT_NEXT_CHANGED: 'false',
+      CLOUD_AGENT_TARGETED_PARTS: '["unit-targeted"]',
+      CLOUD_AGENT_TARGETED_FILES: '["services/cloud-agent-next/test/unit/example.test.ts"]',
+    }),
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const outputs = Object.fromEntries(
+    result.stdout
+      .trim()
+      .split('\n')
+      .map(line => {
+        const index = line.indexOf('=');
+        return [line.slice(0, index), line.slice(index + 1)];
+      })
+  );
+  assert.deepEqual(JSON.parse(outputs.parts), [...CLOUD_AGENT_FULL_PARTS]);
+  assert.deepEqual(JSON.parse(outputs.rows), fullRows);
+  assert.deepEqual(JSON.parse(outputs.targeted_files), []);
+  const unsupported = spawnSync(process.execPath, [plannerScript, '--full'], {
+    input: '{}',
+    encoding: 'utf8',
+    env: cliEnv({ GITHUB_EVENT_NAME: 'schedule' }),
+  });
+  assert.notEqual(unsupported.status, 0);
+  assert.match(unsupported.stderr, /GITHUB_EVENT_NAME/);
+});
+
 test('Cloud Agent planner command line fails closed on invalid own flag and affected JSON', () => {
   for (const value of [undefined, '', 'TRUE', 'yes', '1', ' true ']) {
     const result = spawnSync(process.execPath, [plannerScript], {

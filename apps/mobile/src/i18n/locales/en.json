@@ -1665,6 +1665,11 @@
       "title": "Skip pull requests from bots",
       "subtitle": "Do not run automated reviews on pull requests opened by bots such as Dependabot or Renovate. Turn this off to review bot pull requests too."
     },
+    "autoResolveFixedThreads": {
+      "title": "Resolve fixed review threads",
+      "githubSubtitle": "When a later review confirms an earlier Kilo finding is fixed, resolve that review thread. This includes a manual review that publishes to the pull request. Threads with replies, threads from other authors, and findings without certain evidence stay open.",
+      "gitlabSubtitle": "When a later review confirms an earlier Kilo finding is fixed, resolve that review thread. Only automatic reviews resolve threads; a manual review leaves them open. Threads with replies, threads from other authors, and findings without certain evidence stay open."
+    },
     "repoModels": {
       "title": "Per-repository model",
       "description": "Run some repositories' reviews on a different model, thinking effort, or both.",

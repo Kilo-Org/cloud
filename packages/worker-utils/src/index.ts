@@ -284,7 +284,6 @@ export {
   CODE_REVIEW_ATTEMPT_PROOF_SCOPE,
   CODE_REVIEW_STATUS_CALLBACK_SCOPE,
   deriveCallbackToken,
-  deriveCallbackTokenV2,
   verifyCallbackToken,
 } from './callback-token.js';
 export type { CallbackTokenParams, VerifyCallbackTokenParams } from './callback-token.js';
@@ -416,7 +415,17 @@ export type {
   BoundedStreamReadResult,
 } from './bounded-stream-reader.js';
 
-export { SCRAM_VERIFIER_PATTERN, randomPostgresPassword, scramVerifier } from './postgres-scram.js';
+export {
+  POSTGRES_AUTH_SQLSTATE_PATTERN,
+  SCRAM_VERIFIER_PATTERN,
+  NotScramError,
+  createScramOnlyAuth,
+  postgresErrnoCode,
+  postgresSqlState,
+  randomPostgresPassword,
+  scramVerifier,
+} from './postgres-scram.js';
+export type { ScramGuardableConnection } from './postgres-scram.js';
 
 export {
   CALLBACK_CAPABILITY_EXPIRY_HEADER,

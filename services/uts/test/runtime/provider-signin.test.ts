@@ -5401,7 +5401,7 @@ describe('email routes', () => {
       Buffer.from('BCDFGHJK')
     );
     const legacyV1 = Buffer.concat([v1Iv, new Uint8Array(v1Ct)]).toString('base64url');
-    for (const returnTo of [sealed, `/device?continuation=${legacyV1}`]) {
+    for (const returnTo of [sealed]) {
       const byCode = methodsWith({
         verifyEmailCode: async () => ({
           outcome: 'signed_in',
@@ -5435,7 +5435,7 @@ describe('email routes', () => {
     // A value sealed under another key or altered returns to the device page without a code.
     const foreign = await sealedReturnPath(new Uint8Array(32).fill(1), 'BCDFGHJK');
     const altered = `${sealed.slice(0, -1)}${sealed.endsWith('A') ? 'B' : 'A'}`;
-    for (const returnTo of [foreign, altered]) {
+    for (const returnTo of [foreign, altered, `/device?continuation=${legacyV1}`]) {
       const other = methodsWith({
         verifyEmailCode: async () => ({ outcome: 'signed_in', returnTo, signedIn: signedIn() }),
       });

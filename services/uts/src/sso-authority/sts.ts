@@ -175,7 +175,7 @@ async function readWebAnswer(
 export const SSO_DOMAIN_SET_FRESH_MS = 60_000;
 /** Stale-while-revalidate window so a brief Web outage does not 503 non-SSO personal users. */
 export const SSO_DOMAIN_SET_STALE_MS = 5 * 60_000;
-/** Minimum interval between background stale-window refresh attempts in one isolate. */
+/** Minimum interval between domain-set refresh attempts in one isolate. */
 export const SSO_DOMAIN_SET_REFRESH_BACKOFF_MS = 10_000;
 /** Response byte cap sized for `UTS_SSO_MAX_CACHED_DOMAINS` (10,000 × 253-char domains + JSON). */
 const SSO_DOMAIN_SET_RESPONSE_MAX_BYTES = 3 * 1024 * 1024;
@@ -239,11 +239,14 @@ async function lookupCachedSsoDomainSet(
   options?: { signal?: AbortSignal; timeoutMs?: number }
 ): Promise<ReadonlySet<string> | null> {
   const now = Date.now();
+  const canAttemptRefresh =
+    lastDomainSetRefreshAttemptAt === 0 ||
+    now - lastDomainSetRefreshAttemptAt >= SSO_DOMAIN_SET_REFRESH_BACKOFF_MS;
   if (domainSetCache !== null) {
     const age = now - domainSetCache.fetchedAt;
     if (age < SSO_DOMAIN_SET_FRESH_MS) return domainSetCache.domains;
     if (age < SSO_DOMAIN_SET_STALE_MS) {
-      if (now - lastDomainSetRefreshAttemptAt >= SSO_DOMAIN_SET_REFRESH_BACKOFF_MS) {
+      if (canAttemptRefresh) {
         lastDomainSetRefreshAttemptAt = now;
         context.waitUntil(
           fetchSsoDomainSet(binding, config, context, brokerProof).catch(() => null)
@@ -252,6 +255,8 @@ async function lookupCachedSsoDomainSet(
       return domainSetCache.domains;
     }
   }
+  if (!canAttemptRefresh) return null;
+  lastDomainSetRefreshAttemptAt = now;
   return fetchSsoDomainSet(binding, config, context, brokerProof, options);
 }
 

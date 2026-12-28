@@ -1319,9 +1319,11 @@ describe('tools/call search', () => {
       expect(payload.results.map(hit => hit.path)).toContain('organizations.list');
       expect(payload.results.map(hit => hit.path)).not.toContain('teams.create');
       expect(semanticCandidates).not.toHaveBeenCalled();
-      expect(warn).toHaveBeenCalledWith(
-        '[kilo-mcp] search allowance spent for this account; answering without semantic search'
-      );
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(String(warn.mock.calls[0]![0]))).toEqual({
+        event: 'kilo_mcp_search_allowance_exhausted',
+        reason: 'allowance_spent',
+      });
       // The warning names no account.
       for (const call of warn.mock.calls) {
         expect(String(call[0])).not.toContain('user-1');
@@ -1365,9 +1367,70 @@ describe('tools/call search', () => {
       // The semantic stage is skipped when the allowance check fails, and the
       // search still answers.
       expect(semanticCandidates).not.toHaveBeenCalled();
-      expect(warn).toHaveBeenCalledWith(
-        '[kilo-mcp] search allowance check failed; answering without semantic search: rate limit binding unavailable'
-      );
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(String(warn.mock.calls[0]![0]))).toEqual({
+        event: 'kilo_mcp_search_allowance_failed',
+        errorClass: 'error',
+      });
+      expect(String(warn.mock.calls[0]![0])).not.toContain('rate limit binding unavailable');
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('bounds search allowance failure logs across raw messages and error kinds', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const failures: unknown[] = [
+        new Error('rate limit binding unavailable for user-1'),
+        new Error('x'.repeat(500)),
+        Object.assign(new Error('custom'), { name: 'UniqueRuntimeFailureName' }),
+        'raw thrown value for user-1',
+      ];
+      for (const [index, failure] of failures.entries()) {
+        const semanticCandidates = vi.fn(async () => [{ path: 'teams.create', score: 0.9 }]);
+        const handler = createMcpHandler({
+          catalog: testCatalog,
+          webBaseUrl: 'https://app.kilo.ai',
+          semanticCandidates,
+          searchAllowance: {
+            limit: async () => {
+              throw failure;
+            },
+          },
+        });
+        const response = await rpc(
+          handler,
+          {
+            jsonrpc: '2.0',
+            id: 100 + index,
+            method: 'tools/call',
+            params: { name: 'search', arguments: { query: 'organizations list' } },
+          },
+          AUTH
+        );
+        const json = (await response.json()) as {
+          result?: { content: Array<{ text: string }> };
+        };
+        const payload = JSON.parse(json.result!.content[0]!.text) as {
+          results: Array<{ path: string }>;
+        };
+        // The catalog fallback still answers, and the semantic stage is skipped.
+        expect(payload.results.map(hit => hit.path)).toContain('organizations.list');
+        expect(payload.results.map(hit => hit.path)).not.toContain('teams.create');
+        expect(semanticCandidates).not.toHaveBeenCalled();
+      }
+      const logs = warn.mock.calls.map(call => String(call[0]));
+      expect(logs.every(log => !log.includes('user-1'))).toBe(true);
+      expect(logs.every(log => !log.includes('rate limit binding unavailable'))).toBe(true);
+      expect(logs.every(log => !log.includes('UniqueRuntimeFailureName'))).toBe(true);
+      expect(logs.every(log => !log.includes('raw thrown value'))).toBe(true);
+      expect(logs.map(log => JSON.parse(log))).toEqual([
+        { event: 'kilo_mcp_search_allowance_failed', errorClass: 'error' },
+        { event: 'kilo_mcp_search_allowance_failed', errorClass: 'error' },
+        { event: 'kilo_mcp_search_allowance_failed', errorClass: 'unknown' },
+        { event: 'kilo_mcp_search_allowance_failed', errorClass: 'non_error' },
+      ]);
     } finally {
       warn.mockRestore();
     }
@@ -3776,24 +3839,21 @@ describe('MCP 2025-11-25 conformance, metadata, scope step-up, and trace propaga
       resolveUtsStepUpScope(
         'organizations.cloudAgentNext.getPendingInteractions',
         { organizationId: orgId, cloudAgentSessionId: 'ses-1' },
-        orgReadAuth,
-        true
+        orgReadAuth
       )
     ).toBe('kilo-mcp:cloud-agent.pending-interactions.read');
     expect(
       resolveUtsStepUpScope(
         'organizations.cloudAgentNext.getPendingInteractions',
         JSON.stringify({ organizationId: orgId, cloudAgentSessionId: 'ses-1' }),
-        orgReadAuth,
-        true
+        orgReadAuth
       )
     ).toBe('kilo-mcp:cloud-agent.pending-interactions.read');
     expect(
       resolveUtsStepUpScope(
         'organizations.cloudAgentNext.getPendingInteractions',
         { organizationId: otherOrgId, cloudAgentSessionId: 'ses-1' },
-        orgReadAuth,
-        true
+        orgReadAuth
       )
     ).toBeNull();
     // Personal read caller passing stringified JSON naming an org gets null (matches enforcement).
@@ -3801,17 +3861,14 @@ describe('MCP 2025-11-25 conformance, metadata, scope step-up, and trace propaga
       resolveUtsStepUpScope(
         'organizations.cloudAgentNext.getPendingInteractions',
         JSON.stringify({ organizationId: orgId, cloudAgentSessionId: 'ses-1' }),
-        utsAuth,
-        false
+        utsAuth
       )
     ).toBeNull();
     for (const path of ['models.list', 'models.preferred', 'models.providerNames']) {
-      expect(resolveUtsStepUpScope(path, undefined, orgReadAuth, true)).toBe(
-        'kilo-mcp:catalog.invoke'
-      );
+      expect(resolveUtsStepUpScope(path, undefined, orgReadAuth)).toBe('kilo-mcp:catalog.invoke');
     }
-    expect(resolveUtsStepUpScope('admin.users.list', undefined, orgReadAuth, true)).toBeNull();
-    expect(resolveUtsStepUpScope('does.not.exist', undefined, orgReadAuth, true)).toBeNull();
+    expect(resolveUtsStepUpScope('admin.users.list', undefined, orgReadAuth)).toBeNull();
+    expect(resolveUtsStepUpScope('does.not.exist', undefined, orgReadAuth)).toBeNull();
   });
 
   it('forwards valid SEP-414 traceparent/tracestate from params._meta upstream and ignores invalid ones', async () => {

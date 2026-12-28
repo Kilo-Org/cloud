@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { describe, expect, it } from 'vitest';
@@ -408,6 +409,79 @@ describe('identityStoreAttestations', () => {
     );
     expect(conflict).toMatch(/"state"\s*=\s*'verifying'/i);
     expect(conflict).toMatch(/claimed_at"?\s*<=\s*now\(\)\s*-\s*interval\s*'15 seconds'/i);
+  });
+
+  it('keeps claim lease cutoffs and decision clauses aligned with the trigger guard', async () => {
+    const { statements, updates, store } = fakeStore({
+      claimSequence: [
+        [{ outcome: 'busy', recheck: true, accountId: null, publicKey: null, signCount: null }],
+        [{ outcome: 'attested' }],
+      ],
+      updateRows: [{ codeHash: new Uint8Array([1]) }],
+    });
+    await identityStoreAttestations(store).claim(
+      claimInput({ proof: { type: 'app_attest_assertion', keyId: KEY_ID } })
+    );
+    await identityStoreAttestations(store).settle({
+      environment: 'production',
+      codeHash: new Uint8Array([1]),
+      claimId: 'claim',
+      result: { kind: 'released' },
+    });
+
+    const migration = readFileSync(
+      new URL('../../drizzle/0037_slice12_cleanup.sql', import.meta.url).pathname,
+      'utf8'
+    );
+    const triggerStart = migration.indexOf(
+      'CREATE OR REPLACE FUNCTION uts.guard_attestation_claim()'
+    );
+    const trigger = migration.slice(triggerStart, migration.indexOf('$$;', triggerStart));
+    const leaseIntervals = (text: string) =>
+      [...text.matchAll(/now\(\)\s*-\s*interval\s*'([^']+)'/gi)].map(match => match[1]);
+    const triggerLeases = leaseIntervals(trigger);
+    expect(triggerLeases).toHaveLength(2);
+    expect(new Set(triggerLeases).size).toBe(1);
+
+    const claimSql = statements[0]!;
+    const decisionSql = statements[1]!;
+    expect(claimSql).toMatch(/with locked_code/i);
+    expect(leaseIntervals(claimSql)).toEqual([triggerLeases[0], triggerLeases[0]]);
+    expect(leaseIntervals(decisionSql)).toEqual([triggerLeases[0]]);
+    expect(leaseIntervals(updates[0]!.set.claimedAt!)).toEqual([triggerLeases[0]]);
+
+    const matchClause = (text: string) => {
+      const match = text.match(/c\.expires_at > now\(\)[\s\S]*?c\.dpop_jkt = \$\d+/i);
+      return match?.[0].replace(/\s+/g, ' ').replace(/\$\d+/g, '$?').trim();
+    };
+    expect(matchClause(claimSql)).toBeDefined();
+    expect(matchClause(decisionSql)).toBe(matchClause(claimSql));
+
+    const decisionClauses = [
+      /when not b\.code_found then 'invalid_grant'/i,
+      /when not b\.matches then\s+case when b\.code_status = 'consumed' then 'reused' else 'invalid_grant' end/i,
+      /when b\.claim_state in \('attested', 'exempt'\) then 'attested'/i,
+      /when b\.claim_state = 'refused' then 'refused'/i,
+      /when b\.code_status = 'consumed' then 'invalid_grant'/i,
+      /when b\.busy then 'busy'/i,
+      /when \$\?::text is null then 'proof_required'/i,
+    ];
+    const decisionPrefix = (text: string) => {
+      const start = text.search(/when not b\.code_found/i);
+      const end = /when \$\d+::text is null then 'proof_required'/i.exec(text);
+      expect(start).toBeGreaterThanOrEqual(0);
+      expect(end).not.toBeNull();
+      return text
+        .slice(start, end!.index + end![0].length)
+        .replace(/\s+/g, ' ')
+        .replace(/\$\d+/g, '$?')
+        .trim();
+    };
+    expect(decisionPrefix(decisionSql)).toBe(decisionPrefix(claimSql));
+    const prefix = decisionPrefix(decisionSql);
+    const positions = decisionClauses.map(clause => prefix.search(clause));
+    expect(positions.every(position => position >= 0)).toBe(true);
+    expect([...positions].sort((left, right) => left - right)).toEqual(positions);
   });
 
   it.each([

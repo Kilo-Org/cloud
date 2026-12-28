@@ -2,6 +2,8 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse as parseYaml } from 'yaml';
+import policyPresets from '../../src/policy/presets.json';
+import { resolvePolicyPreset } from '../../src/policy/resolve-cloudflare-catalog.mjs';
 
 export const serviceRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 export const repoRoot = join(serviceRoot, '..', '..');
@@ -58,8 +60,9 @@ export function shippedPolicySources(): Record<string, string> {
 
 /** Every policy file as parsed YAML, before schema validation. */
 export function shippedPolicyDocuments(): Array<{ file: string; document: unknown }> {
-  return Object.entries(shippedPolicySources()).map(([file, source]) => ({
-    file,
-    document: parseYaml(source) as unknown,
-  }));
+  return Object.entries(shippedPolicySources()).map(([file, source]) => {
+    const document = parseYaml(source) as unknown;
+    resolvePolicyPreset(document, policyPresets);
+    return { file, document };
+  });
 }

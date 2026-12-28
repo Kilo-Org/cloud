@@ -18,7 +18,11 @@ import {
 } from '../constants';
 import { sha256Base64Url } from '../crypto/hash';
 import { deployGrantSnapshotKey } from '../deploy-tokens/grant-coverage';
-import { resolveCloudflareCatalogReferences } from './resolve-cloudflare-catalog.mjs';
+import {
+  resolveCloudflareCatalogReferences,
+  resolvePolicyPreset,
+} from './resolve-cloudflare-catalog.mjs';
+import policyPresets from './presets.json';
 import {
   BOUNCER_PLAN_WORKLOAD,
   CLOUDFLARE_DEPLOY_GRANT,
@@ -345,6 +349,7 @@ export function parsePolicySources(sources: Record<string, string>): Record<stri
   for (const [file, source] of Object.entries(sources)) {
     try {
       const document = parse(source) as unknown;
+      resolvePolicyPreset(document, policyPresets);
       resolveCloudflareCatalogReferences(document, {
         permissionGroups: CLOUDFLARE_DEPLOY_PERMISSION_GROUPS,
         productionZones: CLOUDFLARE_PRODUCTION_ZONES,

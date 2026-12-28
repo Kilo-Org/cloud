@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
+import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { IdentityVerifier, type VerifyOutcome } from '../../src/identity/verify';
 import { policyIndex } from '../../src/policy';
 import { loadPolicies } from '../../src/policy/load';
+import policyPresets from '../../src/policy/presets.json';
 import {
   INFRA_PLAN_POLICIES,
   cloudflareDeployGrant,
@@ -25,6 +27,58 @@ const SOURCES: Record<string, string> = {
   'ci-infra-bouncer-apply': ciInfraBouncerApply,
   'ci-infra-bouncer-drift': ciInfraBouncerDrift,
 };
+
+type MutableGrant = Record<string, unknown> & {
+  grant?: string;
+  permissionGroups?: unknown[];
+  repositories?: string[];
+  permissions?: Record<string, string>;
+  installation?: string;
+  maxPerHour?: number;
+  maxPerRun?: number;
+};
+type MutablePolicyDocument = Record<string, unknown> & {
+  workload?: string;
+  identity?: Record<string, unknown>;
+  dynamic?: MutableGrant[];
+  localOnlySecrets?: string[];
+  secrets?: string[];
+};
+
+const BOUNCER_PRESET = policyPresets['bouncer-infra-read'];
+
+function grantOf(document: MutablePolicyDocument, grant: string): MutableGrant {
+  const found = document.dynamic?.find(entry => entry.grant === grant);
+  if (found === undefined) throw new Error(`missing ${grant} grant`);
+  return found;
+}
+
+/**
+ * Expands the shared bouncer preset inline so tests can mutate individual grant fields while
+ * keeping the strict schema and pin checks as the rejection reasons.
+ */
+function inlinePresetSource(
+  workload: (typeof INFRA_PLAN_POLICIES)[number]['workload'],
+  mutate?: (document: MutablePolicyDocument) => void
+): string {
+  const source = SOURCES[workload];
+  if (source === undefined) throw new Error(`missing ${workload}`);
+  const document = parseYaml(source) as MutablePolicyDocument;
+  if (document.preset !== undefined) {
+    const permissionSet = document.cloudflarePermissionSet;
+    delete document.preset;
+    delete document.cloudflarePermissionSet;
+    document.localOnlySecrets = [...BOUNCER_PRESET.localOnlySecrets];
+    document.dynamic = BOUNCER_PRESET.dynamic.map(entry => {
+      const copy = JSON.parse(JSON.stringify(entry)) as MutableGrant;
+      if (copy.grant !== 'cloudflare-deploy') return copy;
+      const { grant, ...rest } = copy;
+      return permissionSet === undefined ? { grant, ...rest } : { grant, permissionSet, ...rest };
+    });
+  }
+  mutate?.(document);
+  return stringifyYaml(document);
+}
 
 /** The manual and the daily bouncer plan read the same roots, so both grants are equal. */
 const BOUNCER_READ_GRANT = {
@@ -158,7 +212,7 @@ describe('shipped infra plan policies', () => {
     }
   );
 
-  it.each(['ci-infra-bouncer-apply', 'ci-infra-bouncer-drift'])(
+  it.each(['ci-infra-bouncer-apply', 'ci-infra-bouncer-drift'] as const)(
     '%s grants only the read-only GitHub inventory and rejects changes to its scope',
     workload => {
       const policy = policyIndex.get(PRODUCTION, workload);
@@ -181,22 +235,42 @@ describe('shipped infra plan policies', () => {
         maxPerHour: 6,
         maxPerRun: 1,
       });
+      const mutations: Record<string, (document: MutablePolicyDocument) => void> = {
+        repository: document => {
+          grantOf(document, 'github-app-token').repositories?.push('Kilo-Org/other');
+        },
+        write: document => {
+          const permissions = grantOf(document, 'github-app-token').permissions;
+          if (permissions === undefined) throw new Error('missing permissions');
+          permissions.administration = 'write';
+        },
+        installation: document => {
+          grantOf(document, 'github-app-token').installation = 'kilo-maintainer';
+        },
+        extraPermission: document => {
+          const permissions = grantOf(document, 'github-app-token').permissions;
+          if (permissions === undefined) throw new Error('missing permissions');
+          permissions.contents = 'read';
+        },
+        hourlyLimit: document => {
+          grantOf(document, 'github-app-token').maxPerHour = 7;
+        },
+        runLimit: document => {
+          grantOf(document, 'github-app-token').maxPerRun = 2;
+        },
+        missing: document => {
+          document.dynamic = document.dynamic?.filter(entry => entry.grant !== 'github-app-token');
+        },
+      };
+      for (const [label, mutate] of Object.entries(mutations)) {
+        expect(
+          () => loadPolicies({ [`${workload}.yaml`]: inlinePresetSource(workload, mutate) }),
+          label
+        ).toThrow(/infra plan policy must match/);
+      }
       for (const [label, changed] of Object.entries({
-        repository: source.replace(
-          '      - Kilo-Org/cloud',
-          '      - Kilo-Org/cloud\n      - Kilo-Org/other'
-        ),
-        write: source.replace('administration: read', 'administration: write'),
-        installation: source.replace('kilo-infra-github', 'kilo-maintainer'),
         event: source.replace(/ {2}events: .*/, '  events: [push]'),
         environment: source.replace(/ {2}environment: .*/, '  environment: staging'),
-        extraPermission: source.replace('members: read', 'members: read\n      contents: read'),
-        hourlyLimit: source.replace(
-          /(grant: github-app-token[\s\S]*?)maxPerHour: 6/,
-          '$1maxPerHour: 7'
-        ),
-        runLimit: source.replace('maxPerRun: 1', 'maxPerRun: 2'),
-        missing: source.replace(/ {2}- grant: github-app-token[\s\S]+$/, ''),
       })) {
         expect(changed, label).not.toBe(source);
         expect(() => loadPolicies({ [`${workload}.yaml`]: changed }), label).toThrow(
@@ -206,12 +280,14 @@ describe('shipped infra plan policies', () => {
     }
   );
 
-  it.each(['ci-infra-bouncer-apply', 'ci-infra-bouncer-drift'])(
+  it.each(['ci-infra-bouncer-apply', 'ci-infra-bouncer-drift'] as const)(
     '%s rejects a pinned github-app-token grant whose maxPerRun is omitted',
     workload => {
       const source = SOURCES[workload];
       if (source === undefined) throw new Error(`missing bouncer source`);
-      const changed = source.replace(/\n {4}maxPerRun: 1/, '');
+      const changed = inlinePresetSource(workload, document => {
+        delete grantOf(document, 'github-app-token').maxPerRun;
+      });
       expect(changed).not.toBe(source);
       expect(() => loadPolicies({ [`${workload}.yaml`]: changed })).toThrow(
         /infra plan policy must match/
@@ -220,12 +296,10 @@ describe('shipped infra plan policies', () => {
   );
 
   it('refuses the inventory installation on other GitHub workflows', () => {
-    const source = ciInfraBouncerApply
-      .replace('workload: ci-infra-bouncer-apply', 'workload: ci-other')
-      .replace(
-        / {2}- grant: cloudflare-deploy[\s\S]*? {2}- grant: github-app-token/,
-        '  - grant: github-app-token'
-      );
+    const source = inlinePresetSource('ci-infra-bouncer-apply', document => {
+      document.workload = 'ci-other';
+      document.dynamic = document.dynamic?.filter(entry => entry.grant !== 'cloudflare-deploy');
+    });
     expect(() => loadPolicies({ 'ci-other.yaml': source })).toThrow(
       /requires a pinned bouncer infra plan/
     );
@@ -240,7 +314,9 @@ describe('shipped infra plan policies', () => {
       ['secrets', [...shared, 'EXTRA_SECRET']],
       ['localOnlySecrets', [...workload.localOnlySecrets, 'EXTRA_SECRET']],
     ] as const) {
-      const extra = `${withoutList(source, field)}${field}: [${names.join(', ')}]\n`;
+      const extra = inlinePresetSource(workload.workload, document => {
+        document[field] = [...names];
+      });
       expect(() => loadPolicies({ [`${workload.workload}.yaml`]: extra }), field).toThrow(
         /infra plan policy must match/
       );
@@ -252,17 +328,25 @@ describe('shipped infra plan policies', () => {
     workload => {
       const source = SOURCES[workload.workload];
       if (source === undefined) throw new Error(`missing source for ${workload.workload}`);
-      const withoutGrant = source.replace(/^dynamic:\n(?: .*\n)+/m, '');
+      const withoutGrant = inlinePresetSource(workload.workload, document => {
+        delete document.dynamic;
+      });
       expect(withoutGrant).not.toBe(source);
-      const extraEvent = withoutGrant.replace(
-        / {2}events: \[[^\]]*\]/,
-        `  events: [${[...workload.events, 'push'].join(', ')}]`
-      );
+      const extraEvent = inlinePresetSource(workload.workload, document => {
+        delete document.dynamic;
+        const identity = document.identity;
+        if (identity === undefined) throw new Error(`missing identity for ${workload.workload}`);
+        identity.events = [...workload.events, 'push'];
+      });
       expect(extraEvent).not.toBe(withoutGrant);
       // The cloud policy holds no key, so a new one stands in for the moved key.
       const names = [...workload.localOnlySecrets, ...workload.secrets];
       const keys = names.length === 0 ? ['EXTRA_SECRET'] : [...new Set<string>(names)];
-      const sharedKeys = `${withoutList(withoutList(withoutGrant, 'secrets'), 'localOnlySecrets')}secrets: [${keys.join(', ')}]\n`;
+      const sharedKeys = inlinePresetSource(workload.workload, document => {
+        delete document.dynamic;
+        delete document.localOnlySecrets;
+        document.secrets = keys;
+      });
       for (const [name, mutated] of Object.entries({ withoutGrant, extraEvent, sharedKeys })) {
         expect(() => loadPolicies({ [`${workload.workload}.yaml`]: mutated }), name).toThrow(
           /infra plan policy must match/
@@ -292,11 +376,10 @@ describe('shipped infra plan policies', () => {
     expect(policy?.localOnlySecrets).toEqual(keys);
   });
 
-  it.each(['ci-infra-bouncer-apply', 'ci-infra-bouncer-drift'])(
+  it.each(['ci-infra-bouncer-apply', 'ci-infra-bouncer-drift'] as const)(
     '%s refuses a bouncer key that could fall back to /shared',
     workload => {
-      const source = SOURCES[workload];
-      if (source === undefined) throw new Error('missing bouncer source');
+      const source = inlinePresetSource(workload);
       const names = policyIndex.get(PRODUCTION, workload)?.secrets ?? [];
       const shared = `${withoutList(withoutList(source, 'secrets'), 'localOnlySecrets')}secrets: [${names.join(', ')}]\n`;
       expect(names).toContain('BOUNCER_INFRA_AXIOM_TOKEN');
@@ -319,12 +402,15 @@ describe('shipped infra plan policies', () => {
   it('refuses a write group in a pinned infra plan policy on kilo-sts.dev', () => {
     const source = SOURCES['ci-infra-bouncer-apply'];
     if (source === undefined) throw new Error('missing bouncer source');
-    const withWrite = source.replace(
-      `      - accessAppsAndPoliciesRead`,
-      `      - id: 28f4b596e7d643029c524985477ae49a
-        name: Workers Routes Write
-        scope: zone`
-    );
+    const withWrite = inlinePresetSource('ci-infra-bouncer-apply', document => {
+      const grant = grantOf(document, 'cloudflare-deploy');
+      if (grant.permissionGroups === undefined) throw new Error('missing permission groups');
+      grant.permissionGroups[0] = {
+        id: '28f4b596e7d643029c524985477ae49a',
+        name: 'Workers Routes Write',
+        scope: 'zone',
+      };
+    });
     expect(withWrite).not.toBe(source);
     expect(() => loadPolicies({ 'ci-infra-bouncer-apply.yaml': withWrite })).toThrow(
       /infra plan policy must match/
@@ -334,7 +420,9 @@ describe('shipped infra plan policies', () => {
   it.each(INFRA_PLAN_POLICIES)('$workload loader refuses raised grant limits', workload => {
     const source = SOURCES[workload.workload];
     if (source === undefined) throw new Error(`missing source for ${workload.workload}`);
-    const raised = source.replace(/ {4}maxPerHour: \d+/, '    maxPerHour: 7');
+    const raised = inlinePresetSource(workload.workload, document => {
+      grantOf(document, 'cloudflare-deploy').maxPerHour = 7;
+    });
     expect(raised).not.toBe(source);
     expect(() => loadPolicies({ [`${workload.workload}.yaml`]: raised })).toThrow(
       /infra plan policy must match/
@@ -346,37 +434,45 @@ describe('shipped infra plan policies', () => {
     workload => {
       const source = SOURCES[workload.workload];
       if (source === undefined) throw new Error(`missing source for ${workload.workload}`);
-      const cases: [string, string, RegExp][] = [
+      const cases: [string, (document: MutablePolicyDocument) => void, RegExp][] = [
         [
           'scriptTags',
-          source.replace(/ {4}intendedRoutes: \[\]/, '    intendedRoutes: []\n    scriptTags: {}'),
+          document => {
+            grantOf(document, 'cloudflare-deploy').scriptTags = {};
+          },
           /infra plan policy must match/,
         ],
         [
           'maxPerRun',
-          source.replace(/ {4}maxPerHour: \d+/, '    maxPerHour: 6\n    maxPerRun: 2'),
+          document => {
+            grantOf(document, 'cloudflare-deploy').maxPerRun = 2;
+          },
           /infra plan policy must match/,
         ],
         [
           'a route',
-          source.replace(
-            / {4}intendedRoutes: \[\]/,
-            '    intendedRoutes:\n      - "example.com/*"'
-          ),
+          document => {
+            grantOf(document, 'cloudflare-deploy').intendedRoutes = ['example.com/*'];
+          },
           /infra plan policy must match/,
         ],
         [
           'a script',
-          source.replace(/ {4}intendedScripts: \[\]/, '    intendedScripts:\n      - "fixture"'),
+          document => {
+            grantOf(document, 'cloudflare-deploy').intendedScripts = ['fixture'];
+          },
           /infra plan policy must match/,
         ],
         [
           'an unknown key',
-          source.replace(/ {4}maxPerHour: \d+/, '    maxPerHour: 6\n    futureField: true'),
+          document => {
+            grantOf(document, 'cloudflare-deploy').futureField = true;
+          },
           /infra plan policy must match|Unrecognized key/,
         ],
       ];
-      for (const [name, mutated, error] of cases) {
+      for (const [name, mutate, error] of cases) {
+        const mutated = inlinePresetSource(workload.workload, mutate);
         expect(mutated, name).not.toBe(source);
         expect(() => loadPolicies({ [`${workload.workload}.yaml`]: mutated }), name).toThrow(error);
       }
@@ -396,6 +492,40 @@ describe('shipped infra plan policies', () => {
       ),
     };
     expect(isPinnedInfraPlanPolicy(mutated, policy.identity)).toBe(false);
+  });
+
+  it.each(['ci-infra-bouncer-apply', 'ci-infra-bouncer-drift'])(
+    '%s shares the read-only preset with its own permission set',
+    workload => {
+      const source = SOURCES[workload];
+      if (source === undefined) throw new Error(`missing ${workload}`);
+      const document = parseYaml(source) as Record<string, unknown>;
+      expect(document.preset).toBe('bouncer-infra-read');
+      expect(document.cloudflarePermissionSet).toBe(
+        workload === 'ci-infra-bouncer-apply' ? 'bouncer-infra-read' : 'bouncer-drift-read'
+      );
+      expect(document).not.toHaveProperty('localOnlySecrets');
+      expect(document).not.toHaveProperty('dynamic');
+      expect(() => loadPolicies({ [`${workload}.yaml`]: source })).not.toThrow();
+    }
+  );
+
+  it('rejects unknown presets and conflicting inline declarations closed', () => {
+    const source = SOURCES['ci-infra-bouncer-apply'];
+    if (source === undefined) throw new Error('missing bouncer apply source');
+    const unknownPreset = source.replace('preset: bouncer-infra-read', 'preset: bouncer-unknown');
+    expect(unknownPreset).not.toBe(source);
+    expect(() => loadPolicies({ 'ci-infra-bouncer-apply.yaml': unknownPreset })).toThrow(
+      /Unrecognized key/
+    );
+    const conflicting = source.replace(
+      'preset: bouncer-infra-read\n',
+      'preset: bouncer-infra-read\nlocalOnlySecrets: [EXTRA_SECRET]\n'
+    );
+    expect(conflicting).not.toBe(source);
+    expect(() => loadPolicies({ 'ci-infra-bouncer-apply.yaml': conflicting })).toThrow(
+      /Unrecognized key/
+    );
   });
 
   it('grants no infra plan policy a Write or Edit permission group', () => {

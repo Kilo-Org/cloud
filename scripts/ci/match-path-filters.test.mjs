@@ -819,9 +819,44 @@ test('the UTS migration gate filter matches migration inputs and not other UTS f
     eventName: 'push',
   });
   assert.deepEqual(suites(reused), []);
+  // A file in a brand-new top-level directory under services/uts does not
+  // select the gate, but it selects the identity-store rows, whose db suite
+  // carries the top-level directory guard
+  // (services/uts/test/db/top-level-directories.test.ts). The guard therefore
+  // runs on the change that adds the directory, in this run, not on a later
+  // unrelated one.
+  for (const file of ['services/uts/seeds/0001.sql', 'services/uts/docs/x.md']) {
+    const out = selects([file]);
+    assert.equal(out.uts_migration_gate, 'false', file);
+    assert.deepEqual(suites(out), noGate, file);
+  }
 });
 
 test('the UTS migration gate filter covers the production migration input patterns', () => {
+  // The production pattern sources are pinned verbatim: widening, narrowing,
+  // adding or removing one fails here until this list and the gate filter
+  // are updated together, so the two definitions cannot drift apart.
+  assert.deepEqual(
+    MIGRATION_INPUT_PATTERNS.map(pattern => pattern.source),
+    [
+      '^services\\/uts\\/migrations\\/',
+      '^services\\/uts\\/drizzle\\/',
+      '^services\\/uts\\/scripts\\/',
+      '^services\\/uts\\/production-migration-target\\.json$',
+      '^services\\/uts\\/drizzle\\.config',
+      '^services\\/uts\\/package\\.json$',
+      '^packages\\/sts-contracts\\/',
+      '^package\\.json$',
+      '^pnpm-workspace\\.yaml$',
+      '^patches\\/',
+      '^\\.github\\/workflows\\/ci\\.yml$',
+      '^\\.github\\/workflows\\/uts-production-migrations\\.yml$',
+      '^\\.github\\/actions\\/sts-db-lease\\/',
+      '^scripts\\/ci\\/check-uts-migrations-needed\\.mjs$',
+      '^pnpm-lock\\.yaml$',
+      '^\\.nvmrc$',
+    ]
+  );
   const patterns = loadFilters().uts_migration_gate;
   // Generated candidate paths: several per production pattern, including the
   // edges where a regex and a glob can disagree (nested paths, and the
@@ -875,15 +910,11 @@ test('every file under the UTS migration directories selects the migration gate'
   const patterns = loadFilters().uts_migration_gate;
   const repoRoot = new URL('../../', import.meta.url);
   const utsRoot = new URL('services/uts/', repoRoot);
-  // A new top-level directory under services/uts (for example a second
-  // migrations directory) must fail here until the gate filter is reviewed.
-  // Generated trees (node_modules, tool state) are not source directories.
-  const dirs = readdirSync(utsRoot, { withFileTypes: true })
-    .filter(entry => entry.isDirectory())
-    .map(entry => entry.name)
-    .filter(name => name !== 'node_modules' && !name.startsWith('.'))
-    .sort();
-  assert.deepEqual(dirs, ['drizzle', 'migrations', 'scripts', 'src', 'test']);
+  // The set of top-level directories itself is pinned by
+  // services/uts/test/db/top-level-directories.test.ts, which runs in the
+  // uts-postgres rows selected for every services/uts change; this suite
+  // runs only for wiring changes, so pinning the set here would fail a later
+  // unrelated run instead of the run that adds the directory.
   for (const dir of ['migrations', 'drizzle', 'scripts']) {
     const files = readdirSync(new URL(`${dir}/`, utsRoot), {
       recursive: true,

@@ -576,7 +576,15 @@ export function CustomLlmsContent() {
           if (!open) closeEditor();
         }}
       >
-        <DialogContent className="max-h-[calc(100dvh-2rem)] max-w-3xl grid-rows-[auto_minmax(0,1fr)_auto]">
+        <DialogContent
+          className="max-h-[calc(100dvh-2rem)] max-w-3xl grid-rows-[auto_minmax(0,1fr)_auto]"
+          onEscapeKeyDown={event => {
+            // Escape closes Monaco's own popups, such as find, and must not discard the draft.
+            if (event.target instanceof Element && event.target.closest('.monaco-editor')) {
+              event.preventDefault();
+            }
+          }}
+        >
           <DialogHeader>
             <DialogTitle>
               {editor.mode === 'create' ? 'Add Custom LLM' : `Edit: ${editor.publicId}`}

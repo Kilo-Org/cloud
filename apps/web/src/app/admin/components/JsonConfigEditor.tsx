@@ -35,6 +35,9 @@ export function JsonConfigEditor({
           automaticLayout: true,
           tabSize: 2,
           formatOnPaste: true,
+          // Word suggestions draw from every open JSON editor, so they could offer a
+          // credential while editing a definition that is stored in plain text.
+          suggest: { showWords: false },
           ariaLabel,
         }}
       />

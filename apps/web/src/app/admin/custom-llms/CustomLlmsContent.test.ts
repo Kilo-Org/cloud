@@ -16,6 +16,7 @@ jest.mock('@/components/monaco/monaco-react', () => {
         'aria-label': options?.ariaLabel,
         'data-height': height,
         'data-language': defaultLanguage,
+        'data-word-suggestions': String(options?.suggest?.showWords ?? true),
       }),
   };
 });
@@ -186,6 +187,7 @@ it('renders labelled Monaco JSON editors', async () => {
     expect(definition.getAttribute('data-language')).toBe('json');
     expect(credentials.getAttribute('data-height')).toBe('160px');
     expect(definition.getAttribute('data-height')).toBe('340px');
+    expect(definition.getAttribute('data-word-suggestions')).toBe('false');
   });
 });
 

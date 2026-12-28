@@ -214,9 +214,10 @@ describe('internal RPC receiver', () => {
         { bearer: await token(), reason: 'caller_mismatch', expectedCaller: 'session-ingest' },
       ];
       for (const { bearer, reason, expectedCaller } of cases) {
-        expect(
-          await r.admit(bearer, production, route, { ...options, expectedCaller })
-        ).toEqual({ status: 'refused', reason });
+        expect(await r.admit(bearer, production, route, { ...options, expectedCaller })).toEqual({
+          status: 'refused',
+          reason,
+        });
         expect(logs.join('\n')).not.toContain(bearer);
       }
       expect(jsonLines()).toEqual(

@@ -126,9 +126,10 @@ function safeClose(ws: WebSocket, code: number, reason: string): void {
 function validateRequiredEnv(env: KiloClawEnv, platform: boolean): string[] {
   const missing: string[] = [];
   if (platform && !env.HYPERDRIVE?.connectionString) missing.push('HYPERDRIVE');
-  if (!env.NEXTAUTH_SECRET) {
-    if (!env.STS) missing.push('NEXTAUTH_SECRET');
-    else if (!env.STS_BROKER_CALLER_HMAC_KEY) missing.push('STS_BROKER_CALLER_HMAC_KEY');
+  if (env.STS) {
+    if (!env.STS_BROKER_CALLER_HMAC_KEY) missing.push('STS_BROKER_CALLER_HMAC_KEY');
+  } else if (!env.NEXTAUTH_SECRET) {
+    missing.push('NEXTAUTH_SECRET');
   }
   if (!env.GATEWAY_TOKEN_SECRET) missing.push('GATEWAY_TOKEN_SECRET');
   if (platform) return missing;

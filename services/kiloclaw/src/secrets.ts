@@ -37,7 +37,12 @@ export async function readRequestSigner(
       retryable ? '[auth] Signer temporarily unavailable' : '[auth] Signer unavailable',
       {
         name: error instanceof Error ? error.name : 'UnknownError',
-        code: error instanceof SecretUnavailableError ? error.code : undefined,
+        code:
+        error instanceof SecretUnavailableError
+          ? error.code
+          : error instanceof Error && 'code' in error && typeof error.code === 'string'
+            ? error.code
+            : undefined,
         retryable,
       }
     );

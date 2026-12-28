@@ -237,6 +237,7 @@ export const organizationKiloPassRouter = createTRPCRouter({
     ),
 
   detail: organizationParentBillingProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsBillingRead })
     .output(DetailOutputSchema)
     .query(async ({ input }) =>
       organizationKiloPassService.getDetail({ organizationId: input.organizationId })
@@ -368,6 +369,7 @@ export const organizationKiloPassRouter = createTRPCRouter({
     }),
 
   cancel: organizationParentBillingMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsBillingWrite, utsOrganizationBound: true })
     .output(CancelOutputSchema)
     .mutation(async ({ input, ctx }) => {
       try {
@@ -391,6 +393,7 @@ export const organizationKiloPassRouter = createTRPCRouter({
     }),
 
   resume: organizationParentBillingProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsBillingWrite, utsOrganizationBound: true })
     .output(ResumeOutputSchema)
     .mutation(async ({ input, ctx }) => {
       try {
@@ -413,6 +416,7 @@ export const organizationKiloPassRouter = createTRPCRouter({
     }),
 
   retryRun: organizationParentBillingProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsBillingWrite, utsOrganizationBound: true })
     .input(OrganizationIdInputSchema.extend({ runId: z.uuid() }).strict())
     .output(RetryRunOutputSchema)
     .mutation(async ({ input, ctx }) =>

@@ -1,3 +1,4 @@
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import {
   OrganizationIdInputSchema,
@@ -242,6 +243,7 @@ async function computeAIAdoptionTimeseries(
 
 export const organizationsUsageDetailsRouter = createTRPCRouter({
   getFeatureAdoption: organizationMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsRead, utsOrganizationBound: true })
     .input(OrganizationIdInputSchema)
     .output(FeatureAdoptionOutputSchema)
     .query(async ({ input }) => {
@@ -304,6 +306,7 @@ export const organizationsUsageDetailsRouter = createTRPCRouter({
       return { restored: true };
     }),
   getAIAdoptionTimeseries: organizationMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsRead, utsOrganizationBound: true })
     .input(UsageTimeseriesInputSchema)
     .output(AIAdoptionTimeseriesOutputSchema)
     .query(async ({ input }) => {

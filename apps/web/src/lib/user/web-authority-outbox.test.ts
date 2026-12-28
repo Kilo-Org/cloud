@@ -730,6 +730,131 @@ describe('Web lifecycle authority outbox', () => {
     expect(new Set(sent).size).toBe(sent.length);
   });
 
+  it('stops scanning after four full distinct-timestamp candidate windows with strict cursor progression', async () => {
+    const windowSize = WEB_AUTHORITY_BATCH_SIZE * 8;
+    const blockedCount = windowSize * 4 - 1;
+    const blockedSubjects = Array.from({ length: blockedCount }, () => randomUUID());
+    const fourthWindowReadySubject = randomUUID();
+    const fifthWindowReadySubject = randomUUID();
+    fixtureIds.push(...blockedSubjects, fourthWindowReadySubject, fifthWindowReadySubject);
+    const fourthWindowReadyOperationId = randomUUID();
+    const fifthWindowReadyOperationId = randomUUID();
+    const email = { actor, primary_email: 'fixture@example.invalid' };
+    const baseMs = Date.now() - 60 * 60 * 1000;
+    const dueAt = (index: number) => new Date(baseMs + index).toISOString();
+    const futureBlockedAt = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+    await db
+      .insert(uts_web_authority_versions)
+      .values([
+        ...blockedSubjects.map(subject => ({ stream: 'user', subject, source_version: 2 })),
+        { stream: 'user', subject: fourthWindowReadySubject, source_version: 1 },
+        { stream: 'user', subject: fifthWindowReadySubject, source_version: 1 },
+      ]);
+    await db.insert(uts_web_authority_outbox).values([
+      ...blockedSubjects.flatMap((subject, index) => [
+        {
+          operation_id: randomUUID(),
+          stream: 'user',
+          subject,
+          source_version: 1,
+          kind: 'email',
+          body: email,
+          due_at: futureBlockedAt,
+        },
+        {
+          operation_id: randomUUID(),
+          stream: 'user',
+          subject,
+          source_version: 2,
+          kind: 'email',
+          body: email,
+          due_at: dueAt(index),
+        },
+      ]),
+      {
+        operation_id: fourthWindowReadyOperationId,
+        stream: 'user',
+        subject: fourthWindowReadySubject,
+        source_version: 1,
+        kind: 'email',
+        body: email,
+        due_at: dueAt(blockedCount),
+      },
+      {
+        operation_id: fifthWindowReadyOperationId,
+        stream: 'user',
+        subject: fifthWindowReadySubject,
+        source_version: 1,
+        kind: 'email',
+        body: email,
+        due_at: dueAt(blockedCount + 1),
+      },
+    ]);
+    const sent: string[] = [];
+    await expect(
+      drainWebAuthority({
+        send: async row => {
+          sent.push(row.operation_id);
+          return { state: 'done' };
+        },
+      })
+    ).resolves.toMatchObject({ claimed: 1, done: 1 });
+    expect(sent).toEqual([fourthWindowReadyOperationId]);
+  });
+
+  it('deduplicates an urgent revoke already inside the first due sample to fill the batch', async () => {
+    const urgentSubject = randomUUID();
+    const ordinarySubjects = Array.from({ length: WEB_AUTHORITY_BATCH_SIZE - 1 }, () =>
+      randomUUID()
+    );
+    fixtureIds.push(urgentSubject, ...ordinarySubjects);
+    const urgentOperationId = randomUUID();
+    const ordinaryOperationIds = ordinarySubjects.map(() => randomUUID());
+    const email = { actor, primary_email: 'fixture@example.invalid' };
+    const baseMs = Date.now() - 60 * 60 * 1000;
+    await db
+      .insert(uts_web_authority_versions)
+      .values([
+        { stream: 'user', subject: urgentSubject, source_version: 1 },
+        ...ordinarySubjects.map(subject => ({ stream: 'user', subject, source_version: 1 })),
+      ]);
+    await db.insert(uts_web_authority_outbox).values([
+      {
+        operation_id: urgentOperationId,
+        stream: 'user',
+        subject: urgentSubject,
+        source_version: 1,
+        kind: 'revoke',
+        body: { actor, reason: 'account_deleted' },
+        due_at: new Date(baseMs).toISOString(),
+      },
+      ...ordinarySubjects.map((subject, index) => ({
+        operation_id: ordinaryOperationIds[index],
+        stream: 'user',
+        subject,
+        source_version: 1,
+        kind: 'email',
+        body: email,
+        due_at: new Date(baseMs + index + 1).toISOString(),
+      })),
+    ]);
+    const sent: string[] = [];
+    await expect(
+      drainWebAuthority({
+        send: async row => {
+          sent.push(row.operation_id);
+          return { state: 'done' };
+        },
+      })
+    ).resolves.toMatchObject({
+      claimed: WEB_AUTHORITY_BATCH_SIZE,
+      done: WEB_AUTHORITY_BATCH_SIZE,
+    });
+    expect(sent).toHaveLength(WEB_AUTHORITY_BATCH_SIZE);
+    expect(new Set(sent).size).toBe(WEB_AUTHORITY_BATCH_SIZE);
+    expect(sent).toEqual(expect.arrayContaining([urgentOperationId, ...ordinaryOperationIds]));
+  });
+
   it('leaves the legacy mutation in place without creating an event while copy is off', async () => {
     disableBrowserSessions();
     const user = await insertTestUser();

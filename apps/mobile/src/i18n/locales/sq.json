@@ -3863,6 +3863,40 @@
       "processingBlocked": "Përpunimi i bllokuar",
       "processingNeedsReview": "Përpunimi kërkon shqyrtim",
       "retryHint": "Riprovon ngarkimin e statusit të Kilo Pass."
+    },
+    "setup": {
+      "title": "Konfigurimi i organizatës",
+      "description": "Plotëso këto hapa për të përgatitur organizatën tënde.",
+      "progressLabel": "{{completed}} nga {{total}} të përfunduara",
+      "progressAccessibilityLabel": "{{completed}} nga {{total}} hapa konfigurimi të përfunduar",
+      "checklistTitle": "Lista e kontrollit e konfigurimit",
+      "loadErrorTitle": "Nuk u ngarkua dot konfigurimi i organizatës",
+      "emptyTitle": "Nuk ka hapa konfigurimi",
+      "emptyDescription": "Nuk ka hapa konfigurimi për këtë organizatë për momentin.",
+      "permissionDenied": "Vetëm pronari, administratori ose menaxheri i faturimit i një organizate mund ta konfigurojë këtë organizatë. $t(organization.boundary.accessDeniedDescription)",
+      "codeReviewerEnabled": "Rishikuesi i kodit është aktiv",
+      "connectSourceFirst": "Lidh GitHub përpara se të aktivizosh Rishikuesin e kodit.",
+      "steps": {
+        "sourceControl": {
+          "title": "Lidh kontrollin e burimit",
+          "description": "Lidh organizatën tënde të GitHub që Kilo të mund të punojë me repozitorët e saj."
+        },
+        "codeReviewer": {
+          "title": "Aktivizo Rishikuesin e kodit",
+          "description": "Merr rishikime automatike të kërkesave për tërheqje me parazgjedhje të balancuara."
+        },
+        "inviteTeam": {
+          "title": "Fto ekipin tënd",
+          "description": "Fto shokët e ekipit të bashkëpunojnë në këtë organizatë."
+        }
+      },
+      "completion": {
+        "title": "Organizata jote është gati",
+        "description": "Përfundove {{completed}} nga {{total}} detyra konfigurimi.",
+        "hasCredits": "Organizata jote ka kredite përdorimi të disponueshme për modelet me pagesë dhe Cloud Agent.",
+        "noCredits": "Organizata jote nuk ka ende kredite përdorimi. Auto Free, mjetet lokale dhe BYOK janë ende të disponueshme.",
+        "openOrganization": "Hap organizatën"
+      }
     }
   },
   "authErrors": {

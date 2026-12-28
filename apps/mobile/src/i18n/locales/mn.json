@@ -3863,6 +3863,40 @@
       "processingBlocked": "Боловсруулах ажиллагаа зогссон",
       "processingNeedsReview": "Боловсруулах ажиллагааг шалгах шаардлагатай",
       "retryHint": "Kilo Pass-ийн төлөвийг дахин ачаална."
+    },
+    "setup": {
+      "title": "Байгууллагын тохиргоо",
+      "description": "Байгууллагаа бэлтгэхийн тулд эдгээр алхмыг гүйцэтгэнэ үү.",
+      "progressLabel": "{{total}}-аас {{completed}} дууссан",
+      "progressAccessibilityLabel": "{{total}} тохиргооны алхмаас {{completed}} дууссан",
+      "checklistTitle": "Тохиргооны жагсаалт",
+      "loadErrorTitle": "Байгууллагын тохиргоог ачаалж чадсангүй",
+      "emptyTitle": "Тохиргооны алхам алга",
+      "emptyDescription": "Энэ байгууллагад одоогоор тохиргооны алхам байхгүй.",
+      "permissionDenied": "Энэ байгууллагыг зөвхөн байгууллагын эзэмшигч, админ эсвэл төлбөрийн менежер тохируулах боломжтой. $t(organization.boundary.accessDeniedDescription)",
+      "codeReviewerEnabled": "Code Reviewer идэвхтэй байна",
+      "connectSourceFirst": "Code Reviewer-г идэвхжүүлэхийн өмнө GitHub-оо холбоно уу.",
+      "steps": {
+        "sourceControl": {
+          "title": "Эх кодын хяналтыг холбох",
+          "description": "Kilo таны GitHub байгууллагын репозиторуудтай ажиллах боломжтой болохын тулд GitHub байгууллагаа холбоно уу."
+        },
+        "codeReviewer": {
+          "title": "Code Reviewer-г идэвхжүүлэх",
+          "description": "Тэнцвэртэй өгөгдмөл тохиргоотой автомат pull request шалгалт аваарай."
+        },
+        "inviteTeam": {
+          "title": "Багийнхаа гишүүдийг урих",
+          "description": "Энэ байгууллагад хамтран ажиллахын тулд багийн гишүүдийг урина уу."
+        }
+      },
+      "completion": {
+        "title": "Таны байгууллага бэлэн боллоо",
+        "description": "Та {{total}} тохиргооны даалгавраас {{completed}} даалгаврыг гүйцэтгэсэн.",
+        "hasCredits": "Таны байгууллага төлбөртэй модел болон Cloud Agent-д ашиглах боломжтой ашиглалтын кредиттэй байна.",
+        "noCredits": "Таны байгууллагад одоогоор ашиглалтын кредит байхгүй. Auto Free, локал хэрэгсэл болон BYOK хэвээр ашиглах боломжтой.",
+        "openOrganization": "Байгууллагыг нээх"
+      }
     }
   },
   "authErrors": {

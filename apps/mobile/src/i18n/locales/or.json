@@ -3863,6 +3863,40 @@
       "processingBlocked": "ପ୍ରକ୍ରିୟାକରଣ ଅଟକିଛି",
       "processingNeedsReview": "ପ୍ରକ୍ରିୟାକରଣର ସମୀକ୍ଷା ଆବଶ୍ୟକ",
       "retryHint": "Kilo Pass ସ୍ଥିତି ପୁଣି ଲୋଡ୍ କରିବାକୁ ଚେଷ୍ଟା କରେ।"
+    },
+    "setup": {
+      "title": "ସଂଗଠନ ସେଟଅପ୍",
+      "description": "ଆପଣଙ୍କ ସଂଗଠନ ପ୍ରସ୍ତୁତ କରିବା ପାଇଁ ଏହି ପଦକ୍ଷେପଗୁଡ଼ିକୁ ସମ୍ପୂର୍ଣ୍ଣ କରନ୍ତୁ।",
+      "progressLabel": "{{total}} ମଧ୍ୟରୁ {{completed}} ସମ୍ପୂର୍ଣ୍ଣ",
+      "progressAccessibilityLabel": "{{total}} ସେଟଅପ୍ ପଦକ୍ଷେପ ମଧ୍ୟରୁ {{completed}} ସମ୍ପୂର୍ଣ୍ଣ",
+      "checklistTitle": "ସେଟଅପ୍ ଚେକଲିଷ୍ଟ",
+      "loadErrorTitle": "ସଂଗଠନ ସେଟଅପ୍ ଲୋଡ୍ ହୋଇପାରିଲା ନାହିଁ",
+      "emptyTitle": "କୌଣସି ସେଟଅପ୍ ପଦକ୍ଷେପ ନାହିଁ",
+      "emptyDescription": "ଏବେ ଏହି ସଂଗଠନ ପାଇଁ କୌଣସି ସେଟଅପ୍ ପଦକ୍ଷେପ ନାହିଁ।",
+      "permissionDenied": "କେବଳ ସଂଗଠନର ମାଲିକ, ପ୍ରଶାସକ କିମ୍ବା ବିଲିଂ ପରିଚାଳକ ଏହି ସଂଗଠନକୁ ସେଟଅପ୍ କରିପାରିବେ। $t(organization.boundary.accessDeniedDescription)",
+      "codeReviewerEnabled": "କୋଡ୍ ରିଭ୍ୟୁଅର୍ ଚାଲୁ ଅଛି",
+      "connectSourceFirst": "କୋଡ୍ ରିଭ୍ୟୁଅର୍ ଚାଲୁ କରିବା ପୂର୍ବରୁ GitHub ସଂଯୋଗ କରନ୍ତୁ।",
+      "steps": {
+        "sourceControl": {
+          "title": "ସୋର୍ସ କଣ୍ଟ୍ରୋଲ୍ ସଂଯୋଗ କରନ୍ତୁ",
+          "description": "ଆପଣଙ୍କ GitHub ସଂଗଠନକୁ ସଂଯୋଗ କରନ୍ତୁ ଯାହାଦ୍ୱାରା Kilo ଏହାର ରେପୋଜିଟୋରୀଗୁଡ଼ିକ ସହ କାମ କରିପାରିବ।"
+        },
+        "codeReviewer": {
+          "title": "କୋଡ୍ ରିଭ୍ୟୁଅର୍ ଚାଲୁ କରନ୍ତୁ",
+          "description": "ସନ୍ତୁଳିତ ଡିଫଲ୍ଟ ସହିତ ସ୍ୱଚାଳିତ ପୁଲ୍ ରିକ୍ୱେଷ୍ଟ ସମୀକ୍ଷା ପାଆନ୍ତୁ।"
+        },
+        "inviteTeam": {
+          "title": "ଆପଣଙ୍କ ଦଳକୁ ଆମନ୍ତ୍ରଣ କରନ୍ତୁ",
+          "description": "ଏହି ସଂଗଠନରେ ସହଯୋଗ କରିବାକୁ ଟିମ୍ ସଦସ୍ୟମାନଙ୍କୁ ଆମନ୍ତ୍ରଣ କରନ୍ତୁ।"
+        }
+      },
+      "completion": {
+        "title": "ଆପଣଙ୍କ ସଂଗଠନ ପ୍ରସ୍ତୁତ ଅଛି",
+        "description": "ଆପଣ {{total}} ସେଟଅପ୍ କାର୍ଯ୍ୟ ମଧ୍ୟରୁ {{completed}} ସମ୍ପୂର୍ଣ୍ଣ କରିଛନ୍ତି।",
+        "hasCredits": "ଆପଣଙ୍କ ସଂଗଠନରେ ଦେୟ ମଡେଲ୍ ଏବଂ Cloud Agent ପାଇଁ ବ୍ୟବହାର କ୍ରେଡିଟ୍ ଉପଲବ୍ଧ ଅଛି।",
+        "noCredits": "ଆପଣଙ୍କ ସଂଗଠନରେ ଏପର୍ଯ୍ୟନ୍ତ ବ୍ୟବହାର କ୍ରେଡିଟ୍ ନାହିଁ। Auto Free, ସ୍ଥାନୀୟ ଉପକରଣ ଏବଂ BYOK ତଥାପି ଉପଲବ୍ଧ ଅଛି।",
+        "openOrganization": "ସଂଗଠନ ଖୋଲନ୍ତୁ"
+      }
     }
   },
   "authErrors": {

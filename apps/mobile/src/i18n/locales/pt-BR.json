@@ -3995,6 +3995,40 @@
       "processingNeedsReview": "O processamento precisa de revisão",
       "retryHint": "Tenta novamente carregar o status do Kilo Pass.",
       "paidSeat_many": "{{displayCount}} licenças pagas"
+    },
+    "setup": {
+      "title": "Configuração da organização",
+      "description": "Conclua estas etapas para preparar sua organização.",
+      "progressLabel": "{{completed}} de {{total}} concluídas",
+      "progressAccessibilityLabel": "{{completed}} de {{total}} etapas de configuração concluídas",
+      "checklistTitle": "Lista de verificação da configuração",
+      "loadErrorTitle": "Não foi possível carregar a configuração da organização",
+      "emptyTitle": "Nenhuma etapa de configuração",
+      "emptyDescription": "Não há etapas de configuração para esta organização no momento.",
+      "permissionDenied": "Somente proprietários, administradores ou gerentes de cobrança de uma organização podem configurar esta organização. $t(organization.boundary.accessDeniedDescription)",
+      "codeReviewerEnabled": "O Code Reviewer está ativado",
+      "connectSourceFirst": "Conecte o GitHub antes de ativar o Code Reviewer.",
+      "steps": {
+        "sourceControl": {
+          "title": "Conectar controle de código-fonte",
+          "description": "Conecte sua organização do GitHub para que o Kilo possa trabalhar com os repositórios dela."
+        },
+        "codeReviewer": {
+          "title": "Ativar o Code Reviewer",
+          "description": "Receba revisões automáticas de pull requests com padrões equilibrados."
+        },
+        "inviteTeam": {
+          "title": "Convide sua equipe",
+          "description": "Convide colegas de equipe para colaborar nesta organização."
+        }
+      },
+      "completion": {
+        "title": "Sua organização está pronta",
+        "description": "Você concluiu {{completed}} de {{total}} tarefas de configuração.",
+        "hasCredits": "Sua organização tem créditos de uso disponíveis para modelos pagos e para o Cloud Agent.",
+        "noCredits": "Sua organização ainda não tem créditos de uso. Auto Free, ferramentas locais e BYOK continuam disponíveis.",
+        "openOrganization": "Abrir organização"
+      }
     }
   },
   "feedback": {

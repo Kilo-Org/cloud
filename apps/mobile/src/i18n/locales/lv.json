@@ -3933,6 +3933,40 @@
       "processingNeedsReview": "Apstrāde jāpārbauda",
       "retryHint": "Atkārtoti mēģina ielādēt Kilo Pass statusu.",
       "paidSeat_zero": "{{displayCount}} apmaksātu vietu"
+    },
+    "setup": {
+      "title": "Organizācijas iestatīšana",
+      "description": "Pabeidziet šos soļus, lai sagatavotu savu organizāciju.",
+      "progressLabel": "{{completed}} no {{total}} pabeigti",
+      "progressAccessibilityLabel": "Pabeigti {{completed}} no {{total}} iestatīšanas soļiem",
+      "checklistTitle": "Iestatīšanas kontrolsaraksts",
+      "loadErrorTitle": "Nevarēja ielādēt organizācijas iestatīšanu",
+      "emptyTitle": "Nav iestatīšanas soļu",
+      "emptyDescription": "Šai organizācijai šobrīd nav iestatīšanas soļu.",
+      "permissionDenied": "Organizāciju var iestatīt tikai tās īpašnieks, administrators vai norēķinu pārvaldnieks. $t(organization.boundary.accessDeniedDescription)",
+      "codeReviewerEnabled": "Code Reviewer ir ieslēgts",
+      "connectSourceFirst": "Pirms Code Reviewer ieslēgšanas pievienojiet GitHub.",
+      "steps": {
+        "sourceControl": {
+          "title": "Pievienot avota kontroli",
+          "description": "Pievienojiet savu GitHub organizāciju, lai Kilo varētu strādāt ar tās repozitorijiem."
+        },
+        "codeReviewer": {
+          "title": "Ieslēgt Code Reviewer",
+          "description": "Saņemiet automātiskus pull request pārskatus ar līdzsvarotiem noklusējuma iestatījumiem."
+        },
+        "inviteTeam": {
+          "title": "Uzaiciniet savu komandu",
+          "description": "Uzaiciniet komandas biedrus sadarboties šajā organizācijā."
+        }
+      },
+      "completion": {
+        "title": "Jūsu organizācija ir gatava",
+        "description": "Jūs pabeidzāt {{completed}} no {{total}} iestatīšanas uzdevumiem.",
+        "hasCredits": "Jūsu organizācijai ir pieejami lietošanas kredīti maksas modeļiem un Cloud Agent.",
+        "noCredits": "Jūsu organizācijai vēl nav lietošanas kredītu. Auto Free, vietējie rīki un BYOK joprojām ir pieejami.",
+        "openOrganization": "Atvērt organizāciju"
+      }
     }
   },
   "authErrors": {

@@ -3863,6 +3863,40 @@
       "processingBlocked": "Η επεξεργασία έχει μπλοκαριστεί",
       "processingNeedsReview": "Η επεξεργασία χρειάζεται έλεγχο",
       "retryHint": "Προσπαθεί ξανά να φορτώσει την κατάσταση του Kilo Pass."
+    },
+    "setup": {
+      "title": "Ρύθμιση οργανισμού",
+      "description": "Ολοκληρώστε αυτά τα βήματα για να προετοιμάσετε τον οργανισμό σας.",
+      "progressLabel": "{{completed}} από {{total}} ολοκληρωμένα",
+      "progressAccessibilityLabel": "{{completed}} από {{total}} βήματα ρύθμισης ολοκληρωμένα",
+      "checklistTitle": "Λίστα ελέγχου ρύθμισης",
+      "loadErrorTitle": "Δεν ήταν δυνατή η φόρτωση της ρύθμισης οργανισμού",
+      "emptyTitle": "Δεν υπάρχουν βήματα ρύθμισης",
+      "emptyDescription": "Δεν υπάρχουν βήματα ρύθμισης για αυτόν τον οργανισμό αυτήν τη στιγμή.",
+      "permissionDenied": "Μόνο ο κάτοχος, ένας διαχειριστής ή ένας διαχειριστής χρέωσης ενός οργανισμού μπορεί να ρυθμίσει αυτόν τον οργανισμό. $t(organization.boundary.accessDeniedDescription)",
+      "codeReviewerEnabled": "Το Code Reviewer είναι ενεργό",
+      "connectSourceFirst": "Συνδέστε το GitHub πριν ενεργοποιήσετε το Code Reviewer.",
+      "steps": {
+        "sourceControl": {
+          "title": "Σύνδεση ελέγχου πηγαίου κώδικα",
+          "description": "Συνδέστε τον οργανισμό σας στο GitHub ώστε το Kilo να μπορεί να εργαστεί με τα αποθετήριά του."
+        },
+        "codeReviewer": {
+          "title": "Ενεργοποίηση Code Reviewer",
+          "description": "Λάβετε αυτόματες αξιολογήσεις pull request με ισορροπημένες προεπιλογές."
+        },
+        "inviteTeam": {
+          "title": "Πρόσκληση της ομάδας σας",
+          "description": "Προσκαλέστε συνεργάτες για να συνεργαστούν σε αυτόν τον οργανισμό."
+        }
+      },
+      "completion": {
+        "title": "Ο οργανισμός σας είναι έτοιμος",
+        "description": "Ολοκληρώσατε {{completed}} από {{total}} εργασίες ρύθμισης.",
+        "hasCredits": "Ο οργανισμός σας διαθέτει πιστώσεις χρήσης για πληρωμένα μοντέλα και Cloud Agent.",
+        "noCredits": "Ο οργανισμός σας δεν διαθέτει ακόμη πιστώσεις χρήσης. Το Auto Free, τα τοπικά εργαλεία και το BYOK είναι ακόμη διαθέσιμα.",
+        "openOrganization": "Άνοιγμα οργανισμού"
+      }
     }
   },
   "authErrors": {

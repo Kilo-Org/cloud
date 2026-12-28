@@ -3863,6 +3863,40 @@
       "processingBlocked": "Verwerking geblokkeer",
       "processingNeedsReview": "Verwerking vereis hersiening",
       "retryHint": "Probeer weer om die Kilo Pass-status te laai."
+    },
+    "setup": {
+      "title": "Organisasie-opstelling",
+      "description": "Voltooi hierdie stappe om jou organisasie voor te berei.",
+      "progressLabel": "{{completed}} van {{total}} voltooi",
+      "progressAccessibilityLabel": "{{completed}} van {{total}} opstellingsstappe voltooi",
+      "checklistTitle": "Opstel-kontrolelys",
+      "loadErrorTitle": "Kon nie organisasie-opstelling laai nie",
+      "emptyTitle": "Geen opstellingsstappe nie",
+      "emptyDescription": "Daar is tans geen opstellingsstappe vir hierdie organisasie nie.",
+      "permissionDenied": "Slegs 'n organisasie-eienaar, -administrateur of -faktureringsbestuurder kan hierdie organisasie opstel. $t(organization.boundary.accessDeniedDescription)",
+      "codeReviewerEnabled": "Code Reviewer is aan",
+      "connectSourceFirst": "Verbind GitHub voordat jy Code Reviewer aanskakel.",
+      "steps": {
+        "sourceControl": {
+          "title": "Verbind bronbeheer",
+          "description": "Verbind jou GitHub-organisasie sodat Kilo met sy repositories kan werk."
+        },
+        "codeReviewer": {
+          "title": "Skakel Code Reviewer aan",
+          "description": "Kry outomatiese trekversoek-hersienings met gebalanseerde verstekwaardes."
+        },
+        "inviteTeam": {
+          "title": "Nooi jou span",
+          "description": "Nooi spanmaats om in hierdie organisasie saam te werk."
+        }
+      },
+      "completion": {
+        "title": "Jou organisasie is gereed",
+        "description": "Jy het {{completed}} van {{total}} opstellingstake voltooi.",
+        "hasCredits": "Jou organisasie het gebruikskrediete beskikbaar vir betaalde modelle en Cloud Agent.",
+        "noCredits": "Jou organisasie het nog nie gebruikskrediete nie. Auto Free, plaaslike gereedskap en BYOK is steeds beskikbaar.",
+        "openOrganization": "Maak organisasie oop"
+      }
     }
   },
   "authErrors": {

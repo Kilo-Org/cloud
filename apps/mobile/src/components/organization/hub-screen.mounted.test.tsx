@@ -19,6 +19,7 @@ import { compiledDimensions, compiledLengthDp } from '@/test/native-dimensions';
 
 import { i18n } from '@/i18n';
 import { formatDate } from '@/lib/format';
+import { ORGANIZATION_SETUP_PATH } from '@/lib/organization-navigation';
 import { AddCreditsRow } from '@/components/add-credits-row';
 import { type OrgKiloPassRowState, type OrgKiloPassSummary } from './org-kilo-pass-row-state';
 import { OrganizationHubScreen } from './hub-screen';
@@ -42,6 +43,7 @@ const boundary = vi.hoisted(() => ({
   /** The trial readout `organizations.list` carries; null for a subscribed org. */
   trialStatus: null as string | null,
   trialEndsAt: null as string | null,
+  createdAt: new Date().toISOString(),
 }));
 const routerPush = vi.hoisted(() => vi.fn());
 const openExternalUrlMock = vi.hoisted(() => vi.fn());
@@ -83,6 +85,7 @@ vi.mock('@/lib/hooks/use-organization-queries', () => ({
       isTrialExpiredForEnforcement: boundary.isTrialExpiredForEnforcement,
       trialStatus: boundary.trialStatus,
       trialEndsAt: boundary.trialEndsAt,
+      created_at: boundary.createdAt,
     },
     isResolving: false,
   }),
@@ -238,6 +241,7 @@ vi.mock('@/components/ui/icons', () => ({
   FileText: 'FileText',
   KeyRound: 'KeyRound',
   LineChart: 'LineChart',
+  ListTodo: 'ListTodo',
   Lock: 'Lock',
   Logs: 'Logs',
   Mail: 'Mail',
@@ -338,6 +342,7 @@ beforeEach(() => {
   boundary.isTrialExpiredForEnforcement = false;
   boundary.trialStatus = null;
   boundary.trialEndsAt = null;
+  boundary.createdAt = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
   storefrontRule.linkAllowed = true;
   hideBalancePref.hideBalance = false;
   hideBalancePref.hasLoaded = true;
@@ -1206,6 +1211,45 @@ describe('Organization hub billing card while its data loads', () => {
     });
     expect(membersQuery.refetch).toHaveBeenCalledOnce();
     expect(kiloPassQuery.enabled.at(-1)).toBe(false);
+    unmount();
+  });
+});
+
+describe('Organization hub setup row', () => {
+  it('reopens the setup checklist for a billing role', async () => {
+    const { renderer, unmount } = await renderHub();
+
+    const row = renderer.root
+      .findAllByType('ConfigureRow')
+      .find(node => node.props.icon === 'ListTodo');
+    expect(row?.props.title).toBe(i18n.t('organization.setup.title'));
+    if (row === undefined) {
+      throw new Error('the hub shows the setup row for a billing role');
+    }
+    act(() => {
+      (row.props.onPress as () => void)();
+    });
+    expect(routerPush).toHaveBeenCalledWith(ORGANIZATION_SETUP_PATH);
+    unmount();
+  });
+
+  it('hides the setup checklist from a member', async () => {
+    boundary.role = 'member';
+    const { renderer, unmount } = await renderHub();
+
+    expect(
+      renderer.root.findAllByType('ConfigureRow').some(node => node.props.icon === 'ListTodo')
+    ).toBe(false);
+    unmount();
+  });
+
+  it('hides the setup checklist for an organization created more than a week ago', async () => {
+    boundary.createdAt = '2020-01-01T00:00:00.000Z';
+    const { renderer, unmount } = await renderHub();
+
+    expect(
+      renderer.root.findAllByType('ConfigureRow').some(node => node.props.icon === 'ListTodo')
+    ).toBe(false);
     unmount();
   });
 });

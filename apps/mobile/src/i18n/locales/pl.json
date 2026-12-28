@@ -3995,6 +3995,40 @@
       "retryHint": "Ponawia wczytywanie statusu Kilo Pass.",
       "paidSeat_few": "{{displayCount}} opłacone miejsca",
       "paidSeat_many": "{{displayCount}} opłaconych miejsc"
+    },
+    "setup": {
+      "title": "Konfiguracja organizacji",
+      "description": "Wykonaj te kroki, aby przygotować swoją organizację.",
+      "progressLabel": "Ukończono {{completed}} z {{total}}",
+      "progressAccessibilityLabel": "Ukończono {{completed}} z {{total}} kroków konfiguracji",
+      "checklistTitle": "Lista kontrolna konfiguracji",
+      "loadErrorTitle": "Nie udało się wczytać konfiguracji organizacji",
+      "emptyTitle": "Brak kroków konfiguracji",
+      "emptyDescription": "Obecnie nie ma kroków konfiguracji dla tej organizacji.",
+      "permissionDenied": "Tylko właściciel, administrator lub osoba zarządzająca rozliczeniami organizacji może skonfigurować tę organizację. $t(organization.boundary.accessDeniedDescription)",
+      "codeReviewerEnabled": "Code Reviewer jest włączony",
+      "connectSourceFirst": "Połącz GitHub przed włączeniem Code Reviewer.",
+      "steps": {
+        "sourceControl": {
+          "title": "Połącz system kontroli wersji",
+          "description": "Połącz swoją organizację GitHub, aby Kilo mogło pracować z jej repozytoriami."
+        },
+        "codeReviewer": {
+          "title": "Włącz Code Reviewer",
+          "description": "Otrzymuj automatyczne recenzje pull requestów z wyważonymi ustawieniami domyślnymi."
+        },
+        "inviteTeam": {
+          "title": "Zaproś swój zespół",
+          "description": "Zaproś współpracowników do współpracy w tej organizacji."
+        }
+      },
+      "completion": {
+        "title": "Twoja organizacja jest gotowa",
+        "description": "Ukończono {{completed}} z {{total}} zadań konfiguracji.",
+        "hasCredits": "Twoja organizacja ma dostępne środki na korzystanie z płatnych modeli i Cloud Agent.",
+        "noCredits": "Twoja organizacja nie ma jeszcze środków na korzystanie. Auto Free, narzędzia lokalne i BYOK są nadal dostępne.",
+        "openOrganization": "Otwórz organizację"
+      }
     }
   },
   "feedback": {

@@ -3863,6 +3863,40 @@
       "processingBlocked": "Habayntu waa la xannibay",
       "processingNeedsReview": "Habayntu waxay u baahan tahay dib-u-eegis",
       "retryHint": "Wuxuu mar kale isku dayaa inuu soo shubo xaaladda Kilo Pass."
+    },
+    "setup": {
+      "title": "Dejinta ururka",
+      "description": "Dhammee tallaabooyinkan si aad u diyaariso ururkaaga.",
+      "progressLabel": "{{completed}} ka mid ah {{total}} ayaa dhammeeyay",
+      "progressAccessibilityLabel": "{{completed}} ka mid ah {{total}} tallaabooyin dejineed ayaa dhammeeyay",
+      "checklistTitle": "Liiska tallaabooyinka dejinta",
+      "loadErrorTitle": "Lama soo rari karin dejinta ururka",
+      "emptyTitle": "Ma jiraan tallaabooyin dejineed",
+      "emptyDescription": "Hadda ma jiraan tallaabooyin dejineed oo loogu talagalay ururkan.",
+      "permissionDenied": "Kaliya milkiilaha ururka, maamulaha ama maareeyaha biilasha ayaa dejin kara ururkan. $t(organization.boundary.accessDeniedDescription)",
+      "codeReviewerEnabled": "Kormeeraha Koodhka waa shidnaa",
+      "connectSourceFirst": "Ku xir GitHub ka hor intaadan shidin Kormeeraha Koodhka.",
+      "steps": {
+        "sourceControl": {
+          "title": "Ku xir kontoroolka ilaha",
+          "description": "Ku xir ururkaaga GitHub si Kilo ay ula shaqeyn karto keydka koodhka ee ururkaaga."
+        },
+        "codeReviewer": {
+          "title": "Shid Kormeeraha Koodhka",
+          "description": "Hel dib-u-eegis otomaatig ah oo codsiyada jiidka ah, oo leh dejinta caadiga ah ee dhexdhexaadka ah."
+        },
+        "inviteTeam": {
+          "title": "Martiqaad u dir kooxdaada",
+          "description": "Martiqaad u dir asxaabta kooxdaada si ay ula shaqeeyaan ururkan."
+        }
+      },
+      "completion": {
+        "title": "Ururkaaga waa diyaar",
+        "description": "Waxaad dhammeeyay {{completed}} ka mid ah {{total}} hawlo dejineed.",
+        "hasCredits": "Ururkaagu waxa uu leeyahay lacag adeeg isticmaal oo la heli karo moodooyinka lacagta ah iyo Cloud Agent.",
+        "noCredits": "Ururkaagu wali ma laha lacag adeeg isticmaal. Auto Free, qalabka maxalliga ah, iyo BYOK wali way diyaar yihiin.",
+        "openOrganization": "Fur ururka"
+      }
     }
   },
   "authErrors": {

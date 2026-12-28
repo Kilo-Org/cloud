@@ -3863,6 +3863,40 @@
       "processingBlocked": "پردازش متوقف شده است",
       "processingNeedsReview": "پردازش نیاز به بررسی دارد",
       "retryHint": "دوباره برای بارگذاری وضعیت Kilo Pass تلاش می‌کند."
+    },
+    "setup": {
+      "title": "راه‌اندازی سازمان",
+      "description": "برای آماده‌سازی سازمان خود این مراحل را تکمیل کنید.",
+      "progressLabel": "{{completed}} از {{total}} تکمیل شد",
+      "progressAccessibilityLabel": "{{completed}} از {{total}} مرحله راه‌اندازی تکمیل شد",
+      "checklistTitle": "چک‌لیست راه‌اندازی",
+      "loadErrorTitle": "بارگذاری راه‌اندازی سازمان انجام نشد",
+      "emptyTitle": "هیچ مرحله راه‌اندازی‌ای وجود ندارد",
+      "emptyDescription": "در حال حاضر هیچ مرحله راه‌اندازی‌ای برای این سازمان وجود ندارد.",
+      "permissionDenied": "فقط مالک، مدیر یا مدیر صورتحساب سازمان می‌تواند این سازمان را راه‌اندازی کند. $t(organization.boundary.accessDeniedDescription)",
+      "codeReviewerEnabled": "Code Reviewer روشن است",
+      "connectSourceFirst": "قبل از روشن کردن Code Reviewer، GitHub را متصل کنید.",
+      "steps": {
+        "sourceControl": {
+          "title": "اتصال کنترل منبع",
+          "description": "سازمان GitHub خود را متصل کنید تا Kilo بتواند با مخزن‌های آن کار کند."
+        },
+        "codeReviewer": {
+          "title": "روشن کردن Code Reviewer",
+          "description": "بازبینی خودکار درخواست‌های ادغام را با پیش‌فرض‌های متعادل دریافت کنید."
+        },
+        "inviteTeam": {
+          "title": "تیم خود را دعوت کنید",
+          "description": "هم‌تیمی‌ها را برای همکاری در این سازمان دعوت کنید."
+        }
+      },
+      "completion": {
+        "title": "سازمان شما آماده است",
+        "description": "شما {{completed}} از {{total}} وظیفه راه‌اندازی را تکمیل کردید.",
+        "hasCredits": "سازمان شما اعتبار مصرفی برای مدل‌های پولی و Cloud Agent دارد.",
+        "noCredits": "سازمان شما هنوز اعتبار مصرفی ندارد. Auto Free، ابزارهای محلی و BYOK همچنان در دسترس هستند.",
+        "openOrganization": "باز کردن سازمان"
+      }
     }
   },
   "authErrors": {

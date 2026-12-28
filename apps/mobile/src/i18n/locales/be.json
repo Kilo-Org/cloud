@@ -4003,6 +4003,40 @@
       "retryHint": "Паўтарае загрузку статусу Kilo Pass.",
       "paidSeat_few": "{{displayCount}} аплачаныя месцы",
       "paidSeat_many": "{{displayCount}} аплачаных месцаў"
+    },
+    "setup": {
+      "title": "Налада арганізацыі",
+      "description": "Выканайце гэтыя крокі, каб падрыхтаваць сваю арганізацыю.",
+      "progressLabel": "{{completed}} з {{total}} завершана",
+      "progressAccessibilityLabel": "{{completed}} з {{total}} крокаў налады завершана",
+      "checklistTitle": "Спіс крокаў налады",
+      "loadErrorTitle": "Не ўдалося загрузіць наладу арганізацыі",
+      "emptyTitle": "Няма крокаў налады",
+      "emptyDescription": "Зараз няма крокаў налады для гэтай арганізацыі.",
+      "permissionDenied": "Наладжваць гэтую арганізацыю могуць толькі яе ўладальнік, адміністратар або кіраўнік плацяжоў. $t(organization.boundary.accessDeniedDescription)",
+      "codeReviewerEnabled": "Code Reviewer уключаны",
+      "connectSourceFirst": "Падключыце GitHub, перш чым уключыць Code Reviewer.",
+      "steps": {
+        "sourceControl": {
+          "title": "Падключыць сістэму кантролю версій",
+          "description": "Падключыце сваю арганізацыю GitHub, каб Kilo мог працаваць з яе рэпазіторыямі."
+        },
+        "codeReviewer": {
+          "title": "Уключыць Code Reviewer",
+          "description": "Атрымлівайце аўтаматычныя рэцэнзіі пул-рэквестаў са збалансаванымі наладамі па змоўчанні."
+        },
+        "inviteTeam": {
+          "title": "Запрасіць каманду",
+          "description": "Запрасіце калег для супрацоўніцтва ў гэтай арганізацыі."
+        }
+      },
+      "completion": {
+        "title": "Ваша арганізацыя гатовая",
+        "description": "Вы выканалі {{completed}} з {{total}} задач налады.",
+        "hasCredits": "У вашай арганізацыі ёсць крэдыты для выкарыстання платных мадэляў і Cloud Agent.",
+        "noCredits": "У вашай арганізацыі яшчэ няма крэдытаў для выкарыстання. Auto Free, лакальныя інструменты і BYOK усё яшчэ даступныя.",
+        "openOrganization": "Адкрыць арганізацыю"
+      }
     }
   },
   "authErrors": {

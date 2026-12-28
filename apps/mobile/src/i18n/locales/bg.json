@@ -3863,6 +3863,40 @@
       "processingBlocked": "Обработката е блокирана",
       "processingNeedsReview": "Нужна е проверка на обработката",
       "retryHint": "Повтаря зареждането на статуса на Kilo Pass."
+    },
+    "setup": {
+      "title": "Настройка на организацията",
+      "description": "Изпълнете тези стъпки, за да подготвите организацията си.",
+      "progressLabel": "{{completed}} от {{total}} завършени",
+      "progressAccessibilityLabel": "{{completed}} от {{total}} стъпки за настройка са завършени",
+      "checklistTitle": "Списък за настройка",
+      "loadErrorTitle": "Настройката на организацията не можа да се зареди",
+      "emptyTitle": "Няма стъпки за настройка",
+      "emptyDescription": "В момента няма стъпки за настройка за тази организация.",
+      "permissionDenied": "Само собственик, администратор или отговорник за плащанията на организацията може да настрои тази организация. $t(organization.boundary.accessDeniedDescription)",
+      "codeReviewerEnabled": "Code Reviewer е включен",
+      "connectSourceFirst": "Свържете GitHub, преди да включите Code Reviewer.",
+      "steps": {
+        "sourceControl": {
+          "title": "Свържете контрол на версиите",
+          "description": "Свържете GitHub организацията си, за да може Kilo да работи с нейните хранилища."
+        },
+        "codeReviewer": {
+          "title": "Включете Code Reviewer",
+          "description": "Получавайте автоматични прегледи на pull заявки с балансирани настройки по подразбиране."
+        },
+        "inviteTeam": {
+          "title": "Поканете екипа си",
+          "description": "Поканете колеги да си сътрудничат в тази организация."
+        }
+      },
+      "completion": {
+        "title": "Организацията ви е готова",
+        "description": "Завършихте {{completed}} от {{total}} задачи за настройка.",
+        "hasCredits": "Организацията ви разполага с кредити за използване за платени модели и Cloud Agent.",
+        "noCredits": "Организацията ви все още няма кредити за използване. Auto Free, локалните инструменти и BYOK все още са налични.",
+        "openOrganization": "Отворете организацията"
+      }
     }
   },
   "authErrors": {

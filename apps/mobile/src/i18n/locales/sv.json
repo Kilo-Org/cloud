@@ -3863,6 +3863,40 @@
       "processingBlocked": "Bearbetningen blockerad",
       "processingNeedsReview": "Bearbetningen kräver granskning",
       "retryHint": "Försöker läsa in Kilo Pass-status igen."
+    },
+    "setup": {
+      "title": "Organisationskonfiguration",
+      "description": "Slutför de här stegen för att förbereda din organisation.",
+      "progressLabel": "{{completed}} av {{total}} slutförda",
+      "progressAccessibilityLabel": "{{completed}} av {{total}} konfigurationssteg slutförda",
+      "checklistTitle": "Konfigurationschecklista",
+      "loadErrorTitle": "Det gick inte att läsa in organisationskonfigurationen",
+      "emptyTitle": "Inga konfigurationssteg",
+      "emptyDescription": "Det finns inga konfigurationssteg för den här organisationen just nu.",
+      "permissionDenied": "Endast en ägare, administratör eller faktureringsansvarig i organisationen kan konfigurera den här organisationen. $t(organization.boundary.accessDeniedDescription)",
+      "codeReviewerEnabled": "Code Reviewer är aktiverat",
+      "connectSourceFirst": "Anslut GitHub innan du aktiverar Code Reviewer.",
+      "steps": {
+        "sourceControl": {
+          "title": "Anslut källkontroll",
+          "description": "Anslut din GitHub-organisation så att Kilo kan arbeta med dess arkiv."
+        },
+        "codeReviewer": {
+          "title": "Aktivera Code Reviewer",
+          "description": "Få automatiska granskningar av pull requests med balanserade standardinställningar."
+        },
+        "inviteTeam": {
+          "title": "Bjud in ditt team",
+          "description": "Bjud in teammedlemmar att samarbeta i den här organisationen."
+        }
+      },
+      "completion": {
+        "title": "Din organisation är redo",
+        "description": "Du slutförde {{completed}} av {{total}} konfigurationsuppgifter.",
+        "hasCredits": "Din organisation har användningskrediter tillgängliga för betalda modeller och Cloud Agent.",
+        "noCredits": "Din organisation har inga användningskrediter ännu. Auto Free, lokala verktyg och BYOK är fortfarande tillgängliga.",
+        "openOrganization": "Öppna organisation"
+      }
     }
   },
   "authErrors": {

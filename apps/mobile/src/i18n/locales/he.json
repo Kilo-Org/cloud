@@ -3925,6 +3925,40 @@
       "processingNeedsReview": "העיבוד דורש בדיקה",
       "retryHint": "מנסה שוב לטעון את מצב Kilo Pass.",
       "paidSeat_two": "רישיונות בתשלום: {{displayCount}}"
+    },
+    "setup": {
+      "title": "הגדרת הארגון",
+      "description": "השלם את השלבים האלה כדי להכין את הארגון שלך.",
+      "progressLabel": "{{completed}} מתוך {{total}} הושלמו",
+      "progressAccessibilityLabel": "{{completed}} מתוך {{total}} שלבי הגדרה הושלמו",
+      "checklistTitle": "רשימת המשימות להגדרה",
+      "loadErrorTitle": "לא ניתן היה לטעון את הגדרת הארגון",
+      "emptyTitle": "אין שלבי הגדרה",
+      "emptyDescription": "כרגע אין שלבי הגדרה לארגון הזה.",
+      "permissionDenied": "רק בעלים, מנהל או מנהל חיובים של ארגון יכולים להגדיר את הארגון הזה. $t(organization.boundary.accessDeniedDescription)",
+      "codeReviewerEnabled": "Code Reviewer פעיל",
+      "connectSourceFirst": "חבר את GitHub לפני הפעלת Code Reviewer.",
+      "steps": {
+        "sourceControl": {
+          "title": "חבר בקרת גרסאות",
+          "description": "חבר את ארגון ה-GitHub שלך כדי ש-Kilo יוכל לעבוד עם המאגרים שלו."
+        },
+        "codeReviewer": {
+          "title": "הפעל את Code Reviewer",
+          "description": "קבל סקירות אוטומטיות של בקשות משיכה עם ברירות מחדל מאוזנות."
+        },
+        "inviteTeam": {
+          "title": "הזמן את הצוות שלך",
+          "description": "הזמן חברי צוות לשתף פעולה בארגון הזה."
+        }
+      },
+      "completion": {
+        "title": "הארגון שלך מוכן",
+        "description": "השלמת {{completed}} מתוך {{total}} משימות הגדרה.",
+        "hasCredits": "לארגון שלך יש קרדיטי שימוש זמינים למודלים בתשלום ול-Cloud Agent.",
+        "noCredits": "לארגון שלך אין עדיין קרדיטי שימוש. Auto Free, כלים מקומיים ו-BYOK עדיין זמינים.",
+        "openOrganization": "פתח את הארגון"
+      }
     }
   },
   "feedback": {

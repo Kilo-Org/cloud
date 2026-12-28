@@ -3804,6 +3804,40 @@
       "processingNeedsReview": "ຕ້ອງກວດສອບການປະມວນຜົນ",
       "retryHint": "ລອງໂຫຼດສະຖານະ Kilo Pass ອີກຄັ້ງ.",
       "paidSeat_one": "ສິດຜູ້ໃຊ້ທີ່ຊຳລະແລ້ວ {{displayCount}} ສິດ"
+    },
+    "setup": {
+      "title": "ການຕັ້ງຄ່າອົງກອນ",
+      "description": "ສຳເລັດຂັ້ນຕອນເຫຼົ່ານີ້ເພື່ອກະກຽມອົງກອນຂອງທ່ານ.",
+      "progressLabel": "ສຳເລັດແລ້ວ {{completed}} ຈາກ {{total}}",
+      "progressAccessibilityLabel": "ສຳເລັດຂັ້ນຕອນການຕັ້ງຄ່າ {{completed}} ຈາກ {{total}}",
+      "checklistTitle": "ລາຍການກວດສອບການຕັ້ງຄ່າ",
+      "loadErrorTitle": "ບໍ່ສາມາດໂຫຼດການຕັ້ງຄ່າອົງກອນໄດ້",
+      "emptyTitle": "ບໍ່ມີຂັ້ນຕອນການຕັ້ງຄ່າ",
+      "emptyDescription": "ບໍ່ມີຂັ້ນຕອນການຕັ້ງຄ່າສຳລັບອົງກອນນີ້ໃນຕອນນີ້.",
+      "permissionDenied": "ມີແຕ່ເຈົ້າຂອງອົງກອນ, ຜູ້ດູແລລະບົບ ຫຼື ຜູ້ຈັດການການຮຽກເກັບເງິນເທົ່ານັ້ນທີ່ສາມາດຕັ້ງຄ່າອົງກອນນີ້ໄດ້. $t(organization.boundary.accessDeniedDescription)",
+      "codeReviewerEnabled": "Code Reviewer ເປີດແລ້ວ",
+      "connectSourceFirst": "ເຊື່ອມຕໍ່ GitHub ກ່ອນເປີດ Code Reviewer.",
+      "steps": {
+        "sourceControl": {
+          "title": "ເຊື່ອມຕໍ່ການຄວບຄຸມແຫຼ່ງຂໍ້ມູນ",
+          "description": "ເຊື່ອມຕໍ່ອົງກອນ GitHub ຂອງທ່ານເພື່ອໃຫ້ Kilo ສາມາດເຮັດວຽກກັບບ່ອນເກັບຂໍ້ມູນຂອງອົງກອນໄດ້."
+        },
+        "codeReviewer": {
+          "title": "ເປີດ Code Reviewer",
+          "description": "ຮັບການກວດສອບ pull request ອັດຕະໂນມັດດ້ວຍການຕັ້ງຄ່າເລີ່ມຕົ້ນທີ່ສົມດຸນ."
+        },
+        "inviteTeam": {
+          "title": "ເຊີນທີມງານຂອງທ່ານ",
+          "description": "ເຊີນເພື່ອນຮ່ວມທີມເພື່ອຮ່ວມມືໃນອົງກອນນີ້."
+        }
+      },
+      "completion": {
+        "title": "ອົງກອນຂອງທ່ານພ້ອມແລ້ວ",
+        "description": "ທ່ານສຳເລັດ {{completed}} ຈາກ {{total}} ວຽກການຕັ້ງຄ່າ.",
+        "hasCredits": "ອົງກອນຂອງທ່ານມີເຄຣດິດການໃຊ້ງານສຳລັບໂມເດລແບບເສຍເງິນ ແລະ Cloud Agent.",
+        "noCredits": "ອົງກອນຂອງທ່ານຍັງບໍ່ມີເຄຣດິດການໃຊ້ງານ. Auto Free, ເຄື່ອງມືທ້ອງຖິ່ນ ແລະ BYOK ຍັງສາມາດໃຊ້ໄດ້.",
+        "openOrganization": "ເປີດອົງກອນ"
+      }
     }
   },
   "authErrors": {

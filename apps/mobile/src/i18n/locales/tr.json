@@ -3855,6 +3855,40 @@
       "processingBlocked": "İşleme engellendi",
       "processingNeedsReview": "İşlemin incelenmesi gerekiyor",
       "retryHint": "Kilo Pass durumunu yüklemeyi tekrar dener."
+    },
+    "setup": {
+      "title": "Kuruluş kurulumu",
+      "description": "Kuruluşunuzu hazırlamak için bu adımları tamamlayın.",
+      "progressLabel": "{{completed}} / {{total}} tamamlandı",
+      "progressAccessibilityLabel": "{{completed}} / {{total}} kurulum adımı tamamlandı",
+      "checklistTitle": "Kurulum kontrol listesi",
+      "loadErrorTitle": "Kuruluş kurulumu yüklenemedi",
+      "emptyTitle": "Kurulum adımı yok",
+      "emptyDescription": "Bu kuruluş için şu anda kurulum adımı yok.",
+      "permissionDenied": "Bu kuruluşu yalnızca kuruluş sahibi, yönetici veya faturalandırma yöneticisi kurabilir. $t(organization.boundary.accessDeniedDescription)",
+      "codeReviewerEnabled": "Code Reviewer açık",
+      "connectSourceFirst": "Code Reviewer'ı açmadan önce GitHub'ı bağlayın.",
+      "steps": {
+        "sourceControl": {
+          "title": "Kaynak denetimini bağlayın",
+          "description": "Kilo'nun depolarıyla çalışabilmesi için GitHub kuruluşunuzu bağlayın."
+        },
+        "codeReviewer": {
+          "title": "Code Reviewer'ı açın",
+          "description": "Dengeli varsayılanlarla otomatik pull request incelemeleri alın."
+        },
+        "inviteTeam": {
+          "title": "Ekibinizi davet edin",
+          "description": "Takım arkadaşlarınızı bu kuruluşta işbirliği yapmaya davet edin."
+        }
+      },
+      "completion": {
+        "title": "Kuruluşunuz hazır",
+        "description": "{{total}} kurulum görevinin {{completed}} tanesini tamamladınız.",
+        "hasCredits": "Kuruluşunuzda ücretli modeller ve Cloud Agent için kullanılabilir kullanım kredisi var.",
+        "noCredits": "Kuruluşunuzda henüz kullanım kredisi yok. Auto Free, yerel araçlar ve BYOK hâlâ kullanılabilir.",
+        "openOrganization": "Kuruluşu aç"
+      }
     }
   },
   "feedback": {

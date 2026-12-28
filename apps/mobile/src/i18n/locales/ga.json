@@ -4073,6 +4073,40 @@
       "paidSeat_two": "{{displayCount}} shuíochán íoctha",
       "paidSeat_few": "{{displayCount}} shuíochán íoctha",
       "paidSeat_many": "{{displayCount}} suíochán íoctha"
+    },
+    "setup": {
+      "title": "Socrú eagraíochta",
+      "description": "Comhlánaigh na céimeanna seo chun d'eagraíocht a ullmhú.",
+      "progressLabel": "{{completed}} as {{total}} críochnaithe",
+      "progressAccessibilityLabel": "{{completed}} as {{total}} céimeanna socrúcháin críochnaithe",
+      "checklistTitle": "Seicliosta socrúcháin",
+      "loadErrorTitle": "Níorbh fhéidir socrú na heagraíochta a lódáil",
+      "emptyTitle": "Níl aon chéimeanna socrúcháin",
+      "emptyDescription": "Níl aon chéimeanna socrúcháin don eagraíocht seo faoi láthair.",
+      "permissionDenied": "Ní féidir ach le húinéir, riarthóir nó bainisteoir billeála eagraíochta an eagraíocht seo a shocrú. $t(organization.boundary.accessDeniedDescription)",
+      "codeReviewerEnabled": "Tá Code Reviewer ar siúl",
+      "connectSourceFirst": "Ceangail GitHub sula gcuireann tú Code Reviewer ar siúl.",
+      "steps": {
+        "sourceControl": {
+          "title": "Ceangail rialú foinse",
+          "description": "Ceangail d'eagraíocht GitHub ionas gur féidir le Kilo oibriú lena stórais."
+        },
+        "codeReviewer": {
+          "title": "Cuir Code Reviewer ar siúl",
+          "description": "Faigh léirmheasanna uathoibríocha ar iarratais tarraingthe le réamhshocruithe cothromaithe."
+        },
+        "inviteTeam": {
+          "title": "Tabhair cuireadh do do fhoireann",
+          "description": "Tabhair cuireadh do chomhghleacaithe chun comhoibriú san eagraíocht seo."
+        }
+      },
+      "completion": {
+        "title": "Tá d'eagraíocht réidh",
+        "description": "Chríochnaigh tú {{completed}} as {{total}} tasc socrúcháin.",
+        "hasCredits": "Tá creidmheasanna úsáide ar fáil ag d'eagraíocht le haghaidh samhlacha íoctha agus Cloud Agent.",
+        "noCredits": "Níl creidmheasanna úsáide ag d'eagraíocht fós. Tá Auto Free, uirlisí áitiúla agus BYOK ar fáil fós.",
+        "openOrganization": "Oscail an eagraíocht"
+      }
     }
   },
   "authErrors": {

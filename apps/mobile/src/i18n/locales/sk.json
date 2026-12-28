@@ -4003,6 +4003,40 @@
       "retryHint": "Znova skúša načítať stav Kilo Pass.",
       "paidSeat_few": "{{displayCount}} platené miesta",
       "paidSeat_many": "{{displayCount}} plateného miesta"
+    },
+    "setup": {
+      "title": "Nastavenie organizácie",
+      "description": "Dokončite tieto kroky na prípravu organizácie.",
+      "progressLabel": "{{completed}} z {{total}} dokončené",
+      "progressAccessibilityLabel": "{{completed}} z {{total}} krokov nastavenia dokončených",
+      "checklistTitle": "Kontrolný zoznam nastavenia",
+      "loadErrorTitle": "Nepodarilo sa načítať nastavenie organizácie",
+      "emptyTitle": "Žiadne kroky nastavenia",
+      "emptyDescription": "Pre túto organizáciu momentálne neexistujú žiadne kroky nastavenia.",
+      "permissionDenied": "Nastavenie tejto organizácie môže vykonať iba vlastník, správca alebo správca fakturácie organizácie. $t(organization.boundary.accessDeniedDescription)",
+      "codeReviewerEnabled": "Code Reviewer je zapnutý",
+      "connectSourceFirst": "Pred zapnutím Code Reviewer pripojte GitHub.",
+      "steps": {
+        "sourceControl": {
+          "title": "Pripojiť správu zdrojového kódu",
+          "description": "Pripojte svoju organizáciu GitHub, aby Kilo mohlo pracovať s jej repozitármi."
+        },
+        "codeReviewer": {
+          "title": "Zapnúť Code Reviewer",
+          "description": "Získajte automatické recenzie pull requestov s vyváženými predvolenými nastaveniami."
+        },
+        "inviteTeam": {
+          "title": "Pozvať svoj tím",
+          "description": "Pozvite kolegov na spoluprácu v tejto organizácii."
+        }
+      },
+      "completion": {
+        "title": "Vaša organizácia je pripravená",
+        "description": "Dokončili ste {{completed}} z {{total}} úloh nastavenia.",
+        "hasCredits": "Vaša organizácia má k dispozícii kredity na používanie pre platené modely a Cloud Agent.",
+        "noCredits": "Vaša organizácia zatiaľ nemá kredity na používanie. Auto Free, lokálne nástroje a BYOK sú stále dostupné.",
+        "openOrganization": "Otvoriť organizáciu"
+      }
     }
   },
   "authErrors": {

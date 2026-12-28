@@ -3863,6 +3863,40 @@
       "processingBlocked": "செயலாக்கம் தடுக்கப்பட்டது",
       "processingNeedsReview": "செயலாக்கத்தை மதிப்பாய்வு செய்ய வேண்டும்",
       "retryHint": "Kilo Pass நிலையை மீண்டும் ஏற்ற முயற்சிக்கும்."
+    },
+    "setup": {
+      "title": "நிறுவன அமைப்பு",
+      "description": "உங்கள் நிறுவனத்தைத் தயார் செய்ய இந்தப் படிகளை முடிக்கவும்.",
+      "progressLabel": "{{total}} இல் {{completed}} முடிந்தது",
+      "progressAccessibilityLabel": "{{total}} அமைப்புப் படிகளில் {{completed}} முடிந்தது",
+      "checklistTitle": "அமைப்பு சரிபார்ப்புப் பட்டியல்",
+      "loadErrorTitle": "நிறுவன அமைப்பை ஏற்ற முடியவில்லை",
+      "emptyTitle": "அமைப்புப் படிகள் இல்லை",
+      "emptyDescription": "இந்த நிறுவனத்திற்கு இப்போது அமைப்புப் படிகள் எதுவும் இல்லை.",
+      "permissionDenied": "நிறுவனத்தின் உரிமையாளர், நிர்வாகி அல்லது கட்டண மேலாளர் மட்டுமே இந்த நிறுவனத்தை அமைக்க முடியும். $t(organization.boundary.accessDeniedDescription)",
+      "codeReviewerEnabled": "Code Reviewer இயக்கத்தில் உள்ளது",
+      "connectSourceFirst": "Code Reviewer-ஐ இயக்குவதற்கு முன் GitHub-ஐ இணைக்கவும்.",
+      "steps": {
+        "sourceControl": {
+          "title": "மூலக் கட்டுப்பாட்டை இணைக்கவும்",
+          "description": "Kilo அதன் களஞ்சியங்களுடன் வேலை செய்ய, உங்கள் GitHub நிறுவனத்தை இணைக்கவும்."
+        },
+        "codeReviewer": {
+          "title": "Code Reviewer-ஐ இயக்கவும்",
+          "description": "சமநிலையான இயல்புநிலைகளுடன் தானியங்கி pull request மதிப்பாய்வுகளைப் பெறவும்."
+        },
+        "inviteTeam": {
+          "title": "உங்கள் குழுவை அழைக்கவும்",
+          "description": "இந்த நிறுவனத்தில் ஒத்துழைக்க உறுப்பினர்களை அழைக்கவும்."
+        }
+      },
+      "completion": {
+        "title": "உங்கள் நிறுவனம் தயாராக உள்ளது",
+        "description": "{{total}} அமைப்புப் பணிகளில் {{completed}} முடித்துள்ளீர்கள்.",
+        "hasCredits": "உங்கள் நிறுவனத்தில் கட்டண மாடல்கள் மற்றும் Cloud Agent-க்கான பயன்பாட்டுக் கிரெடிட்கள் உள்ளன.",
+        "noCredits": "உங்கள் நிறுவனத்தில் இன்னும் பயன்பாட்டுக் கிரெடிட்கள் இல்லை. Auto Free, உள்ளூர் கருவிகள் மற்றும் BYOK இன்னும் கிடைக்கின்றன.",
+        "openOrganization": "நிறுவனத்தைத் திறக்கவும்"
+      }
     }
   },
   "authErrors": {

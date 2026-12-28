@@ -3863,6 +3863,40 @@
       "processingBlocked": "Tretman bloke",
       "processingNeedsReview": "Tretman an bezwen verifikasyon",
       "retryHint": "Eseye chaje estati Kilo Pass la ankò."
+    },
+    "setup": {
+      "title": "Konfigirasyon òganizasyon",
+      "description": "Ranpli etap sa yo pou prepare òganizasyon w.",
+      "progressLabel": "{{completed}} sou {{total}} fini",
+      "progressAccessibilityLabel": "{{completed}} sou {{total}} etap konfigirasyon fini",
+      "checklistTitle": "Lis verifikasyon konfigirasyon",
+      "loadErrorTitle": "Nou pa t kapab chaje konfigirasyon òganizasyon an",
+      "emptyTitle": "Pa gen etap konfigirasyon",
+      "emptyDescription": "Pa gen etap konfigirasyon pou òganizasyon sa a kounye a.",
+      "permissionDenied": "Se sèlman yon pwopriyetè, yon administratè oswa yon responsab faktirasyon yon òganizasyon ki ka konfigire òganizasyon sa a. $t(organization.boundary.accessDeniedDescription)",
+      "codeReviewerEnabled": "Code Reviewer aktive",
+      "connectSourceFirst": "Konekte GitHub anvan ou aktive Code Reviewer.",
+      "steps": {
+        "sourceControl": {
+          "title": "Konekte kontwòl sous",
+          "description": "Konekte òganizasyon GitHub ou a pou Kilo ka travay ak depo li yo."
+        },
+        "codeReviewer": {
+          "title": "Aktive Code Reviewer",
+          "description": "Jwenn revizyon pull request otomatik ak paramèt default ki balanse."
+        },
+        "inviteTeam": {
+          "title": "Envite ekip ou a",
+          "description": "Envite kamarad ekip yo pou kolabore nan òganizasyon sa a."
+        }
+      },
+      "completion": {
+        "title": "Òganizasyon w la pare",
+        "description": "Ou fini {{completed}} sou {{total}} tach konfigirasyon yo.",
+        "hasCredits": "Òganizasyon w la gen kredi itilizasyon ki disponib pou modèl peye yo ak Cloud Agent.",
+        "noCredits": "Òganizasyon w la pa gen kredi itilizasyon pou kounye a. Auto Free, zouti lokal yo, ak BYOK toujou disponib.",
+        "openOrganization": "Louvri òganizasyon"
+      }
     }
   },
   "authErrors": {

@@ -3863,6 +3863,40 @@
       "processingBlocked": "Ukucutshungulwa kuvinjiwe",
       "processingNeedsReview": "Ukucutshungulwa kudinga ukuhlolwa",
       "retryHint": "Iphinda izame ukulayisha isimo se-Kilo Pass."
+    },
+    "setup": {
+      "title": "Ukuhlelwa kwenhlangano",
+      "description": "Qedela lezi zinyathelo ukuze ulungiselele inhlangano yakho.",
+      "progressLabel": "{{completed}} kwa-{{total}} kuqediwe",
+      "progressAccessibilityLabel": "{{completed}} kwa-{{total}} izinyathelo zokuhlelwa ziqediwe",
+      "checklistTitle": "Uhlu lokuhlola lokuhlelwa",
+      "loadErrorTitle": "Kuhlulekile ukulayisha ukuhlelwa kwenhlangano",
+      "emptyTitle": "Azikho izinyathelo zokuhlelwa",
+      "emptyDescription": "Azikho izinyathelo zokuhlelwa zale nhlangano okwamanje.",
+      "permissionDenied": "Ngumnikazi wenhlangano, umlawuli noma umphathi wokukhokha kuphela ongakwazi ukuhlela le nhlangano. $t(organization.boundary.accessDeniedDescription)",
+      "codeReviewerEnabled": "I-Code Reviewer ivuliwe",
+      "connectSourceFirst": "Xhuma i-GitHub ngaphambi kokuvula i-Code Reviewer.",
+      "steps": {
+        "sourceControl": {
+          "title": "Xhuma ukulawulwa komthombo",
+          "description": "Xhuma inhlangano yakho ye-GitHub ukuze i-Kilo ikwazi ukusebenza nezindawo zayo zokugcina."
+        },
+        "codeReviewer": {
+          "title": "Vula i-Code Reviewer",
+          "description": "Thola ukubuyekezwa okuzenzakalelayo kwezicelo zokudonsa ngama-default alinganiselayo."
+        },
+        "inviteTeam": {
+          "title": "Mema ithimba lakho",
+          "description": "Mema amalungu ethimba ukuba asebenze ndawonye kule nhlangano."
+        }
+      },
+      "completion": {
+        "title": "Inhlangano yakho isilungile",
+        "description": "Uqedile {{completed}} kwa-{{total}} imisebenzi yokuhlelwa.",
+        "hasCredits": "Inhlangano yakho inamakhredithi okusetshenziswa atholakalayo okwamamodeli akhokhelwayo kanye ne-Cloud Agent.",
+        "noCredits": "Inhlangano yakho ayinamakhredithi okusetshenziswa okwamanje. I-Auto Free, amathuluzi endawo, ne-BYOK kusatholakala.",
+        "openOrganization": "Vula inhlangano"
+      }
     }
   },
   "authErrors": {

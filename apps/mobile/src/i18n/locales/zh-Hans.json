@@ -3791,6 +3791,40 @@
       "processingNeedsReview": "处理情况需要审核",
       "retryHint": "重新加载 Kilo Pass 状态。",
       "paidSeat_one": "{{displayCount}} 个已付费席位"
+    },
+    "setup": {
+      "title": "组织设置",
+      "description": "完成以下步骤以准备您的组织。",
+      "progressLabel": "已完成 {{completed}}/{{total}}",
+      "progressAccessibilityLabel": "已完成 {{completed}}/{{total}} 项设置步骤",
+      "checklistTitle": "设置清单",
+      "loadErrorTitle": "无法加载组织设置",
+      "emptyTitle": "暂无设置步骤",
+      "emptyDescription": "此组织目前没有设置步骤。",
+      "permissionDenied": "只有组织所有者、管理员或账单管理员才能设置此组织。 $t(organization.boundary.accessDeniedDescription)",
+      "codeReviewerEnabled": "Code Reviewer 已开启",
+      "connectSourceFirst": "开启 Code Reviewer 前请先连接 GitHub。",
+      "steps": {
+        "sourceControl": {
+          "title": "连接源代码管理",
+          "description": "连接您的 GitHub 组织，以便 Kilo 使用其仓库。"
+        },
+        "codeReviewer": {
+          "title": "开启 Code Reviewer",
+          "description": "使用均衡的默认设置获取自动拉取请求审查。"
+        },
+        "inviteTeam": {
+          "title": "邀请您的团队",
+          "description": "邀请队友在此组织中协作。"
+        }
+      },
+      "completion": {
+        "title": "您的组织已准备就绪",
+        "description": "您已完成 {{completed}}/{{total}} 项设置任务。",
+        "hasCredits": "您的组织有可用于付费模型和 Cloud Agent 的使用额度。",
+        "noCredits": "您的组织尚无使用额度。Auto Free、本地工具和 BYOK 仍可使用。",
+        "openOrganization": "打开组织"
+      }
     }
   },
   "feedback": {

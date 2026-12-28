@@ -3863,6 +3863,40 @@
       "processingBlocked": "Өңдеу бұғатталған",
       "processingNeedsReview": "Өңдеуді тексеру қажет",
       "retryHint": "Kilo Pass күйін жүктеуді қайталайды."
+    },
+    "setup": {
+      "title": "Ұйымды орнату",
+      "description": "Ұйымыңызды дайындау үшін осы қадамдарды орындаңыз.",
+      "progressLabel": "{{total}} ішінен {{completed}} аяқталды",
+      "progressAccessibilityLabel": "{{total}} ішінен {{completed}} орнату қадамы аяқталды",
+      "checklistTitle": "Орнату тексеру тізімі",
+      "loadErrorTitle": "Ұйымды орнатуды жүктеу мүмкін болмады",
+      "emptyTitle": "Орнату қадамдары жоқ",
+      "emptyDescription": "Қазір бұл ұйым үшін орнату қадамдары жоқ.",
+      "permissionDenied": "Бұл ұйымды тек ұйымның иесі, әкімшісі немесе төлем менеджері орната алады. $t(organization.boundary.accessDeniedDescription)",
+      "codeReviewerEnabled": "Code Reviewer қосулы",
+      "connectSourceFirst": "Code Reviewer іске қоспас бұрын GitHub-ты қосыңыз.",
+      "steps": {
+        "sourceControl": {
+          "title": "Бастапқы кодты басқаруды қосыңыз",
+          "description": "Kilo оның репозиторийлерімен жұмыс істей алуы үшін GitHub ұйымыңызды қосыңыз."
+        },
+        "codeReviewer": {
+          "title": "Code Reviewer іске қосыңыз",
+          "description": "Теңгерімді әдепкі параметрлермен автоматты pull request шолуларын алыңыз."
+        },
+        "inviteTeam": {
+          "title": "Командаңызды шақырыңыз",
+          "description": "Осы ұйымда бірлесіп жұмыс істеу үшін командаластарды шақырыңыз."
+        }
+      },
+      "completion": {
+        "title": "Ұйымыңыз дайын",
+        "description": "Сіз {{total}} ішінен {{completed}} орнату тапсырмасын орындадыңыз.",
+        "hasCredits": "Ұйымыңызда ақылы модельдер мен Cloud Agent үшін пайдалану кредиттері бар.",
+        "noCredits": "Ұйымыңызда әлі пайдалану кредиттері жоқ. Auto Free, жергілікті құралдар және BYOK әлі де қолжетімді.",
+        "openOrganization": "Ұйымды ашу"
+      }
     }
   },
   "authErrors": {

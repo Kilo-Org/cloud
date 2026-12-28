@@ -3,9 +3,9 @@
 
 // Create-organization screen contract: an empty name is refused before any
 // request, a valid one creates with `autoAddCreator`, the new organization
-// becomes the selection and the stack lands on its hub — popped over the hub
-// the boundary entered with, pushed past itself from the Profile entry — a
-// create whose screen was left only refreshes the list, a failed refresh
+// becomes the selection and the stack lands on its setup screen — over the hub
+// the boundary entered with, or rebuilt above the missing hub from the Profile
+// entry — a create whose screen was left only refreshes the list, a failed refresh
 // reports the organization without moving the selection, a failure is
 // announced through the status line and frees the form even while the
 // connectivity manager reports the device offline, the submit control stays
@@ -25,7 +25,10 @@ import '@/i18n';
 // Android, `announceForAccessibility` on iOS — is what the failure cases pin.
 import { AccessibleStatus } from '@/components/ui/accessible-status';
 import { CreateOrganizationScreen } from './create-organization-screen';
-import { ORGANIZATION_HUB_PATH, ORGANIZATION_HUB_ROUTE_NAME } from '@/lib/organization-navigation';
+import {
+  ORGANIZATION_HUB_ROUTE_NAME,
+  ORGANIZATION_SETUP_PATH,
+} from '@/lib/organization-navigation';
 
 // `vi.mock` factories are hoisted above the statements in this file, so the
 // shared doubles live in `vi.hoisted` and the factories only read them.
@@ -294,9 +297,9 @@ describe('CreateOrganizationScreen', () => {
     unmount();
   });
 
-  it('creates with the trimmed name, selects the new organization and lands on its hub', async () => {
-    // The Profile entry pushes create over no hub, so the completion still
-    // pushes the hub and retires the create route after its transition.
+  it('creates with the trimmed name, selects the new organization and lands on its setup screen', async () => {
+    // The Profile entry pushes create over no hub, so the completion replaces
+    // the create route with setup and retires create after its transition.
     setStack(['create']);
     mocks.createMutate.mockResolvedValue({ organization: { id: 'org-new' } });
     const { renderer, queryClient, unmount } = await mount();
@@ -313,15 +316,16 @@ describe('CreateOrganizationScreen', () => {
     // become the new organization's owner.
     expect(mocks.createMutate).toHaveBeenCalledWith({ name: 'Acme', autoAddCreator: true });
     expect(mocks.setOrganizationId).toHaveBeenCalledWith('org-new');
-    expect(mocks.replace).toHaveBeenCalledWith(ORGANIZATION_HUB_PATH);
+    expect(mocks.replace).toHaveBeenCalledWith(ORGANIZATION_SETUP_PATH);
     expect(router.dismissTo).not.toHaveBeenCalled();
     unmount();
   });
 
-  it('pops back to the hub the boundary entered with instead of pushing a second one', async () => {
+  it('replaces create with setup over the hub the boundary entered with', async () => {
     // The boundary's no-organization state enters create with the hub already
-    // beneath it, so a pushed hub would leave two of them and Back would land on
-    // the stale one instead of leaving the flow.
+    // beneath it. Setup belongs above that hub, so the swap keeps one hub under
+    // the setup screen through the stack-safe replace instead of popping to the
+    // hub and pushing setup as a second navigation.
     setStack([ORGANIZATION_HUB_ROUTE_NAME, 'create']);
     mocks.createMutate.mockResolvedValue({ organization: { id: 'org-new' } });
     const { renderer, queryClient, unmount } = await mount();
@@ -333,17 +337,13 @@ describe('CreateOrganizationScreen', () => {
     });
 
     expect(mocks.setOrganizationId).toHaveBeenCalledWith('org-new');
-    // One POP_TO over the existing hub: never the push-plus-retire replace, and
-    // never a plain push of the hub.
-    expect(router.dismissTo).toHaveBeenCalledTimes(1);
-    expect(router.dismissTo).toHaveBeenCalledWith(ORGANIZATION_HUB_PATH);
-    expect(mocks.replace).not.toHaveBeenCalled();
+    expect(mocks.replace).toHaveBeenCalledWith(ORGANIZATION_SETUP_PATH);
+    expect(router.dismissTo).not.toHaveBeenCalled();
     expect(router.push).not.toHaveBeenCalled();
-    expect(stack.routes).toEqual([{ name: ORGANIZATION_HUB_ROUTE_NAME }]);
     unmount();
   });
 
-  it('pushes the hub past the create route when the hub is not beneath it', async () => {
+  it('replaces create with setup when the hub is not beneath it', async () => {
     // A POP_TO with no matching route rewrites the stack in one commit, the
     // shape the Android native stack crashes on, so the push-based entry keeps
     // the stack-safe replace.
@@ -358,7 +358,7 @@ describe('CreateOrganizationScreen', () => {
     });
 
     expect(mocks.setOrganizationId).toHaveBeenCalledWith('org-new');
-    expect(mocks.replace).toHaveBeenCalledWith(ORGANIZATION_HUB_PATH);
+    expect(mocks.replace).toHaveBeenCalledWith(ORGANIZATION_SETUP_PATH);
     expect(router.dismissTo).not.toHaveBeenCalled();
     expect(router.push).not.toHaveBeenCalled();
     unmount();
@@ -550,7 +550,7 @@ describe('CreateOrganizationScreen', () => {
     });
 
     expect(mocks.setOrganizationId).toHaveBeenCalledWith('org-new');
-    expect(mocks.replace).toHaveBeenCalledWith(ORGANIZATION_HUB_PATH);
+    expect(mocks.replace).toHaveBeenCalledWith(ORGANIZATION_SETUP_PATH);
     unmount();
   });
 

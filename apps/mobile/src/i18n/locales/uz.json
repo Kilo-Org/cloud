@@ -3863,6 +3863,40 @@
       "processingBlocked": "Qayta ishlash bloklandi",
       "processingNeedsReview": "Qayta ishlash jarayonini tekshirish kerak",
       "retryHint": "Kilo Pass holatini qayta yuklaydi."
+    },
+    "setup": {
+      "title": "Tashkilotni sozlash",
+      "description": "Tashkilotingizni tayyorlash uchun quyidagi qadamlarni bajaring.",
+      "progressLabel": "{{total}} dan {{completed}} tasi bajarildi",
+      "progressAccessibilityLabel": "{{total}} ta sozlash qadamidan {{completed}} tasi bajarildi",
+      "checklistTitle": "Sozlash ro'yxati",
+      "loadErrorTitle": "Tashkilot sozlash ma'lumotlarini yuklab bo'lmadi",
+      "emptyTitle": "Sozlash qadamlari yo'q",
+      "emptyDescription": "Hozirda bu tashkilot uchun sozlash qadamlari mavjud emas.",
+      "permissionDenied": "Bu tashkilotni faqat tashkilot egasi, administratori yoki to'lov menejeri sozlay oladi. $t(organization.boundary.accessDeniedDescription)",
+      "codeReviewerEnabled": "Code Reviewer yoqilgan",
+      "connectSourceFirst": "Code Reviewer'ni yoqishdan oldin GitHub'ni ulang.",
+      "steps": {
+        "sourceControl": {
+          "title": "Manba nazoratini ulash",
+          "description": "Kilo uning repozitoriylari bilan ishlashi uchun GitHub tashkilotingizni ulang."
+        },
+        "codeReviewer": {
+          "title": "Code Reviewer'ni yoqish",
+          "description": "Balanslangan standart sozlamalar bilan avtomatik pull request sharhlarini oling."
+        },
+        "inviteTeam": {
+          "title": "Jamoangizni taklif qiling",
+          "description": "Bu tashkilotda hamkorlik qilish uchun jamoadoshlarni taklif qiling."
+        }
+      },
+      "completion": {
+        "title": "Tashkilotingiz tayyor",
+        "description": "Siz {{total}} ta sozlash vazifasidan {{completed}} tasini bajardingiz.",
+        "hasCredits": "Tashkilotingizda pullik modellar va Cloud Agent uchun foydalanish kreditlari mavjud.",
+        "noCredits": "Tashkilotingizda hali foydalanish kreditlari yo'q. Auto Free, mahalliy vositalar va BYOK hali ham mavjud.",
+        "openOrganization": "Tashkilotni ochish"
+      }
     }
   },
   "authErrors": {

@@ -3863,6 +3863,40 @@
       "processingBlocked": "සැකසීම අවහිර වී ඇත",
       "processingNeedsReview": "සැකසීම සමාලෝචනය කළ යුතුයි",
       "retryHint": "Kilo Pass තත්ත්වය පූරණය කිරීමට නැවත උත්සාහ කරයි."
+    },
+    "setup": {
+      "title": "සංවිධාන සැකසුම",
+      "description": "ඔබේ සංවිධානය සූදානම් කිරීමට මෙම පියවර සම්පූර්ණ කරන්න.",
+      "progressLabel": "{{completed}} / {{total}} සම්පූර්ණයි",
+      "progressAccessibilityLabel": "{{completed}} / {{total}} සැකසුම් පියවර සම්පූර්ණයි",
+      "checklistTitle": "සැකසුම් ලැයිස්තුව",
+      "loadErrorTitle": "සංවිධාන සැකසුම පූරණය කළ නොහැකි විය",
+      "emptyTitle": "සැකසුම් පියවර නැත",
+      "emptyDescription": "මෙම සංවිධානය සඳහා දැනට සැකසුම් පියවර නැත.",
+      "permissionDenied": "මෙම සංවිධානය සැකසිය හැක්කේ එහි හිමිකරුට, පරිපාලකට හෝ බිල්පත් කළමනාකරුට පමණි. $t(organization.boundary.accessDeniedDescription)",
+      "codeReviewerEnabled": "Code Reviewer සක්‍රීයයි",
+      "connectSourceFirst": "Code Reviewer සක්‍රීය කිරීමට පෙර GitHub සම්බන්ධ කරන්න.",
+      "steps": {
+        "sourceControl": {
+          "title": "මූලාශ්‍ර පාලනය සම්බන්ධ කරන්න",
+          "description": "Kilo හට එහි රෙපොසිටරි සමඟ වැඩ කළ හැකි වන පරිදි ඔබේ GitHub සංවිධානය සම්බන්ධ කරන්න."
+        },
+        "codeReviewer": {
+          "title": "Code Reviewer සක්‍රීය කරන්න",
+          "description": "සමතුලිත පෙරනිමි සැකසුම් සමඟ ස්වයංක්‍රීය pull request සමාලෝචන ලබා ගන්න."
+        },
+        "inviteTeam": {
+          "title": "ඔබේ කණ්ඩායමට ආරාධනා කරන්න",
+          "description": "මෙම සංවිධානයේ සහයෝගීව වැඩ කිරීමට කණ්ඩායම් සගයන්ට ආරාධනා කරන්න."
+        }
+      },
+      "completion": {
+        "title": "ඔබේ සංවිධානය සූදානම්",
+        "description": "ඔබ {{total}} න් {{completed}} සැකසුම් කාර්යයන් සම්පූර්ණ කර ඇත.",
+        "hasCredits": "ඔබේ සංවිධානය සතුව ගෙවන මාදිලි සහ Cloud Agent සඳහා භාවිත ක්‍රෙඩිට් තිබේ.",
+        "noCredits": "ඔබේ සංවිධානයට තවම භාවිත ක්‍රෙඩිට් නැත. Auto Free, දේශීය මෙවලම් සහ BYOK තවමත් ලබා ගත හැක.",
+        "openOrganization": "සංවිධානය විවෘත කරන්න"
+      }
     }
   },
   "authErrors": {

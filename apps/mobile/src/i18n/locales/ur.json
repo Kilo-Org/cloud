@@ -3863,6 +3863,40 @@
       "processingBlocked": "پروسیسنگ مسدود",
       "processingNeedsReview": "پروسیسنگ کا جائزہ درکار ہے",
       "retryHint": "Kilo Pass کی حالت دوبارہ لوڈ کرنے کی کوشش کرتا ہے۔"
+    },
+    "setup": {
+      "title": "تنظیم کا سیٹ اپ",
+      "description": "اپنی تنظیم تیار کرنے کے لیے یہ مراحل مکمل کریں۔",
+      "progressLabel": "{{total}} میں سے {{completed}} مکمل",
+      "progressAccessibilityLabel": "{{total}} میں سے {{completed}} سیٹ اپ مراحل مکمل",
+      "checklistTitle": "سیٹ اپ چیک لسٹ",
+      "loadErrorTitle": "تنظیم کا سیٹ اپ لوڈ نہیں ہو سکا",
+      "emptyTitle": "سیٹ اپ کے کوئی مراحل نہیں",
+      "emptyDescription": "اس تنظیم کے لیے ابھی سیٹ اپ کا کوئی مرحلہ نہیں ہے۔",
+      "permissionDenied": "صرف تنظیم کا مالک، منتظم یا بلنگ مینیجر ہی اس تنظیم کا سیٹ اپ کر سکتا ہے۔ $t(organization.boundary.accessDeniedDescription)",
+      "codeReviewerEnabled": "کوڈ ریویور آن ہے",
+      "connectSourceFirst": "کوڈ ریویور آن کرنے سے پہلے GitHub کو منسلک کریں۔",
+      "steps": {
+        "sourceControl": {
+          "title": "سورس کنٹرول منسلک کریں",
+          "description": "اپنی GitHub تنظیم کو منسلک کریں تاکہ Kilo اس کے ریپوزٹریز کے ساتھ کام کر سکے۔"
+        },
+        "codeReviewer": {
+          "title": "کوڈ ریویور آن کریں",
+          "description": "متوازن ڈیفالٹس کے ساتھ خودکار پل ریکویسٹ ریویوز حاصل کریں۔"
+        },
+        "inviteTeam": {
+          "title": "اپنی ٹیم کو مدعو کریں",
+          "description": "اس تنظیم میں تعاون کے لیے ٹیم کے ساتھیوں کو مدعو کریں۔"
+        }
+      },
+      "completion": {
+        "title": "آپ کی تنظیم تیار ہے",
+        "description": "آپ نے {{total}} میں سے {{completed}} سیٹ اپ کام مکمل کیے۔",
+        "hasCredits": "آپ کی تنظیم کے پاس بامعاوضہ ماڈلز اور Cloud Agent کے لیے استعمال کے کریڈٹس دستیاب ہیں۔",
+        "noCredits": "آپ کی تنظیم کے پاس ابھی تک استعمال کے کریڈٹس نہیں ہیں۔ Auto Free، مقامی ٹولز، اور BYOK اب بھی دستیاب ہیں۔",
+        "openOrganization": "تنظیم کھولیں"
+      }
     }
   },
   "authErrors": {

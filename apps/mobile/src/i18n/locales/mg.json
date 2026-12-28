@@ -3863,6 +3863,40 @@
       "processingBlocked": "Voasakana ny fikirakirana",
       "processingNeedsReview": "Mila dinihina ny fikirakirana",
       "retryHint": "Manandrana maka indray ny satan'ny Kilo Pass."
+    },
+    "setup": {
+      "title": "Fandrindrana ny fikambanana",
+      "description": "Ataovy ireto dingana ireto mba hanomanana ny fikambananao.",
+      "progressLabel": "{{completed}} amin'ny {{total}} vita",
+      "progressAccessibilityLabel": "{{completed}} amin'ny {{total}} dingana fanomanana vita",
+      "checklistTitle": "Lisitry ny fanomanana",
+      "loadErrorTitle": "Tsy afaka naka ny fanomanana ny fikambanana",
+      "emptyTitle": "Tsy misy dingana fanomanana",
+      "emptyDescription": "Tsy misy dingana fanomanana ho an'ity fikambanana ity amin'izao fotoana izao.",
+      "permissionDenied": "Ny tompon'ny fikambanana, ny mpitantana na ny mpitantana ny faktiora ihany no afaka manomana ity fikambanana ity. $t(organization.boundary.accessDeniedDescription)",
+      "codeReviewerEnabled": "Mandeha ny Code Reviewer",
+      "connectSourceFirst": "Ampifandraiso aloha ny GitHub vao mampandeha ny Code Reviewer.",
+      "steps": {
+        "sourceControl": {
+          "title": "Ampifandraiso ny fifehezana ny loharano",
+          "description": "Ampifandraiso ny fikambanana GitHub-nao mba ahafahan'ny Kilo miasa amin'ny repozitory ao aminy."
+        },
+        "codeReviewer": {
+          "title": "Ampandeho ny Code Reviewer",
+          "description": "Mahazoa fanamarinana pull request ho azy miaraka amin'ny safidy voalohany mandanjalanja."
+        },
+        "inviteTeam": {
+          "title": "Asao ny ekipanao",
+          "description": "Asao ny mpiara-miasa mba hiara-miasa amin'ity fikambanana ity."
+        }
+      },
+      "completion": {
+        "title": "Vonona ny fikambananao",
+        "description": "Vita aminao ny {{completed}} amin'ny {{total}} asa fanomanana.",
+        "hasCredits": "Manana kireditra fampiasana ho an'ny maodely aloa sy Cloud Agent ny fikambananao.",
+        "noCredits": "Tsy manana kireditra fampiasana ny fikambananao amin'izao. Mbola misy ny Auto Free, ny fitaovana eo an-toerana, ary ny BYOK.",
+        "openOrganization": "Sokafy ny fikambanana"
+      }
     }
   },
   "authErrors": {

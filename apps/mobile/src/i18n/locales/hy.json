@@ -3863,6 +3863,40 @@
       "processingBlocked": "Մշակումն արգելափակված է",
       "processingNeedsReview": "Մշակումը ստուգման կարիք ունի",
       "retryHint": "Կրկին փորձում է բեռնել Kilo Pass-ի կարգավիճակը։"
+    },
+    "setup": {
+      "title": "Կազմակերպության կարգավորում",
+      "description": "Լրացրեք այս քայլերը ձեր կազմակերպությունը պատրաստելու համար։",
+      "progressLabel": "{{completed}} / {{total}} ավարտված",
+      "progressAccessibilityLabel": "{{completed}} / {{total}} կարգավորման քայլ ավարտված",
+      "checklistTitle": "Կարգավորման ստուգաթերթ",
+      "loadErrorTitle": "Չհաջողվեց բեռնել կազմակերպության կարգավորումը",
+      "emptyTitle": "Կարգավորման քայլեր չկան",
+      "emptyDescription": "Այս կազմակերպության համար այժմ կարգավորման քայլեր չկան։",
+      "permissionDenied": "Այս կազմակերպությունը կարող են կարգավորել միայն կազմակերպության սեփականատերը, ադմինիստրատորը կամ վճարումների կառավարիչը։ $t(organization.boundary.accessDeniedDescription)",
+      "codeReviewerEnabled": "Code Reviewer-ը միացված է",
+      "connectSourceFirst": "Միացրեք GitHub-ը նախքան Code Reviewer-ը միացնելը։",
+      "steps": {
+        "sourceControl": {
+          "title": "Միացրեք կոդի աղբյուրի կառավարումը",
+          "description": "Միացրեք ձեր GitHub կազմակերպությունը, որպեսզի Kilo-ն կարողանա աշխատել դրա պահոցների հետ։"
+        },
+        "codeReviewer": {
+          "title": "Միացրեք Code Reviewer-ը",
+          "description": "Ստացեք ավտոմատ pull request-ների վերանայումներ հավասարակշռված լռելյայն կարգավորումներով։"
+        },
+        "inviteTeam": {
+          "title": "Հրավիրեք ձեր թիմին",
+          "description": "Հրավիրեք թիմակիցներին համագործակցելու այս կազմակերպությունում։"
+        }
+      },
+      "completion": {
+        "title": "Ձեր կազմակերպությունը պատրաստ է",
+        "description": "Դուք ավարտել եք {{total}} կարգավորման առաջադրանքից {{completed}}-ը։",
+        "hasCredits": "Ձեր կազմակերպությունն ունի օգտագործման կրեդիտներ վճարովի մոդելների և Cloud Agent-ի համար։",
+        "noCredits": "Ձեր կազմակերպությունը դեռ օգտագործման կրեդիտներ չունի։ Auto Free-ը, տեղական գործիքները և BYOK-ը դեռ հասանելի են։",
+        "openOrganization": "Բացել կազմակերպությունը"
+      }
     }
   },
   "authErrors": {

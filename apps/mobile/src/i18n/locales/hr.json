@@ -3933,6 +3933,40 @@
       "processingNeedsReview": "Potrebna je provjera obrade",
       "retryHint": "Ponovno pokušava učitati status pretplate Kilo Pass.",
       "paidSeat_few": "{{displayCount}} plaćena mjesta"
+    },
+    "setup": {
+      "title": "Postavljanje organizacije",
+      "description": "Dovršite ove korake kako biste pripremili svoju organizaciju.",
+      "progressLabel": "{{completed}} od {{total}} dovršeno",
+      "progressAccessibilityLabel": "{{completed}} od {{total}} koraka postavljanja dovršeno",
+      "checklistTitle": "Kontrolni popis postavljanja",
+      "loadErrorTitle": "Nije moguće učitati postavljanje organizacije",
+      "emptyTitle": "Nema koraka postavljanja",
+      "emptyDescription": "Trenutačno nema koraka postavljanja za ovu organizaciju.",
+      "permissionDenied": "Samo vlasnik organizacije, administrator ili upravitelj naplate može postaviti ovu organizaciju. $t(organization.boundary.accessDeniedDescription)",
+      "codeReviewerEnabled": "Code Reviewer je uključen",
+      "connectSourceFirst": "Povežite GitHub prije nego što uključite Code Reviewer.",
+      "steps": {
+        "sourceControl": {
+          "title": "Povežite kontrolu izvornog koda",
+          "description": "Povežite svoju GitHub organizaciju kako bi Kilo mogao raditi s njezinim repozitorijima."
+        },
+        "codeReviewer": {
+          "title": "Uključite Code Reviewer",
+          "description": "Dobijte automatske recenzije pull requestova s uravnoteženim zadanim postavkama."
+        },
+        "inviteTeam": {
+          "title": "Pozovite svoj tim",
+          "description": "Pozovite članove tima da surađuju u ovoj organizaciji."
+        }
+      },
+      "completion": {
+        "title": "Vaša organizacija je spremna",
+        "description": "Dovršili ste {{completed}} od {{total}} zadataka postavljanja.",
+        "hasCredits": "Vaša organizacija ima dostupne kredite za korištenje za plaćene modele i Cloud Agent.",
+        "noCredits": "Vaša organizacija još nema kredite za korištenje. Auto Free, lokalni alati i BYOK još su dostupni.",
+        "openOrganization": "Otvorite organizaciju"
+      }
     }
   },
   "authErrors": {

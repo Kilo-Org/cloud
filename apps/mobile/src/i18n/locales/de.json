@@ -3855,6 +3855,40 @@
       "processingBlocked": "Verarbeitung blockiert",
       "processingNeedsReview": "Verarbeitung muss geprüft werden",
       "retryHint": "Lädt den Status von Kilo Pass erneut."
+    },
+    "setup": {
+      "title": "Organisation einrichten",
+      "description": "Schließe diese Schritte ab, um deine Organisation vorzubereiten.",
+      "progressLabel": "{{completed}} von {{total}} abgeschlossen",
+      "progressAccessibilityLabel": "{{completed}} von {{total}} Einrichtungsschritten abgeschlossen",
+      "checklistTitle": "Einrichtungs-Checkliste",
+      "loadErrorTitle": "Organisations-Einrichtung konnte nicht geladen werden",
+      "emptyTitle": "Keine Einrichtungsschritte",
+      "emptyDescription": "Derzeit gibt es keine Einrichtungsschritte für diese Organisation.",
+      "permissionDenied": "Nur Inhaber, Admins oder Abrechnungsmanager einer Organisation können diese Organisation einrichten. $t(organization.boundary.accessDeniedDescription)",
+      "codeReviewerEnabled": "Code Reviewer ist aktiviert",
+      "connectSourceFirst": "Verbinde GitHub, bevor du Code Reviewer aktivierst.",
+      "steps": {
+        "sourceControl": {
+          "title": "Quellcodeverwaltung verbinden",
+          "description": "Verbinde deine GitHub-Organisation, damit Kilo mit deren Repositories arbeiten kann."
+        },
+        "codeReviewer": {
+          "title": "Code Reviewer aktivieren",
+          "description": "Erhalte automatische Pull-Request-Reviews mit ausgewogenen Standardeinstellungen."
+        },
+        "inviteTeam": {
+          "title": "Team einladen",
+          "description": "Lade Teammitglieder ein, um in dieser Organisation zusammenzuarbeiten."
+        }
+      },
+      "completion": {
+        "title": "Deine Organisation ist bereit",
+        "description": "Du hast {{completed}} von {{total}} Einrichtungsaufgaben abgeschlossen.",
+        "hasCredits": "Deine Organisation verfügt über Nutzungsguthaben für kostenpflichtige Modelle und Cloud Agent.",
+        "noCredits": "Deine Organisation hat noch kein Nutzungsguthaben. Auto Free, lokale Tools und BYOK sind weiterhin verfügbar.",
+        "openOrganization": "Organisation öffnen"
+      }
     }
   },
   "feedback": {

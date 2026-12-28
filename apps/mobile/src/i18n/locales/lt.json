@@ -4003,6 +4003,40 @@
       "retryHint": "Bando iš naujo įkelti Kilo Pass būseną.",
       "paidSeat_few": "{{displayCount}} apmokėtos vietos",
       "paidSeat_many": "{{displayCount}} apmokėtos vietos"
+    },
+    "setup": {
+      "title": "Organizacijos sąranka",
+      "description": "Atlikite šiuos veiksmus, kad paruoštumėte savo organizaciją.",
+      "progressLabel": "{{completed}} iš {{total}} atlikta",
+      "progressAccessibilityLabel": "{{completed}} iš {{total}} sąrankos žingsnių atlikta",
+      "checklistTitle": "Sąrankos kontrolinis sąrašas",
+      "loadErrorTitle": "Nepavyko įkelti organizacijos sąrankos",
+      "emptyTitle": "Sąrankos žingsnių nėra",
+      "emptyDescription": "Šiuo metu šiai organizacijai nėra sąrankos žingsnių.",
+      "permissionDenied": "Organizacijos sąranką gali atlikti tik organizacijos savininkas, administratorius arba atsiskaitymų administratorius. $t(organization.boundary.accessDeniedDescription)",
+      "codeReviewerEnabled": "Code Reviewer įjungtas",
+      "connectSourceFirst": "Prijunkite GitHub prieš įjungdami Code Reviewer.",
+      "steps": {
+        "sourceControl": {
+          "title": "Prijunkite šaltinio valdymą",
+          "description": "Prijunkite savo GitHub organizaciją, kad Kilo galėtų dirbti su jos saugyklomis."
+        },
+        "codeReviewer": {
+          "title": "Įjunkite Code Reviewer",
+          "description": "Gaukite automatines pull request peržiūras su subalansuotais numatytaisiais nustatymais."
+        },
+        "inviteTeam": {
+          "title": "Pakvieskite savo komandą",
+          "description": "Pakvieskite komandos narius bendradarbiauti šioje organizacijoje."
+        }
+      },
+      "completion": {
+        "title": "Jūsų organizacija paruošta",
+        "description": "Atlikote {{completed}} iš {{total}} sąrankos užduočių.",
+        "hasCredits": "Jūsų organizacija turi naudojimo kreditų, skirtų mokamiems modeliams ir Cloud Agent.",
+        "noCredits": "Jūsų organizacija dar neturi naudojimo kreditų. Auto Free, vietiniai įrankiai ir BYOK vis dar prieinami.",
+        "openOrganization": "Atidaryti organizaciją"
+      }
     }
   },
   "authErrors": {

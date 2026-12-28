@@ -3863,6 +3863,40 @@
       "processingBlocked": "پروسس بند شوی",
       "processingNeedsReview": "پروسس بیاکتنې ته اړتیا لري",
       "retryHint": "د Kilo Pass د حالت د بارولو بیا هڅه کوي."
+    },
+    "setup": {
+      "title": "د سازمان چمتو کول",
+      "description": "خپل سازمان چمتو کولو لپاره دا ګامونه بشپړ کړئ.",
+      "progressLabel": "{{completed}} له {{total}} څخه بشپړ شوي",
+      "progressAccessibilityLabel": "د چمتو کولو له {{total}} ګامونو څخه {{completed}} بشپړ شوي",
+      "checklistTitle": "د چمتو کولو چک لیست",
+      "loadErrorTitle": "د سازمان چمتو کول بار نه شول",
+      "emptyTitle": "د چمتو کولو ګامونه نشته",
+      "emptyDescription": "اوس مهال د دې سازمان لپاره د چمتو کولو ګامونه نشته.",
+      "permissionDenied": "یوازې د سازمان مالک، مدیر یا د بلونو مدیر کولی شي دا سازمان چمتو کړي. $t(organization.boundary.accessDeniedDescription)",
+      "codeReviewerEnabled": "Code Reviewer فعال دی",
+      "connectSourceFirst": "د Code Reviewer د فعالولو دمخه GitHub وصل کړئ.",
+      "steps": {
+        "sourceControl": {
+          "title": "سرچ کنټرول وصل کړئ",
+          "description": "خپل GitHub سازمان وصل کړئ ترڅو Kilo وکولی شي د هغه له ریپوزیټریونو سره کار وکړي."
+        },
+        "codeReviewer": {
+          "title": "Code Reviewer فعال کړئ",
+          "description": "د متوازنو ډیفالټونو سره د پل ریکویسټ اتومات بیاکتنې ترلاسه کړئ."
+        },
+        "inviteTeam": {
+          "title": "خپل ټیم ته بلنه ورکړئ",
+          "description": "خپلو ټیم ملګرو ته بلنه ورکړئ چې په دې سازمان کې همکاري وکړي."
+        }
+      },
+      "completion": {
+        "title": "ستاسو سازمان چمتو دی",
+        "description": "تاسو د چمتو کولو له {{total}} دندو څخه {{completed}} بشپړې کړې.",
+        "hasCredits": "ستاسو سازمان د تادیه شوو ماډلونو او Cloud Agent لپاره د کارولو کریډیټونه لري.",
+        "noCredits": "ستاسو سازمان لا هم د کارولو کریډیټونه نه لري. Auto Free، ځایي وسایل او BYOK لاهم شته.",
+        "openOrganization": "سازمان خلاص کړئ"
+      }
     }
   },
   "authErrors": {

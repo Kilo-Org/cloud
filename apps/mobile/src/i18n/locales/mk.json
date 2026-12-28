@@ -3863,6 +3863,40 @@
       "processingBlocked": "Обработката е блокирана",
       "processingNeedsReview": "Потребна е проверка на обработката",
       "retryHint": "Повторно се обидува да го вчита статусот на Kilo Pass."
+    },
+    "setup": {
+      "title": "Поставување на организацијата",
+      "description": "Завршете ги овие чекори за да ја подготвите вашата организација.",
+      "progressLabel": "{{completed}} од {{total}} завршени",
+      "progressAccessibilityLabel": "{{completed}} од {{total}} чекори за поставување се завршени",
+      "checklistTitle": "Контролна листа за поставување",
+      "loadErrorTitle": "Не можеше да се вчита поставувањето на организацијата",
+      "emptyTitle": "Нема чекори за поставување",
+      "emptyDescription": "Во моментов нема чекори за поставување за оваа организација.",
+      "permissionDenied": "Само сопственик, администратор или одговорен за наплата на организацијата може да ја постави оваа организација. $t(organization.boundary.accessDeniedDescription)",
+      "codeReviewerEnabled": "Code Reviewer е вклучен",
+      "connectSourceFirst": "Поврзете GitHub пред да го вклучите Code Reviewer.",
+      "steps": {
+        "sourceControl": {
+          "title": "Поврзете контрола на извор",
+          "description": "Поврзете ја вашата GitHub организација за да може Kilo да работи со нејзините репозитории."
+        },
+        "codeReviewer": {
+          "title": "Вклучете го Code Reviewer",
+          "description": "Добивајте автоматски прегледи на барања за повлекување со избалансирани стандардни поставки."
+        },
+        "inviteTeam": {
+          "title": "Поканете го вашиот тим",
+          "description": "Поканете членови на тимот да соработуваат во оваа организација."
+        }
+      },
+      "completion": {
+        "title": "Вашата организација е подготвена",
+        "description": "Ги завршивте {{completed}} од {{total}} задачи за поставување.",
+        "hasCredits": "Вашата организација има достапни кредити за користење за платени модели и Cloud Agent.",
+        "noCredits": "Вашата организација сè уште нема кредити за користење. Auto Free, локалните алатки и BYOK сè уште се достапни.",
+        "openOrganization": "Отворете ја организацијата"
+      }
     }
   },
   "authErrors": {

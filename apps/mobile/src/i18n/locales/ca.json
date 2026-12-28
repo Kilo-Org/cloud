@@ -3933,6 +3933,40 @@
       "processingNeedsReview": "Cal revisar el processament",
       "retryHint": "Torna a provar de carregar l'estat de Kilo Pass.",
       "paidSeat_many": "{{displayCount}} llicències de pagament"
+    },
+    "setup": {
+      "title": "Configuració de l'organització",
+      "description": "Completa aquests passos per preparar la teva organització.",
+      "progressLabel": "{{completed}} de {{total}} completats",
+      "progressAccessibilityLabel": "{{completed}} de {{total}} passos de configuració completats",
+      "checklistTitle": "Llista de comprovació de configuració",
+      "loadErrorTitle": "No s'ha pogut carregar la configuració de l'organització",
+      "emptyTitle": "No hi ha passos de configuració",
+      "emptyDescription": "Ara mateix no hi ha passos de configuració per a aquesta organització.",
+      "permissionDenied": "Només un propietari, administrador o gestor de facturació d'una organització pot configurar aquesta organització. $t(organization.boundary.accessDeniedDescription)",
+      "codeReviewerEnabled": "Code Reviewer està activat",
+      "connectSourceFirst": "Connecta GitHub abans d'activar Code Reviewer.",
+      "steps": {
+        "sourceControl": {
+          "title": "Connecta el control de versions",
+          "description": "Connecta la teva organització de GitHub perquè Kilo pugui treballar amb els seus repositoris."
+        },
+        "codeReviewer": {
+          "title": "Activa Code Reviewer",
+          "description": "Obtén revisions automàtiques de pull requests amb valors predeterminats equilibrats."
+        },
+        "inviteTeam": {
+          "title": "Convida el teu equip",
+          "description": "Convida companys d'equip a col·laborar en aquesta organització."
+        }
+      },
+      "completion": {
+        "title": "La teva organització està a punt",
+        "description": "Has completat {{completed}} de {{total}} tasques de configuració.",
+        "hasCredits": "La teva organització té crèdits d'ús disponibles per als models de pagament i Cloud Agent.",
+        "noCredits": "La teva organització encara no té crèdits d'ús. Auto Free, les eines locals i BYOK encara estan disponibles.",
+        "openOrganization": "Obre l'organització"
+      }
     }
   },
   "authErrors": {

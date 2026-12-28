@@ -3863,6 +3863,40 @@
       "processingBlocked": "Kua āraitia te tukatuka",
       "processingNeedsReview": "Me arotake te tukatuka",
       "retryHint": "Ka whakamātau anō ki te uta i te tūnga Kilo Pass."
+    },
+    "setup": {
+      "title": "Te whakarite rōpū",
+      "description": "Whakaotia ēnei taahiraa hei whakarite i tō rōpū.",
+      "progressLabel": "Kua oti {{completed}} o {{total}}",
+      "progressAccessibilityLabel": "Kua oti {{completed}} o {{total}} taahiraa whakarite",
+      "checklistTitle": "Rārangi arowhai whakarite",
+      "loadErrorTitle": "Kāore i taea te uta te whakarite rōpū",
+      "emptyTitle": "Kāore he taahiraa whakarite",
+      "emptyDescription": "Kāore he taahiraa whakarite mō tēnei rōpū i tēnei wā.",
+      "permissionDenied": "Mā te rangatira, te kaiwhakahaere, te kaiwhakahaere utu rānei o te rōpū anake e taea te whakarite i tēnei rōpū. $t(organization.boundary.accessDeniedDescription)",
+      "codeReviewerEnabled": "Kua kā te Code Reviewer",
+      "connectSourceFirst": "Honoa a GitHub i mua i te whakakā i te Code Reviewer.",
+      "steps": {
+        "sourceControl": {
+          "title": "Honoa te whakahaere puna",
+          "description": "Honoa tō rōpū GitHub kia taea ai e Kilo te mahi me ōna puna waehere."
+        },
+        "codeReviewer": {
+          "title": "Whakakāhia te Code Reviewer",
+          "description": "Whiwhi i ngā arotake tono toia aunoa me ngā taunoa taurite."
+        },
+        "inviteTeam": {
+          "title": "Pōwhiria tō tīma",
+          "description": "Pōwhiria ngā hoa tīma kia mahi tahi ai i tēnei rōpū."
+        }
+      },
+      "completion": {
+        "title": "Kua reri tō rōpū",
+        "description": "Kua oti i a koe {{completed}} o {{total}} mahi whakarite.",
+        "hasCredits": "Kei tō rōpū he moni tōmua whakamahi e wātea ana mō ngā tauira utu me te Cloud Agent.",
+        "noCredits": "Kāore anō tō rōpū kia whai moni tōmua whakamahi. E wātea tonu ana a Auto Free, ngā taputapu ā-rohe, me BYOK.",
+        "openOrganization": "Whakatuwhera rōpū"
+      }
     }
   },
   "authErrors": {

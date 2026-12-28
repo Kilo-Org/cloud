@@ -3863,6 +3863,40 @@
       "processingBlocked": "Vinnsla stöðvuð",
       "processingNeedsReview": "Vinnsla þarfnast yfirferðar",
       "retryHint": "Reynir aftur að hlaða stöðu Kilo Pass."
+    },
+    "setup": {
+      "title": "Uppsetning félags",
+      "description": "Ljúktu við þessi skref til að undirbúa félagið þitt.",
+      "progressLabel": "{{completed}} af {{total}} lokið",
+      "progressAccessibilityLabel": "{{completed}} af {{total}} uppsetningarskrefum lokið",
+      "checklistTitle": "Uppsetningargátlisti",
+      "loadErrorTitle": "Tókst ekki að hlaða uppsetningu félagsins",
+      "emptyTitle": "Engin uppsetningarskref",
+      "emptyDescription": "Engin uppsetningarskref eru til fyrir þetta félag í augnablikinu.",
+      "permissionDenied": "Aðeins eigandi, stjórnandi eða innheimtustjóri félags getur sett upp þetta félag. $t(organization.boundary.accessDeniedDescription)",
+      "codeReviewerEnabled": "Code Reviewer er virkt",
+      "connectSourceFirst": "Tengdu GitHub áður en þú kveikir á Code Reviewer.",
+      "steps": {
+        "sourceControl": {
+          "title": "Tengdu útgáfustjórnun",
+          "description": "Tengdu GitHub-félagið þitt svo Kilo geti unnið með geymslur þess."
+        },
+        "codeReviewer": {
+          "title": "Kveiktu á Code Reviewer",
+          "description": "Fáðu sjálfvirkar yfirferðir á pull-beiðnum með jöfnum sjálfgefnum stillingum."
+        },
+        "inviteTeam": {
+          "title": "Bjóddu teyminu þínu",
+          "description": "Bjóddu samstarfsfólki til að vinna saman í þessu félagi."
+        }
+      },
+      "completion": {
+        "title": "Félagið þitt er tilbúið",
+        "description": "Þú laukst {{completed}} af {{total}} uppsetningarverkefnum.",
+        "hasCredits": "Félagið þitt er með notkunarinneign í boði fyrir greidd líkön og Cloud Agent.",
+        "noCredits": "Félagið þitt er ekki enn með notkunarinneign. Auto Free, staðbundin verkfæri og BYOK eru enn í boði.",
+        "openOrganization": "Opna félag"
+      }
     }
   },
   "authErrors": {

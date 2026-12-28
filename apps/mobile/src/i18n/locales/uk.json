@@ -3995,6 +3995,40 @@
       "retryHint": "Повторює завантаження стану Kilo Pass.",
       "paidSeat_few": "{{displayCount}} оплачені місця",
       "paidSeat_many": "{{displayCount}} оплачених місць"
+    },
+    "setup": {
+      "title": "Налаштування організації",
+      "description": "Виконайте ці кроки, щоб підготувати свою організацію.",
+      "progressLabel": "{{completed}} з {{total}} виконано",
+      "progressAccessibilityLabel": "{{completed}} з {{total}} кроків налаштування виконано",
+      "checklistTitle": "Контрольний список налаштування",
+      "loadErrorTitle": "Не вдалося завантажити налаштування організації",
+      "emptyTitle": "Немає кроків налаштування",
+      "emptyDescription": "Зараз для цієї організації немає кроків налаштування.",
+      "permissionDenied": "Лише власник організації, адміністратор або менеджер з оплати може налаштувати цю організацію. $t(organization.boundary.accessDeniedDescription)",
+      "codeReviewerEnabled": "Code Reviewer увімкнено",
+      "connectSourceFirst": "Підключіть GitHub, перш ніж увімкнути Code Reviewer.",
+      "steps": {
+        "sourceControl": {
+          "title": "Підключіть контроль версій",
+          "description": "Підключіть свою організацію GitHub, щоб Kilo могла працювати з її репозиторіями."
+        },
+        "codeReviewer": {
+          "title": "Увімкніть Code Reviewer",
+          "description": "Отримуйте автоматичні рецензії pull-запитів зі збалансованими налаштуваннями за замовчуванням."
+        },
+        "inviteTeam": {
+          "title": "Запросіть свою команду",
+          "description": "Запросіть колег співпрацювати в цій організації."
+        }
+      },
+      "completion": {
+        "title": "Ваша організація готова",
+        "description": "Ви виконали {{completed}} з {{total}} завдань налаштування.",
+        "hasCredits": "Ваша організація має кредити використання для платних моделей і Cloud Agent.",
+        "noCredits": "Ваша організація ще не має кредитів використання. Auto Free, локальні інструменти та BYOK усе ще доступні.",
+        "openOrganization": "Відкрити організацію"
+      }
     }
   },
   "feedback": {

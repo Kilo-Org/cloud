@@ -3863,6 +3863,40 @@
       "processingBlocked": "प्रशोधन रोकिएको",
       "processingNeedsReview": "प्रशोधनको समीक्षा आवश्यक",
       "retryHint": "Kilo Pass को स्थिति लोड गर्न पुनः प्रयास गर्छ।"
+    },
+    "setup": {
+      "title": "संस्था सेटअप",
+      "description": "आफ्नो संस्था तयार पार्न यी चरणहरू पूरा गर्नुहोस्।",
+      "progressLabel": "{{total}} मध्ये {{completed}} पूरा",
+      "progressAccessibilityLabel": "{{total}} मध्ये {{completed}} सेटअप चरणहरू पूरा",
+      "checklistTitle": "सेटअप चेकलिस्ट",
+      "loadErrorTitle": "संस्था सेटअप लोड गर्न सकिएन",
+      "emptyTitle": "कुनै सेटअप चरण छैन",
+      "emptyDescription": "यस संस्थाका लागि अहिले कुनै सेटअप चरण छैनन्।",
+      "permissionDenied": "संस्थाको मालिक, प्रशासक वा बिलिङ व्यवस्थापकले मात्र यो संस्था सेटअप गर्न सक्नुहुन्छ। $t(organization.boundary.accessDeniedDescription)",
+      "codeReviewerEnabled": "Code Reviewer सक्रिय छ",
+      "connectSourceFirst": "Code Reviewer सक्रिय गर्नु अघि GitHub जडान गर्नुहोस्।",
+      "steps": {
+        "sourceControl": {
+          "title": "स्रोत नियन्त्रण जडान गर्नुहोस्",
+          "description": "Kilo ले यसका रिपोजिटोरीहरूसँग काम गर्न सक्ने गरी आफ्नो GitHub संस्था जडान गर्नुहोस्।"
+        },
+        "codeReviewer": {
+          "title": "Code Reviewer सक्रिय गर्नुहोस्",
+          "description": "सन्तुलित पूर्वनिर्धारणका साथ स्वचालित पुल रिक्वेस्ट समीक्षा प्राप्त गर्नुहोस्।"
+        },
+        "inviteTeam": {
+          "title": "आफ्नो टोलीलाई निमन्त्रणा गर्नुहोस्",
+          "description": "यस संस्थामा सहकार्य गर्न टोलीका सदस्यहरूलाई निमन्त्रणा गर्नुहोस्।"
+        }
+      },
+      "completion": {
+        "title": "तपाईंको संस्था तयार छ",
+        "description": "तपाईंले {{total}} मध्ये {{completed}} सेटअप कार्यहरू पूरा गर्नुभयो।",
+        "hasCredits": "तपाईंको संस्थासँग सशुल्क मोडेलहरू र Cloud Agent का लागि उपलब्ध प्रयोग क्रेडिटहरू छन्।",
+        "noCredits": "तपाईंको संस्थासँग अझै प्रयोग क्रेडिटहरू छैनन्। Auto Free, स्थानीय उपकरणहरू र BYOK अझै उपलब्ध छन्।",
+        "openOrganization": "संस्था खोल्नुहोस्"
+      }
     }
   },
   "authErrors": {

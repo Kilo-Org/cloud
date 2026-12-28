@@ -3995,6 +3995,40 @@
       "retryHint": "Повторяет загрузку статуса Kilo Pass.",
       "paidSeat_few": "{{displayCount}} оплаченных места",
       "paidSeat_many": "{{displayCount}} оплаченных мест"
+    },
+    "setup": {
+      "title": "Настройка организации",
+      "description": "Выполните эти шаги, чтобы подготовить организацию.",
+      "progressLabel": "Выполнено {{completed}} из {{total}}",
+      "progressAccessibilityLabel": "Выполнено {{completed}} из {{total}} шагов настройки",
+      "checklistTitle": "Контрольный список настройки",
+      "loadErrorTitle": "Не удалось загрузить настройку организации",
+      "emptyTitle": "Нет шагов настройки",
+      "emptyDescription": "Сейчас для этой организации нет шагов настройки.",
+      "permissionDenied": "Настроить эту организацию может только владелец, администратор или ответственный за оплату организации. $t(organization.boundary.accessDeniedDescription)",
+      "codeReviewerEnabled": "Code Reviewer включён",
+      "connectSourceFirst": "Подключите GitHub перед включением Code Reviewer.",
+      "steps": {
+        "sourceControl": {
+          "title": "Подключите систему контроля версий",
+          "description": "Подключите организацию GitHub, чтобы Kilo мог работать с её репозиториями."
+        },
+        "codeReviewer": {
+          "title": "Включите Code Reviewer",
+          "description": "Получайте автоматические проверки pull request с сбалансированными настройками по умолчанию."
+        },
+        "inviteTeam": {
+          "title": "Пригласите команду",
+          "description": "Пригласите коллег для совместной работы в этой организации."
+        }
+      },
+      "completion": {
+        "title": "Ваша организация готова",
+        "description": "Вы выполнили {{completed}} из {{total}} задач настройки.",
+        "hasCredits": "В вашей организации есть кредиты на использование платных моделей и Cloud Agent.",
+        "noCredits": "В вашей организации пока нет кредитов на использование. Auto Free, локальные инструменты и BYOK по-прежнему доступны.",
+        "openOrganization": "Открыть организацию"
+      }
     }
   },
   "feedback": {

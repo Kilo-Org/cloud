@@ -3863,6 +3863,40 @@
       "processingBlocked": "ಸಂಸ್ಕರಣೆ ನಿರ್ಬಂಧಿಸಲಾಗಿದೆ",
       "processingNeedsReview": "ಸಂಸ್ಕರಣೆಯನ್ನು ಪರಿಶೀಲಿಸಬೇಕು",
       "retryHint": "Kilo Pass ಸ್ಥಿತಿಯನ್ನು ಲೋಡ್ ಮಾಡಲು ಮತ್ತೆ ಪ್ರಯತ್ನಿಸುತ್ತದೆ."
+    },
+    "setup": {
+      "title": "ಸಂಸ್ಥೆ ಸೆಟಪ್",
+      "description": "ನಿಮ್ಮ ಸಂಸ್ಥೆಯನ್ನು ಸಿದ್ಧಪಡಿಸಲು ಈ ಹಂತಗಳನ್ನು ಪೂರ್ಣಗೊಳಿಸಿ.",
+      "progressLabel": "{{total}} ರಲ್ಲಿ {{completed}} ಪೂರ್ಣಗೊಂಡಿದೆ",
+      "progressAccessibilityLabel": "{{total}} ಸೆಟಪ್ ಹಂತಗಳಲ್ಲಿ {{completed}} ಪೂರ್ಣಗೊಂಡಿದೆ",
+      "checklistTitle": "ಸೆಟಪ್ ಚೆಕ್‌ಲಿಸ್ಟ್",
+      "loadErrorTitle": "ಸಂಸ್ಥೆ ಸೆಟಪ್ ಲೋಡ್ ಮಾಡಲಾಗಲಿಲ್ಲ",
+      "emptyTitle": "ಯಾವುದೇ ಸೆಟಪ್ ಹಂತಗಳಿಲ್ಲ",
+      "emptyDescription": "ಈ ಸಂಸ್ಥೆಗೆ ಇದೀಗ ಯಾವುದೇ ಸೆಟಪ್ ಹಂತಗಳಿಲ್ಲ.",
+      "permissionDenied": "ಸಂಸ್ಥೆಯ ಮಾಲೀಕರು, ನಿರ್ವಾಹಕರು ಅಥವಾ ಬಿಲ್ಲಿಂಗ್ ವ್ಯವಸ್ಥಾಪಕರು ಮಾತ್ರ ಈ ಸಂಸ್ಥೆಯನ್ನು ಸೆಟಪ್ ಮಾಡಬಹುದು. $t(organization.boundary.accessDeniedDescription)",
+      "codeReviewerEnabled": "Code Reviewer ಆನ್ ಆಗಿದೆ",
+      "connectSourceFirst": "Code Reviewer ಆನ್ ಮಾಡುವ ಮೊದಲು GitHub ಸಂಪರ್ಕಿಸಿ.",
+      "steps": {
+        "sourceControl": {
+          "title": "ಸೋರ್ಸ್ ಕಂಟ್ರೋಲ್ ಸಂಪರ್ಕಿಸಿ",
+          "description": "Kilo ಅದರ ರೆಪೊಸಿಟರಿಗಳೊಂದಿಗೆ ಕೆಲಸ ಮಾಡಲು ನಿಮ್ಮ GitHub ಸಂಸ್ಥೆಯನ್ನು ಸಂಪರ್ಕಿಸಿ."
+        },
+        "codeReviewer": {
+          "title": "Code Reviewer ಆನ್ ಮಾಡಿ",
+          "description": "ಸಮತೋಲಿತ ಡೀಫಾಲ್ಟ್‌ಗಳೊಂದಿಗೆ ಸ್ವಯಂಚಾಲಿತ ಪುಲ್ ರಿಕ್ವೆಸ್ಟ್ ವಿಮರ್ಶೆಗಳನ್ನು ಪಡೆಯಿರಿ."
+        },
+        "inviteTeam": {
+          "title": "ನಿಮ್ಮ ತಂಡವನ್ನು ಆಹ್ವಾನಿಸಿ",
+          "description": "ಈ ಸಂಸ್ಥೆಯಲ್ಲಿ ಸಹಯೋಗಿಸಲು ತಂಡದ ಸದಸ್ಯರನ್ನು ಆಹ್ವಾನಿಸಿ."
+        }
+      },
+      "completion": {
+        "title": "ನಿಮ್ಮ ಸಂಸ್ಥೆ ಸಿದ್ಧವಾಗಿದೆ",
+        "description": "ನೀವು {{total}} ಸೆಟಪ್ ಕಾರ್ಯಗಳಲ್ಲಿ {{completed}} ಪೂರ್ಣಗೊಳಿಸಿದ್ದೀರಿ.",
+        "hasCredits": "ನಿಮ್ಮ ಸಂಸ್ಥೆಯಲ್ಲಿ ಪಾವತಿಸಿದ ಮಾಡೆಲ್‌ಗಳು ಮತ್ತು Cloud Agent ಗಾಗಿ ಬಳಕೆಯ ಕ್ರೆಡಿಟ್‌ಗಳು ಲಭ್ಯವಿವೆ.",
+        "noCredits": "ನಿಮ್ಮ ಸಂಸ್ಥೆಯಲ್ಲಿ ಇನ್ನೂ ಬಳಕೆಯ ಕ್ರೆಡಿಟ್‌ಗಳಿಲ್ಲ. Auto Free, ಸ್ಥಳೀಯ ಸಾಧನಗಳು ಮತ್ತು BYOK ಇನ್ನೂ ಲಭ್ಯವಿವೆ.",
+        "openOrganization": "ಸಂಸ್ಥೆಯನ್ನು ತೆರೆಯಿರಿ"
+      }
     }
   },
   "authErrors": {

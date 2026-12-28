@@ -3863,6 +3863,40 @@
       "processingBlocked": "Behandling blokkert",
       "processingNeedsReview": "Behandlingen må kontrolleres",
       "retryHint": "Prøver å laste inn status for Kilo Pass på nytt."
+    },
+    "setup": {
+      "title": "Organisasjonsoppsett",
+      "description": "Fullfør disse trinnene for å forberede organisasjonen din.",
+      "progressLabel": "{{completed}} av {{total}} fullført",
+      "progressAccessibilityLabel": "{{completed}} av {{total}} oppsetttrinn fullført",
+      "checklistTitle": "Sjekkliste for oppsett",
+      "loadErrorTitle": "Kunne ikke laste inn organisasjonsoppsett",
+      "emptyTitle": "Ingen oppsetttrinn",
+      "emptyDescription": "Det er ingen oppsetttrinn for denne organisasjonen akkurat nå.",
+      "permissionDenied": "Bare en eier, administrator eller faktureringsansvarlig i organisasjonen kan sette opp denne organisasjonen. $t(organization.boundary.accessDeniedDescription)",
+      "codeReviewerEnabled": "Code Reviewer er på",
+      "connectSourceFirst": "Koble til GitHub før du slår på Code Reviewer.",
+      "steps": {
+        "sourceControl": {
+          "title": "Koble til kildekontroll",
+          "description": "Koble til GitHub-organisasjonen din slik at Kilo kan jobbe med repositoriene."
+        },
+        "codeReviewer": {
+          "title": "Slå på Code Reviewer",
+          "description": "Få automatiske pull request-vurderinger med balanserte standardinnstillinger."
+        },
+        "inviteTeam": {
+          "title": "Inviter teamet ditt",
+          "description": "Inviter teammedlemmer til å samarbeide i denne organisasjonen."
+        }
+      },
+      "completion": {
+        "title": "Organisasjonen din er klar",
+        "description": "Du fullførte {{completed}} av {{total}} oppsettoppgaver.",
+        "hasCredits": "Organisasjonen din har brukskreditter tilgjengelig for betalte modeller og Cloud Agent.",
+        "noCredits": "Organisasjonen din har ikke brukskreditter ennå. Auto Free, lokale verktøy og BYOK er fortsatt tilgjengelige.",
+        "openOrganization": "Åpne organisasjon"
+      }
     }
   },
   "authErrors": {

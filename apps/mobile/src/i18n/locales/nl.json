@@ -3855,6 +3855,40 @@
       "processingBlocked": "Verwerking geblokkeerd",
       "processingNeedsReview": "Verwerking moet worden beoordeeld",
       "retryHint": "Probeert de Kilo Pass-status opnieuw te laden."
+    },
+    "setup": {
+      "title": "Organisatie instellen",
+      "description": "Voltooi deze stappen om je organisatie voor te bereiden.",
+      "progressLabel": "{{completed}} van {{total}} voltooid",
+      "progressAccessibilityLabel": "{{completed}} van {{total}} installatiestappen voltooid",
+      "checklistTitle": "Installatiechecklist",
+      "loadErrorTitle": "Kan de organisatie-installatie niet laden",
+      "emptyTitle": "Geen installatiestappen",
+      "emptyDescription": "Er zijn op dit moment geen installatiestappen voor deze organisatie.",
+      "permissionDenied": "Alleen een eigenaar, beheerder of factuurbeheerder van een organisatie kan deze organisatie instellen. $t(organization.boundary.accessDeniedDescription)",
+      "codeReviewerEnabled": "Code Reviewer staat aan",
+      "connectSourceFirst": "Verbind GitHub voordat je Code Reviewer aanzet.",
+      "steps": {
+        "sourceControl": {
+          "title": "Broncodebeheer verbinden",
+          "description": "Verbind je GitHub-organisatie zodat Kilo met de repositories kan werken."
+        },
+        "codeReviewer": {
+          "title": "Code Reviewer aanzetten",
+          "description": "Krijg automatische pullrequestreviews met uitgebalanceerde standaardinstellingen."
+        },
+        "inviteTeam": {
+          "title": "Nodig je team uit",
+          "description": "Nodig teamleden uit om in deze organisatie samen te werken."
+        }
+      },
+      "completion": {
+        "title": "Je organisatie is klaar",
+        "description": "Je hebt {{completed}} van {{total}} installatietaken voltooid.",
+        "hasCredits": "Je organisatie heeft gebruikscredits beschikbaar voor betaalde modellen en Cloud Agent.",
+        "noCredits": "Je organisatie heeft nog geen gebruikscredits. Auto Free, lokale tools en BYOK zijn nog steeds beschikbaar.",
+        "openOrganization": "Organisatie openen"
+      }
     }
   },
   "feedback": {

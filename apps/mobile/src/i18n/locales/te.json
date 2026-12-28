@@ -3865,6 +3865,40 @@
       "processingBlocked": "ప్రాసెసింగ్ నిరోధించబడింది",
       "processingNeedsReview": "ప్రాసెసింగ్‌ను సమీక్షించాలి",
       "retryHint": "Kilo Pass స్థితిని లోడ్ చేయడానికి మళ్లీ ప్రయత్నిస్తుంది."
+    },
+    "setup": {
+      "title": "సంస్థ సెటప్",
+      "description": "మీ సంస్థను సిద్ధం చేయడానికి ఈ దశలను పూర్తి చేయండి.",
+      "progressLabel": "{{total}}లో {{completed}} పూర్తయ్యాయి",
+      "progressAccessibilityLabel": "{{total}} సెటప్ దశలలో {{completed}} పూర్తయ్యాయి",
+      "checklistTitle": "సెటప్ చెక్‌లిస్ట్",
+      "loadErrorTitle": "సంస్థ సెటప్‌ను లోడ్ చేయలేకపోయింది",
+      "emptyTitle": "సెటప్ దశలు లేవు",
+      "emptyDescription": "ఈ సంస్థ కోసం ప్రస్తుతం సెటప్ దశలు ఏవీ లేవు.",
+      "permissionDenied": "సంస్థ యజమాని, నిర్వాహకుడు లేదా బిల్లింగ్ మేనేజర్ మాత్రమే ఈ సంస్థను సెటప్ చేయగలరు. $t(organization.boundary.accessDeniedDescription)",
+      "codeReviewerEnabled": "Code Reviewer ఆన్‌లో ఉంది",
+      "connectSourceFirst": "Code Reviewerను ఆన్ చేయడానికి ముందు GitHubను కనెక్ట్ చేయండి.",
+      "steps": {
+        "sourceControl": {
+          "title": "సోర్స్ కంట్రోల్‌ను కనెక్ట్ చేయండి",
+          "description": "Kilo దాని రిపోజిటరీలతో పని చేయడానికి మీ GitHub సంస్థను కనెక్ట్ చేయండి."
+        },
+        "codeReviewer": {
+          "title": "Code Reviewerను ఆన్ చేయండి",
+          "description": "సమతుల్య డిఫాల్ట్‌లతో ఆటోమేటిక్ పుల్ రిక్వెస్ట్ రివ్యూలను పొందండి."
+        },
+        "inviteTeam": {
+          "title": "మీ బృందాన్ని ఆహ్వానించండి",
+          "description": "ఈ సంస్థలో సహకరించడానికి సహచరులను ఆహ్వానించండి."
+        }
+      },
+      "completion": {
+        "title": "మీ సంస్థ సిద్ధంగా ఉంది",
+        "description": "మీరు {{total}} సెటప్ పనులలో {{completed}} పూర్తి చేశారు.",
+        "hasCredits": "మీ సంస్థలో చెల్లింపు మోడల్స్ మరియు Cloud Agent కోసం వినియోగ క్రెడిట్‌లు అందుబాటులో ఉన్నాయి.",
+        "noCredits": "మీ సంస్థలో ఇంకా వినియోగ క్రెడిట్‌లు లేవు. Auto Free, లోకల్ టూల్స్ మరియు BYOK ఇప్పటికీ అందుబాటులో ఉన్నాయి.",
+        "openOrganization": "సంస్థను తెరవండి"
+      }
     }
   },
   "authErrors": {

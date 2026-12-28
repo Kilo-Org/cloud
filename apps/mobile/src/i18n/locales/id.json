@@ -3795,6 +3795,40 @@
       "processingNeedsReview": "Pemrosesan perlu ditinjau",
       "retryHint": "Mencoba memuat ulang status Kilo Pass.",
       "paidSeat_one": "{{displayCount}} lisensi berbayar"
+    },
+    "setup": {
+      "title": "Penyiapan organisasi",
+      "description": "Selesaikan langkah-langkah ini untuk menyiapkan organisasi Anda.",
+      "progressLabel": "{{completed}} dari {{total}} selesai",
+      "progressAccessibilityLabel": "{{completed}} dari {{total}} langkah penyiapan selesai",
+      "checklistTitle": "Daftar periksa penyiapan",
+      "loadErrorTitle": "Tidak dapat memuat penyiapan organisasi",
+      "emptyTitle": "Tidak ada langkah penyiapan",
+      "emptyDescription": "Saat ini tidak ada langkah penyiapan untuk organisasi ini.",
+      "permissionDenied": "Hanya pemilik, admin, atau manajer penagihan organisasi yang dapat menyiapkan organisasi ini. $t(organization.boundary.accessDeniedDescription)",
+      "codeReviewerEnabled": "Code Reviewer aktif",
+      "connectSourceFirst": "Hubungkan GitHub sebelum mengaktifkan Code Reviewer.",
+      "steps": {
+        "sourceControl": {
+          "title": "Hubungkan kontrol sumber",
+          "description": "Hubungkan organisasi GitHub Anda agar Kilo dapat bekerja dengan repositorinya."
+        },
+        "codeReviewer": {
+          "title": "Aktifkan Code Reviewer",
+          "description": "Dapatkan ulasan pull request otomatis dengan default yang seimbang."
+        },
+        "inviteTeam": {
+          "title": "Undang tim Anda",
+          "description": "Undang rekan tim untuk berkolaborasi di organisasi ini."
+        }
+      },
+      "completion": {
+        "title": "Organisasi Anda siap",
+        "description": "Anda menyelesaikan {{completed}} dari {{total}} tugas penyiapan.",
+        "hasCredits": "Organisasi Anda memiliki kredit penggunaan yang tersedia untuk model berbayar dan Cloud Agent.",
+        "noCredits": "Organisasi Anda belum memiliki kredit penggunaan. Auto Free, alat lokal, dan BYOK masih tersedia.",
+        "openOrganization": "Buka organisasi"
+      }
     }
   },
   "feedback": {

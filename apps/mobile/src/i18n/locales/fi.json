@@ -3863,6 +3863,40 @@
       "processingBlocked": "Käsittely estetty",
       "processingNeedsReview": "Käsittely vaatii tarkistusta",
       "retryHint": "Yrittää ladata Kilo Passin tilan uudelleen."
+    },
+    "setup": {
+      "title": "Organisaation käyttöönotto",
+      "description": "Suorita nämä vaiheet valmistellaksesi organisaatiosi.",
+      "progressLabel": "{{completed}}/{{total}} valmiina",
+      "progressAccessibilityLabel": "{{completed}}/{{total}} käyttöönottovaihetta valmiina",
+      "checklistTitle": "Käyttöönoton tarkistuslista",
+      "loadErrorTitle": "Organisaation käyttöönottoa ei voitu ladata",
+      "emptyTitle": "Ei käyttöönottovaiheita",
+      "emptyDescription": "Tälle organisaatiolle ei ole tällä hetkellä käyttöönottovaiheita.",
+      "permissionDenied": "Vain organisaation omistaja, ylläpitäjä tai laskutusvastaava voi ottaa tämän organisaation käyttöön. $t(organization.boundary.accessDeniedDescription)",
+      "codeReviewerEnabled": "Code Reviewer on käytössä",
+      "connectSourceFirst": "Yhdistä GitHub ennen Code Reviewerin käyttöönottoa.",
+      "steps": {
+        "sourceControl": {
+          "title": "Yhdistä lähdekoodin hallinta",
+          "description": "Yhdistä GitHub-organisaatiosi, jotta Kilo voi työskennellä sen tietovarastojen kanssa."
+        },
+        "codeReviewer": {
+          "title": "Ota Code Reviewer käyttöön",
+          "description": "Saat automaattiset pull request -tarkistukset tasapainoisilla oletuksilla."
+        },
+        "inviteTeam": {
+          "title": "Kutsu tiimisi",
+          "description": "Kutsu tiimikavereita tekemään yhteistyötä tässä organisaatiossa."
+        }
+      },
+      "completion": {
+        "title": "Organisaatiosi on valmis",
+        "description": "Suoritit {{completed}}/{{total}} käyttöönottotehtävää.",
+        "hasCredits": "Organisaatiollasi on käyttökrediittejä maksullisia malleja ja Cloud Agentia varten.",
+        "noCredits": "Organisaatiollasi ei ole vielä käyttökrediittejä. Auto Free, paikalliset työkalut ja BYOK ovat edelleen käytettävissä.",
+        "openOrganization": "Avaa organisaatio"
+      }
     }
   },
   "authErrors": {

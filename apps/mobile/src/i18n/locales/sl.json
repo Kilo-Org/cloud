@@ -4003,6 +4003,40 @@
       "retryHint": "Znova poskusi naložiti stanje naročnine Kilo Pass.",
       "paidSeat_two": "{{displayCount}} plačani uporabniški mesti",
       "paidSeat_few": "{{displayCount}} plačana uporabniška mesta"
+    },
+    "setup": {
+      "title": "Nastavitev organizacije",
+      "description": "Dokončajte te korake, da pripravite organizacijo.",
+      "progressLabel": "{{completed}} od {{total}} dokončanih",
+      "progressAccessibilityLabel": "{{completed}} od {{total}} korakov nastavitve dokončanih",
+      "checklistTitle": "Kontrolni seznam nastavitve",
+      "loadErrorTitle": "Nastavitve organizacije ni bilo mogoče naložiti",
+      "emptyTitle": "Ni korakov nastavitve",
+      "emptyDescription": "Za to organizacijo trenutno ni korakov nastavitve.",
+      "permissionDenied": "Samo lastnik, skrbnik ali skrbnik obračunavanja organizacije lahko nastavi to organizacijo. $t(organization.boundary.accessDeniedDescription)",
+      "codeReviewerEnabled": "Code Reviewer je vklopljen",
+      "connectSourceFirst": "Preden vklopite Code Reviewer, povežite GitHub.",
+      "steps": {
+        "sourceControl": {
+          "title": "Povežite nadzor izvorne kode",
+          "description": "Povežite svojo organizacijo GitHub, da lahko Kilo dela z njenimi repozitoriji."
+        },
+        "codeReviewer": {
+          "title": "Vklopite Code Reviewer",
+          "description": "Pridobite samodejne preglede pull requestov z uravnoteženimi privzetimi nastavitvami."
+        },
+        "inviteTeam": {
+          "title": "Povabite svojo ekipo",
+          "description": "Povabite sodelavce k sodelovanju v tej organizaciji."
+        }
+      },
+      "completion": {
+        "title": "Vaša organizacija je pripravljena",
+        "description": "Dokončali ste {{completed}} od {{total}} nalog nastavitve.",
+        "hasCredits": "Vaša organizacija ima na voljo kredite za uporabo plačljivih modelov in Cloud Agent.",
+        "noCredits": "Vaša organizacija še nima kreditov za uporabo. Auto Free, lokalna orodja in BYOK so še vedno na voljo.",
+        "openOrganization": "Odpri organizacijo"
+      }
     }
   },
   "authErrors": {

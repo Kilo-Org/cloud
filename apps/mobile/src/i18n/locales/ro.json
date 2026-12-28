@@ -3933,6 +3933,40 @@
       "processingNeedsReview": "Procesarea necesită verificare",
       "retryHint": "Reîncearcă încărcarea stării Kilo Pass.",
       "paidSeat_few": "{{displayCount}} locuri plătite"
+    },
+    "setup": {
+      "title": "Configurarea organizației",
+      "description": "Finalizați acești pași pentru a pregăti organizația.",
+      "progressLabel": "{{completed}} din {{total}} finalizate",
+      "progressAccessibilityLabel": "{{completed}} din {{total}} pași de configurare finalizați",
+      "checklistTitle": "Listă de verificare pentru configurare",
+      "loadErrorTitle": "Nu s-a putut încărca configurarea organizației",
+      "emptyTitle": "Niciun pas de configurare",
+      "emptyDescription": "Nu există pași de configurare pentru această organizație în acest moment.",
+      "permissionDenied": "Doar proprietarul, un administrator sau un manager de facturare al organizației poate configura această organizație. $t(organization.boundary.accessDeniedDescription)",
+      "codeReviewerEnabled": "Code Reviewer este activat",
+      "connectSourceFirst": "Conectați GitHub înainte de a activa Code Reviewer.",
+      "steps": {
+        "sourceControl": {
+          "title": "Conectați controlul sursei",
+          "description": "Conectați organizația GitHub pentru ca Kilo să poată lucra cu repository-urile acesteia."
+        },
+        "codeReviewer": {
+          "title": "Activați Code Reviewer",
+          "description": "Obțineți recenzii automate pentru pull request-uri cu setări implicite echilibrate."
+        },
+        "inviteTeam": {
+          "title": "Invitați echipa",
+          "description": "Invitați colegii să colaboreze în această organizație."
+        }
+      },
+      "completion": {
+        "title": "Organizația dvs. este pregătită",
+        "description": "Ați finalizat {{completed}} din {{total}} sarcini de configurare.",
+        "hasCredits": "Organizația dvs. are credite de utilizare disponibile pentru modelele plătite și Cloud Agent.",
+        "noCredits": "Organizația dvs. nu are încă credite de utilizare. Auto Free, instrumentele locale și BYOK sunt încă disponibile.",
+        "openOrganization": "Deschideți organizația"
+      }
     }
   },
   "authErrors": {

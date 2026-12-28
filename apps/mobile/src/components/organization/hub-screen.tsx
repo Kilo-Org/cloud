@@ -12,6 +12,7 @@ import {
   Bell,
   CreditCard,
   FileText,
+  ListTodo,
   Pencil,
   Plug,
   Receipt,
@@ -36,6 +37,7 @@ import {
   visibleInAppSettingsRows,
   visibleOrgSettingsRows,
 } from '@/components/organization/organization-settings-rows';
+import { isRecentOrganizationForSetup } from '@/components/organization/organization-setup-model';
 import { OrganizationPlanRefusal } from '@/components/organization/plan-refusal';
 import { RenameModal } from '@/components/rename-modal';
 import { ScreenHeader } from '@/components/screen-header';
@@ -72,6 +74,7 @@ import {
 } from '@/lib/hooks/use-organization-queries';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { useOrganization } from '@/lib/organization-context';
+import { ORGANIZATION_SETUP_PATH } from '@/lib/organization-navigation';
 import { PROFILE_TAB_HREF } from '@/lib/profile-navigation';
 import { organizationErrorMessage } from '@/lib/server-error-copy';
 import { HIDDEN_BALANCE } from '@/lib/storage-keys';
@@ -178,6 +181,7 @@ export function OrganizationHubScreen({ organizationIdOverride }: OrganizationHu
   }
 
   const showMoney = isMoneyRole(role);
+  const showSetup = showMoney && isRecentOrganizationForSetup(org.created_at);
   // An unknown parent link with no membership arriving is not a state the row
   // can settle into: it would keep its placeholder forever, so it offers the
   // retry that asks the membership payload again instead.
@@ -447,6 +451,15 @@ export function OrganizationHubScreen({ organizationIdOverride }: OrganizationHu
               router.push(`/(app)/(tabs)/(3_profile)/integrations?org=${organizationId}` as Href);
             }}
           />
+          {showSetup && (
+            <ConfigureRow
+              icon={ListTodo}
+              title={t('organization.setup.title')}
+              onPress={() => {
+                router.push(ORGANIZATION_SETUP_PATH);
+              }}
+            />
+          )}
           {showMoney && (
             <ConfigureRow
               icon={CreditCard}

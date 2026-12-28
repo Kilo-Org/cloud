@@ -4135,6 +4135,40 @@
       "paidSeat_two": "مقعدان مدفوعان",
       "paidSeat_few": "{{displayCount}} مقاعد مدفوعة",
       "paidSeat_many": "{{displayCount}} مقعدًا مدفوعًا"
+    },
+    "setup": {
+      "title": "إعداد المؤسسة",
+      "description": "أكمل هذه الخطوات لتجهيز مؤسستك.",
+      "progressLabel": "اكتمل {{completed}} من {{total}}",
+      "progressAccessibilityLabel": "اكتمل {{completed}} من {{total}} من خطوات الإعداد",
+      "checklistTitle": "قائمة تحقق الإعداد",
+      "loadErrorTitle": "تعذّر تحميل إعداد المؤسسة",
+      "emptyTitle": "لا توجد خطوات إعداد",
+      "emptyDescription": "لا توجد خطوات إعداد لهذه المؤسسة حاليًا.",
+      "permissionDenied": "يمكن فقط لمالك المؤسسة أو مشرفها أو مدير الفوترة فيها إعداد هذه المؤسسة. $t(organization.boundary.accessDeniedDescription)",
+      "codeReviewerEnabled": "Code Reviewer مفعّل",
+      "connectSourceFirst": "اربط GitHub قبل تفعيل Code Reviewer.",
+      "steps": {
+        "sourceControl": {
+          "title": "ربط التحكم في المصدر",
+          "description": "اربط مؤسسة GitHub الخاصة بك حتى يتمكن Kilo من العمل مع مستودعاتها."
+        },
+        "codeReviewer": {
+          "title": "تفعيل Code Reviewer",
+          "description": "احصل على مراجعات تلقائية لطلبات السحب بإعدادات افتراضية متوازنة."
+        },
+        "inviteTeam": {
+          "title": "دعوة فريقك",
+          "description": "ادعُ زملاءك للتعاون في هذه المؤسسة."
+        }
+      },
+      "completion": {
+        "title": "مؤسستك جاهزة",
+        "description": "أكملت {{completed}} من {{total}} من مهام الإعداد.",
+        "hasCredits": "لدى مؤسستك رصيد استخدام متاح للنماذج المدفوعة وCloud Agent.",
+        "noCredits": "ليس لدى مؤسستك رصيد استخدام بعد. لا تزال Auto Free والأدوات المحلية وBYOK متاحة.",
+        "openOrganization": "فتح المؤسسة"
+      }
     }
   },
   "feedback": {

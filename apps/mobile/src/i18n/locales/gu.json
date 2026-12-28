@@ -3863,6 +3863,40 @@
       "processingBlocked": "પ્રક્રિયા અવરોધિત છે",
       "processingNeedsReview": "પ્રક્રિયાની સમીક્ષા જરૂરી છે",
       "retryHint": "Kilo Passની સ્થિતિ લોડ કરવા ફરી પ્રયાસ કરે છે."
+    },
+    "setup": {
+      "title": "સંસ્થા સેટઅપ",
+      "description": "તમારી સંસ્થા તૈયાર કરવા માટે આ પગલાં પૂર્ણ કરો.",
+      "progressLabel": "{{total}} માંથી {{completed}} પૂર્ણ",
+      "progressAccessibilityLabel": "{{total}} માંથી {{completed}} સેટઅપ પગલાં પૂર્ણ",
+      "checklistTitle": "સેટઅપ ચેકલિસ્ટ",
+      "loadErrorTitle": "સંસ્થા સેટઅપ લોડ કરી શકાયું નથી",
+      "emptyTitle": "કોઈ સેટઅપ પગલાં નથી",
+      "emptyDescription": "આ સંસ્થા માટે હાલમાં કોઈ સેટઅપ પગલાં નથી.",
+      "permissionDenied": "ફક્ત સંસ્થાના માલિક, એડમિન અથવા બિલિંગ મેનેજર જ આ સંસ્થા સેટઅપ કરી શકે છે. $t(organization.boundary.accessDeniedDescription)",
+      "codeReviewerEnabled": "કોડ રિવ્યુઅર ચાલુ છે",
+      "connectSourceFirst": "કોડ રિવ્યુઅર ચાલુ કરતા પહેલાં GitHub કનેક્ટ કરો.",
+      "steps": {
+        "sourceControl": {
+          "title": "સોર્સ કંટ્રોલ કનેક્ટ કરો",
+          "description": "તમારી GitHub સંસ્થા કનેક્ટ કરો જેથી Kilo તેની રિપોઝિટરીઝ સાથે કામ કરી શકે."
+        },
+        "codeReviewer": {
+          "title": "કોડ રિવ્યુઅર ચાલુ કરો",
+          "description": "સંતુલિત ડિફોલ્ટ્સ સાથે ઓટોમેટિક પુલ રિક્વેસ્ટ સમીક્ષાઓ મેળવો."
+        },
+        "inviteTeam": {
+          "title": "તમારી ટીમને આમંત્રિત કરો",
+          "description": "આ સંસ્થામાં સહયોગ કરવા માટે ટીમના સભ્યોને આમંત્રિત કરો."
+        }
+      },
+      "completion": {
+        "title": "તમારી સંસ્થા તૈયાર છે",
+        "description": "તમે {{total}} માંથી {{completed}} સેટઅપ કાર્યો પૂર્ણ કર્યાં.",
+        "hasCredits": "તમારી સંસ્થામાં પેઇડ મોડેલ્સ અને Cloud Agent માટે વપરાશ ક્રેડિટ ઉપલબ્ધ છે.",
+        "noCredits": "તમારી સંસ્થામાં હજી સુધી વપરાશ ક્રેડિટ નથી. Auto Free, લોકલ ટૂલ્સ અને BYOK હજી ઉપલબ્ધ છે.",
+        "openOrganization": "સંસ્થા ખોલો"
+      }
     }
   },
   "authErrors": {

@@ -3863,6 +3863,40 @@
       "processingBlocked": "დამუშავება დაბლოკილია",
       "processingNeedsReview": "დამუშავება შემოწმებას საჭიროებს",
       "retryHint": "ხელახლა ცდილობს Kilo Pass-ის სტატუსის ჩატვირთვას."
+    },
+    "setup": {
+      "title": "ორგანიზაციის დაყენება",
+      "description": "შეასრულეთ ეს ნაბიჯები თქვენი ორგანიზაციის მოსამზადებლად.",
+      "progressLabel": "დასრულებულია {{completed}} / {{total}}",
+      "progressAccessibilityLabel": "დასრულებულია {{completed}} / {{total}} დაყენების ნაბიჯი",
+      "checklistTitle": "დაყენების ჩამონათვალი",
+      "loadErrorTitle": "ორგანიზაციის დაყენების ჩატვირთვა ვერ მოხერხდა",
+      "emptyTitle": "დაყენების ნაბიჯები არ არის",
+      "emptyDescription": "ამ ორგანიზაციისთვის დაყენების ნაბიჯები ახლა არ არის.",
+      "permissionDenied": "ამ ორგანიზაციის დაყენება შეუძლიათ მხოლოდ ორგანიზაციის მფლობელს, ადმინისტრატორს ან ანგარიშსწორების მენეჯერს. $t(organization.boundary.accessDeniedDescription)",
+      "codeReviewerEnabled": "Code Reviewer ჩართულია",
+      "connectSourceFirst": "Code Reviewer-ის ჩართვამდე დააკავშირეთ GitHub.",
+      "steps": {
+        "sourceControl": {
+          "title": "წყაროს კონტროლის დაკავშირება",
+          "description": "დააკავშირეთ თქვენი GitHub ორგანიზაცია, რომ Kilo-ს მის რეპოზიტორებთან მუშაობა შეეძლოს."
+        },
+        "codeReviewer": {
+          "title": "ჩართეთ Code Reviewer",
+          "description": "მიიღეთ pull request-ების ავტომატური მიმოხილვები დაბალანსებული ნაგულისხმევი პარამეტრებით."
+        },
+        "inviteTeam": {
+          "title": "მოიწვიეთ თქვენი გუნდი",
+          "description": "მოიწვიეთ თანამშრომლები ამ ორგანიზაციაში თანამშრომლობისთვის."
+        }
+      },
+      "completion": {
+        "title": "თქვენი ორგანიზაცია მზადაა",
+        "description": "თქვენ შეასრულეთ {{completed}} / {{total}} დაყენების ამოცანა.",
+        "hasCredits": "თქვენს ორგანიზაციას გამოყენების კრედიტები აქვს ფასიანი მოდელებისა და Cloud Agent-ისთვის.",
+        "noCredits": "თქვენს ორგანიზაციას ჯერ არ აქვს გამოყენების კრედიტები. Auto Free, ლოკალური ხელსაწყოები და BYOK კვლავ ხელმისაწვდომია.",
+        "openOrganization": "ორგანიზაციის გახსნა"
+      }
     }
   },
   "authErrors": {

@@ -3863,6 +3863,40 @@
       "processingBlocked": "An toshe sarrafawa",
       "processingNeedsReview": "Ana buƙatar duba yadda ake sarrafawa",
       "retryHint": "Yana sake gwada loda halin Kilo Pass."
+    },
+    "setup": {
+      "title": "Saitin ƙungiya",
+      "description": "Kammala waɗannan matakan don shirya ƙungiyarka.",
+      "progressLabel": "{{completed}} cikin {{total}} an kammala",
+      "progressAccessibilityLabel": "{{completed}} cikin {{total}} matakan saiti an kammala",
+      "checklistTitle": "Jerin matakan saiti",
+      "loadErrorTitle": "An kasa loda saitin ƙungiya",
+      "emptyTitle": "Babu matakan saiti",
+      "emptyDescription": "Babu matakan saiti ga wannan ƙungiya a halin yanzu.",
+      "permissionDenied": "Mai ƙungiya, mai gudanarwa ko manajan biyan kuɗi ne kaɗai zai iya saita wannan ƙungiyar. $t(organization.boundary.accessDeniedDescription)",
+      "codeReviewerEnabled": "Code Reviewer yana kunne",
+      "connectSourceFirst": "Haɗa GitHub kafin kunna Code Reviewer.",
+      "steps": {
+        "sourceControl": {
+          "title": "Haɗa sarrafa tushe",
+          "description": "Haɗa ƙungiyarka ta GitHub don Kilo ta iya aiki da ma'ajiyoyinta."
+        },
+        "codeReviewer": {
+          "title": "Kunna Code Reviewer",
+          "description": "Sami bitar pull request ta atomatik tare da saitunan asali masu daidaito."
+        },
+        "inviteTeam": {
+          "title": "Gayyaci tawagarka",
+          "description": "Gayyaci abokan aikinka don yin aiki tare a wannan ƙungiyar."
+        }
+      },
+      "completion": {
+        "title": "Ƙungiyarka ta shirya",
+        "description": "Ka kammala {{completed}} cikin {{total}} ayyukan saiti.",
+        "hasCredits": "Ƙungiyarka tana da kiredit ɗin amfani da ke akwai don samfuran biyan kuɗi da Cloud Agent.",
+        "noCredits": "Ƙungiyarka ba ta da kiredit ɗin amfani tukuna. Auto Free, kayan aikin gida, da BYOK har yanzu akwai.",
+        "openOrganization": "Buɗe ƙungiya"
+      }
     }
   },
   "authErrors": {

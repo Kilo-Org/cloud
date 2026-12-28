@@ -3863,6 +3863,40 @@
       "processingBlocked": "Prozesamendua blokeatuta",
       "processingNeedsReview": "Prozesamenduak berrikuspena behar du",
       "retryHint": "Kilo Pass-en egoera kargatzen saiatzen da berriro."
+    },
+    "setup": {
+      "title": "Erakundearen konfigurazioa",
+      "description": "Osatu urrats hauek zure erakundea prestatzeko.",
+      "progressLabel": "{{total}}etik {{completed}} osatuta",
+      "progressAccessibilityLabel": "{{total}} konfigurazio-urratsetik {{completed}} osatuta",
+      "checklistTitle": "Konfigurazio-zerrenda",
+      "loadErrorTitle": "Ezin izan da erakundearen konfigurazioa kargatu",
+      "emptyTitle": "Ez dago konfigurazio-urratsik",
+      "emptyDescription": "Une honetan ez dago konfigurazio-urratsik erakunde honentzat.",
+      "permissionDenied": "Erakunde baten jabeak, administratzaileak edo fakturazio-kudeatzaileak soilik konfigura dezake erakunde hau. $t(organization.boundary.accessDeniedDescription)",
+      "codeReviewerEnabled": "Code Reviewer aktibatuta dago",
+      "connectSourceFirst": "Konektatu GitHub Code Reviewer aktibatu aurretik.",
+      "steps": {
+        "sourceControl": {
+          "title": "Konektatu iturburu-kontrola",
+          "description": "Konektatu zure GitHub erakundea Kilok bere biltegiekin lan egin dezan."
+        },
+        "codeReviewer": {
+          "title": "Aktibatu Code Reviewer",
+          "description": "Lortu pull request-en berrikuspen automatikoak balio lehenetsi orekatuekin."
+        },
+        "inviteTeam": {
+          "title": "Gonbidatu zure taldea",
+          "description": "Gonbidatu taldekideak erakunde honetan lankidetzan aritzeko."
+        }
+      },
+      "completion": {
+        "title": "Zure erakundea prest dago",
+        "description": "{{total}} konfigurazio-zereginetatik {{completed}} osatu dituzu.",
+        "hasCredits": "Zure erakundeak erabilera-kredituak ditu eskuragarri ordainpeko modeloetarako eta Cloud Agent-erako.",
+        "noCredits": "Zure erakundeak ez ditu oraindik erabilera-kredituak. Auto Free, tresna lokalak eta BYOK oraindik eskuragarri daude.",
+        "openOrganization": "Ireki erakundea"
+      }
     }
   },
   "authErrors": {

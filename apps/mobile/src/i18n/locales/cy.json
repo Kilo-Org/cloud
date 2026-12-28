@@ -4143,6 +4143,40 @@
       "paidSeat_two": "{{displayCount}} sedd daledig",
       "paidSeat_few": "{{displayCount}} sedd daledig",
       "paidSeat_many": "{{displayCount}} sedd daledig"
+    },
+    "setup": {
+      "title": "Gosod sefydliad",
+      "description": "Cwblhewch y camau hyn i baratoi eich sefydliad.",
+      "progressLabel": "{{completed}} o {{total}} wedi'u cwblhau",
+      "progressAccessibilityLabel": "{{completed}} o {{total}} cam gosod wedi'u cwblhau",
+      "checklistTitle": "Rhestr wirio gosod",
+      "loadErrorTitle": "Methu llwytho gosod y sefydliad",
+      "emptyTitle": "Dim camau gosod",
+      "emptyDescription": "Nid oes unrhyw gamau gosod ar gyfer y sefydliad hwn ar hyn o bryd.",
+      "permissionDenied": "Dim ond perchennog, gweinyddwr neu reolwr bilio sefydliad all sefydlu'r sefydliad hwn. $t(organization.boundary.accessDeniedDescription)",
+      "codeReviewerEnabled": "Mae Code Reviewer ymlaen",
+      "connectSourceFirst": "Cysylltwch GitHub cyn troi Code Reviewer ymlaen.",
+      "steps": {
+        "sourceControl": {
+          "title": "Cysylltu rheolaeth ffynhonnell",
+          "description": "Cysylltwch eich sefydliad GitHub fel y gall Kilo weithio gyda'i storfeydd."
+        },
+        "codeReviewer": {
+          "title": "Troi Code Reviewer ymlaen",
+          "description": "Sicrhewch adolygiadau cais tynnu awtomatig gyda diofynion cytbwys."
+        },
+        "inviteTeam": {
+          "title": "Gwahodd eich tîm",
+          "description": "Gwahoddwch aelodau'r tîm i gydweithio yn y sefydliad hwn."
+        }
+      },
+      "completion": {
+        "title": "Mae eich sefydliad yn barod",
+        "description": "Rydych wedi cwblhau {{completed}} allan o {{total}} tasg gosod.",
+        "hasCredits": "Mae gan eich sefydliad gredydau defnydd ar gael ar gyfer modelau taledig a Cloud Agent.",
+        "noCredits": "Nid oes gan eich sefydliad gredydau defnydd eto. Mae Auto Free, offer lleol, a BYOK ar gael o hyd.",
+        "openOrganization": "Agor sefydliad"
+      }
     }
   },
   "authErrors": {

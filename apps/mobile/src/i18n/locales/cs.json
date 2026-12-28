@@ -4003,6 +4003,40 @@
       "retryHint": "Znovu načte stav Kilo Pass.",
       "paidSeat_few": "{{displayCount}} placená místa",
       "paidSeat_many": "{{displayCount}} placeného místa"
+    },
+    "setup": {
+      "title": "Nastavení organizace",
+      "description": "Dokončete tyto kroky a připravte organizaci.",
+      "progressLabel": "{{completed}} z {{total}} dokončeno",
+      "progressAccessibilityLabel": "{{completed}} z {{total}} kroků nastavení dokončeno",
+      "checklistTitle": "Kontrolní seznam nastavení",
+      "loadErrorTitle": "Nepodařilo se načíst nastavení organizace",
+      "emptyTitle": "Žádné kroky nastavení",
+      "emptyDescription": "Pro tuto organizaci momentálně nejsou žádné kroky nastavení.",
+      "permissionDenied": "Tuto organizaci může nastavit jen její vlastník, správce nebo správce fakturace. $t(organization.boundary.accessDeniedDescription)",
+      "codeReviewerEnabled": "Code Reviewer je zapnutý",
+      "connectSourceFirst": "Před zapnutím Code Reviewer připojte GitHub.",
+      "steps": {
+        "sourceControl": {
+          "title": "Připojení správy zdrojového kódu",
+          "description": "Připojte organizaci GitHub, aby Kilo mohlo pracovat s jejími repozitáři."
+        },
+        "codeReviewer": {
+          "title": "Zapnutí Code Reviewer",
+          "description": "Získejte automatické recenze pull requestů s vyváženými výchozími nastaveními."
+        },
+        "inviteTeam": {
+          "title": "Pozvání týmu",
+          "description": "Pozvěte spolupracovníky ke spolupráci v této organizaci."
+        }
+      },
+      "completion": {
+        "title": "Vaše organizace je připravena",
+        "description": "Dokončili jste {{completed}} z {{total}} úkolů nastavení.",
+        "hasCredits": "Vaše organizace má k dispozici kredity využití pro placené modely a Cloud Agent.",
+        "noCredits": "Vaše organizace zatím nemá kredity využití. Auto Free, místní nástroje a BYOK jsou stále k dispozici.",
+        "openOrganization": "Otevřít organizaci"
+      }
     }
   },
   "authErrors": {

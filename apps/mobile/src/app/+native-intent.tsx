@@ -372,6 +372,10 @@ export function redirectSystemPath({
       /(?:^|\/)dev\/usage-breakdowns-fixture\/(happy|loading|empty|error)\/?$/.exec(path);
     // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
     if (usageBreakdowns) return `/(auth)/usage-breakdowns-fixture?state=${usageBreakdowns[1]}`;
+    // Dev-only organization setup checklist states (`kiloapp:///dev/organization-setup-fixture/<state>`).
+    const orgSetupFixture = /(?:^|\/)dev\/organization-setup-fixture\/([^/?#]+)\/?$/.exec(path);
+    // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
+    if (orgSetupFixture) return `/(auth)/organization-setup-fixture?state=${orgSetupFixture[1]}`;
     // Dev-only design-gate fixture states (`dev/usage-scope-fixture/<state>`,
     // `dev/org-auto-routing-fixture/<state>` and
     // `dev/byok-kilo-credits-fallback-fixture/<state>`).

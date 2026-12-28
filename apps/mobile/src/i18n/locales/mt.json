@@ -4073,6 +4073,40 @@
       "paidSeat_two": "{{displayCount}} postijiet imħallsa",
       "paidSeat_few": "{{displayCount}} postijiet imħallsa",
       "paidSeat_many": "{{displayCount}}-il post imħallas"
+    },
+    "setup": {
+      "title": "Twaqqif tal-organizzazzjoni",
+      "description": "Lest dawn il-passi biex tipprepara l-organizzazzjoni tiegħek.",
+      "progressLabel": "{{completed}} minn {{total}} kompluti",
+      "progressAccessibilityLabel": "{{completed}} minn {{total}} passi tat-twaqqif kompluti",
+      "checklistTitle": "Lista ta' kontroll tat-twaqqif",
+      "loadErrorTitle": "It-twaqqif tal-organizzazzjoni ma setax jitgħabba",
+      "emptyTitle": "L-ebda pass tat-twaqqif",
+      "emptyDescription": "Bħalissa m'hemm l-ebda passi tat-twaqqif għal din l-organizzazzjoni.",
+      "permissionDenied": "Sid, amministratur jew maniġer tal-ħlasijiet tal-organizzazzjoni biss jistgħu jwaqqfu din l-organizzazzjoni. $t(organization.boundary.accessDeniedDescription)",
+      "codeReviewerEnabled": "Code Reviewer huwa mixgħul",
+      "connectSourceFirst": "Qabbad GitHub qabel ma tixgħel Code Reviewer.",
+      "steps": {
+        "sourceControl": {
+          "title": "Qabbad il-kontroll tas-sors",
+          "description": "Qabbad l-organizzazzjoni GitHub tiegħek biex Kilo tkun tista' taħdem mar-repożitorji tagħha."
+        },
+        "codeReviewer": {
+          "title": "Ixgħel Code Reviewer",
+          "description": "Ikseb reviżjonijiet awtomatiċi tal-pull requests b'valuri prestabbiliti bilanċjati."
+        },
+        "inviteTeam": {
+          "title": "Stieden lit-tim tiegħek",
+          "description": "Stieden membri tat-tim biex jikkollaboraw f'din l-organizzazzjoni."
+        }
+      },
+      "completion": {
+        "title": "L-organizzazzjoni tiegħek hija lesta",
+        "description": "Ikkompletejt {{completed}} minn {{total}} kompiti tat-twaqqif.",
+        "hasCredits": "L-organizzazzjoni tiegħek għandha krediti ta' użu disponibbli għall-mudelli mħallsa u għal Cloud Agent.",
+        "noCredits": "L-organizzazzjoni tiegħek għad m'għandhiex krediti ta' użu. Auto Free, għodod lokali u BYOK għadhom disponibbli.",
+        "openOrganization": "Iftaħ l-organizzazzjoni"
+      }
     }
   },
   "authErrors": {

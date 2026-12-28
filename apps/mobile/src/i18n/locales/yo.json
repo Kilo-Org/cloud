@@ -3806,6 +3806,40 @@
       "processingNeedsReview": "Ìmúṣẹ nílò àyẹ̀wò",
       "retryHint": "Ó tún gbìyànjú láti gbé ipò Kilo Pass wọlé.",
       "paidSeat_one": "ààyè {{displayCount}} tí a san owó rẹ̀"
+    },
+    "setup": {
+      "title": "Ìṣètò àjọ",
+      "description": "Parí àwọn ìgbésẹ̀ wọ̀nyí láti mú àjọ rẹ ṣetán.",
+      "progressLabel": "{{completed}} nínú {{total}} ti parí",
+      "progressAccessibilityLabel": "{{completed}} nínú {{total}} ìgbésẹ̀ ìṣètò ti parí",
+      "checklistTitle": "Àkọsílẹ̀ ìṣètò",
+      "loadErrorTitle": "A kò lè gbé ìṣètò àjọ wọlé",
+      "emptyTitle": "Kò sí ìgbésẹ̀ ìṣètò",
+      "emptyDescription": "Kò sí ìgbésẹ̀ ìṣètò fún àjọ yìí ní báyìí.",
+      "permissionDenied": "Ẹni tó ni àjọ, alákòóso tàbí olùṣàkóso ìsanwó nìkan ló lè ṣètò àjọ yìí. $t(organization.boundary.accessDeniedDescription)",
+      "codeReviewerEnabled": "Olùṣàyẹ̀wò Kódù ti ṣí",
+      "connectSourceFirst": "So GitHub pọ̀ kí o tó tan Olùṣàyẹ̀wò Kódù.",
+      "steps": {
+        "sourceControl": {
+          "title": "So ìṣàkóso orísun pọ̀",
+          "description": "So àjọ GitHub rẹ pọ̀ kí Kilo lè ṣiṣẹ́ pẹ̀lú àwọn ibi ìpamọ́ rẹ̀."
+        },
+        "codeReviewer": {
+          "title": "Tan Olùṣàyẹ̀wò Kódù",
+          "description": "Gba àyẹ̀wò ìbéèrè ìfàwọlé fúnra pẹ̀lú àwọn ìpilẹ̀ tí ó dọ́gba."
+        },
+        "inviteTeam": {
+          "title": "Késíni ẹgbẹ́ rẹ",
+          "description": "Késíni àwọn ẹlẹgbẹ́ rẹ láti ṣiṣẹ́ pọ̀ nínú àjọ yìí."
+        }
+      },
+      "completion": {
+        "title": "Àjọ rẹ ti ṣetán",
+        "description": "O parí {{completed}} nínú {{total}} iṣẹ́ ìṣètò.",
+        "hasCredits": "Àjọ rẹ ní kírẹ́dítì ìlò tí ó wà fún àwọn àwòṣe tí ó san owó àti Cloud Agent.",
+        "noCredits": "Àjọ rẹ kò ní kírẹ́dítì ìlò síbẹ̀. Auto Free, àwọn irinṣẹ́ ibílẹ̀, àti BYOK ṣì wà.",
+        "openOrganization": "Ṣí àjọ"
+      }
     }
   },
   "authErrors": {

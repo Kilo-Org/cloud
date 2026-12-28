@@ -3805,6 +3805,40 @@
       "processingNeedsReview": "လုပ်ဆောင်မှု ပြန်လည်စစ်ဆေးရန် လိုအပ်သည်",
       "retryHint": "Kilo Pass အခြေအနေကို ထပ်ရယူကြည့်ပါမည်။",
       "paidSeat_one": "ငွေပေးချေထားသော အသုံးပြုခွင့်နေရာ {{displayCount}} ခု"
+    },
+    "setup": {
+      "title": "အဖွဲ့အစည်း ပြင်ဆင်ခြင်း",
+      "description": "သင့်အဖွဲ့အစည်းကို ပြင်ဆင်ရန် ဤအဆင့်များကို ပြီးမြောက်ပါ။",
+      "progressLabel": "{{total}} အနက် {{completed}} ပြီးစီးသည်",
+      "progressAccessibilityLabel": "{{total}} အနက် {{completed}} ပြင်ဆင်ရေးအဆင့် ပြီးစီးသည်",
+      "checklistTitle": "ပြင်ဆင်ရေး စစ်ဆေးစာရင်း",
+      "loadErrorTitle": "အဖွဲ့အစည်း ပြင်ဆင်မှုကို တင်၍မရပါ",
+      "emptyTitle": "ပြင်ဆင်ရေးအဆင့်များ မရှိပါ",
+      "emptyDescription": "ဤအဖွဲ့အစည်းအတွက် ယခုအချိန်တွင် ပြင်ဆင်ရေးအဆင့်များ မရှိပါ။",
+      "permissionDenied": "အဖွဲ့အစည်း၏ ပိုင်ရှင်၊ စီမံခန့်ခွဲသူ သို့မဟုတ် ငွေတောင်းခံမှု မန်နေဂျာသာ ဤအဖွဲ့အစည်းကို ပြင်ဆင်နိုင်သည်။ $t(organization.boundary.accessDeniedDescription)",
+      "codeReviewerEnabled": "Code Reviewer ဖွင့်ထားသည်",
+      "connectSourceFirst": "Code Reviewer မဖွင့်မီ GitHub ကို ချိတ်ဆက်ပါ။",
+      "steps": {
+        "sourceControl": {
+          "title": "အရင်းအမြစ်ထိန်းချုပ်မှုကို ချိတ်ဆက်ပါ",
+          "description": "Kilo က ၎င်း၏ repository များနှင့် အလုပ်လုပ်နိုင်ရန် သင့် GitHub အဖွဲ့အစည်းကို ချိတ်ဆက်ပါ။"
+        },
+        "codeReviewer": {
+          "title": "Code Reviewer ကို ဖွင့်ပါ",
+          "description": "မျှတသော မူလသတ်မှတ်ချက်များဖြင့် အလိုအလျောက် pull request သုံးသပ်ချက်များ ရယူပါ။"
+        },
+        "inviteTeam": {
+          "title": "သင့်အဖွဲ့ကို ဖိတ်ကြားပါ",
+          "description": "ဤအဖွဲ့အစည်းတွင် ပူးပေါင်းလုပ်ဆောင်ရန် အဖွဲ့ဖော်များကို ဖိတ်ကြားပါ။"
+        }
+      },
+      "completion": {
+        "title": "သင့်အဖွဲ့အစည်း အသင့်ဖြစ်ပါပြီ",
+        "description": "သင်သည် ပြင်ဆင်ရေးလုပ်ငန်း {{total}} ခုအနက် {{completed}} ခုကို ပြီးမြောက်ခဲ့သည်။",
+        "hasCredits": "သင့်အဖွဲ့အစည်းတွင် အခပေးမော်ဒယ်များနှင့် Cloud Agent အတွက် အသုံးပြုနိုင်သော ခရက်ဒစ်များ ရှိပါသည်။",
+        "noCredits": "သင့်အဖွဲ့အစည်းတွင် အသုံးပြုမှုခရက်ဒစ်များ မရှိသေးပါ။ Auto Free၊ local tools နှင့် BYOK တို့ကို ဆက်လက်အသုံးပြုနိုင်ပါသည်။",
+        "openOrganization": "အဖွဲ့အစည်းကို ဖွင့်ပါ"
+      }
     }
   },
   "authErrors": {

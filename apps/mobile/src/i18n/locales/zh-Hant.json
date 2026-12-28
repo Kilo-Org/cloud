@@ -3792,6 +3792,40 @@
       "processingBlocked": "處理受阻",
       "processingNeedsReview": "處理程序待審查",
       "retryHint": "重新載入 Kilo Pass 狀態。"
+    },
+    "setup": {
+      "title": "組織設定",
+      "description": "完成這些步驟以準備您的組織。",
+      "progressLabel": "已完成 {{completed}} / {{total}}",
+      "progressAccessibilityLabel": "已完成 {{completed}} / {{total}} 個設定步驟",
+      "checklistTitle": "設定檢查清單",
+      "loadErrorTitle": "無法載入組織設定",
+      "emptyTitle": "沒有設定步驟",
+      "emptyDescription": "此組織目前沒有設定步驟。",
+      "permissionDenied": "只有組織擁有者、管理員或帳單管理員可以設定此組織。 $t(organization.boundary.accessDeniedDescription)",
+      "codeReviewerEnabled": "Code Reviewer 已啟用",
+      "connectSourceFirst": "請先連結 GitHub，再開啟 Code Reviewer。",
+      "steps": {
+        "sourceControl": {
+          "title": "連結原始碼控制",
+          "description": "連結您的 GitHub 組織，讓 Kilo 可以操作其儲存庫。"
+        },
+        "codeReviewer": {
+          "title": "開啟 Code Reviewer",
+          "description": "透過平衡的預設設定，自動取得 Pull Request 審查。"
+        },
+        "inviteTeam": {
+          "title": "邀請您的團隊",
+          "description": "邀請團隊成員在此組織中協作。"
+        }
+      },
+      "completion": {
+        "title": "您的組織已準備就緒",
+        "description": "您已完成 {{completed}} / {{total}} 項設定工作。",
+        "hasCredits": "您的組織有可用於付費模型與 Cloud Agent 的用量點數。",
+        "noCredits": "您的組織尚無用量點數。Auto Free、本機工具與 BYOK 仍可使用。",
+        "openOrganization": "開啟組織"
+      }
     }
   },
   "feedback": {

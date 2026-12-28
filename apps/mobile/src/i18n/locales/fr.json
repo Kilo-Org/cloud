@@ -3925,6 +3925,40 @@
       "processingNeedsReview": "Traitement à examiner",
       "retryHint": "Relance le chargement du statut de Kilo Pass.",
       "paidSeat_many": "{{displayCount}} licences payées"
+    },
+    "setup": {
+      "title": "Configuration de l'organisation",
+      "description": "Effectuez ces étapes pour préparer votre organisation.",
+      "progressLabel": "{{completed}} sur {{total}} terminées",
+      "progressAccessibilityLabel": "{{completed}} sur {{total}} étapes de configuration terminées",
+      "checklistTitle": "Liste de vérification de la configuration",
+      "loadErrorTitle": "Impossible de charger la configuration de l'organisation",
+      "emptyTitle": "Aucune étape de configuration",
+      "emptyDescription": "Cette organisation ne comporte aucune étape de configuration pour le moment.",
+      "permissionDenied": "Seuls un propriétaire, un administrateur ou un responsable de la facturation d'une organisation peuvent configurer cette organisation. $t(organization.boundary.accessDeniedDescription)",
+      "codeReviewerEnabled": "Code Reviewer est activé",
+      "connectSourceFirst": "Connectez GitHub avant d'activer Code Reviewer.",
+      "steps": {
+        "sourceControl": {
+          "title": "Connecter le contrôle de source",
+          "description": "Connectez votre organisation GitHub afin que Kilo puisse travailler avec ses dépôts."
+        },
+        "codeReviewer": {
+          "title": "Activer Code Reviewer",
+          "description": "Obtenez des revues automatiques des pull requests avec des paramètres par défaut équilibrés."
+        },
+        "inviteTeam": {
+          "title": "Inviter votre équipe",
+          "description": "Invitez vos coéquipiers à collaborer dans cette organisation."
+        }
+      },
+      "completion": {
+        "title": "Votre organisation est prête",
+        "description": "Vous avez terminé {{completed}} sur {{total}} tâches de configuration.",
+        "hasCredits": "Votre organisation dispose de crédits d'utilisation pour les modèles payants et Cloud Agent.",
+        "noCredits": "Votre organisation ne dispose pas encore de crédits d'utilisation. Auto Free, les outils locaux et BYOK sont toujours disponibles.",
+        "openOrganization": "Ouvrir l'organisation"
+      }
     }
   },
   "feedback": {

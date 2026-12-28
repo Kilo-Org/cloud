@@ -3801,6 +3801,40 @@
       "processingNeedsReview": "Pemprosesan memerlukan semakan",
       "retryHint": "Mencuba untuk memuatkan semula status Kilo Pass.",
       "paidSeat_one": "{{displayCount}} slot pengguna berbayar"
+    },
+    "setup": {
+      "title": "Persediaan organisasi",
+      "description": "Lengkapkan langkah ini untuk menyediakan organisasi anda.",
+      "progressLabel": "{{completed}} daripada {{total}} selesai",
+      "progressAccessibilityLabel": "{{completed}} daripada {{total}} langkah persediaan selesai",
+      "checklistTitle": "Senarai semak persediaan",
+      "loadErrorTitle": "Tidak dapat memuatkan persediaan organisasi",
+      "emptyTitle": "Tiada langkah persediaan",
+      "emptyDescription": "Tiada langkah persediaan untuk organisasi ini buat masa ini.",
+      "permissionDenied": "Hanya pemilik, pentadbir atau pengurus pengebilan organisasi boleh menyediakan organisasi ini. $t(organization.boundary.accessDeniedDescription)",
+      "codeReviewerEnabled": "Code Reviewer dihidupkan",
+      "connectSourceFirst": "Sambungkan GitHub sebelum menghidupkan Code Reviewer.",
+      "steps": {
+        "sourceControl": {
+          "title": "Sambungkan kawalan sumber",
+          "description": "Sambungkan organisasi GitHub anda supaya Kilo boleh bekerja dengan repositorinya."
+        },
+        "codeReviewer": {
+          "title": "Hidupkan Code Reviewer",
+          "description": "Dapatkan ulasan permintaan tarik automatik dengan tetapan lalai yang seimbang."
+        },
+        "inviteTeam": {
+          "title": "Jemput pasukan anda",
+          "description": "Jemput rakan sepasukan untuk bekerjasama dalam organisasi ini."
+        }
+      },
+      "completion": {
+        "title": "Organisasi anda sudah sedia",
+        "description": "Anda telah menyelesaikan {{completed}} daripada {{total}} tugas persediaan.",
+        "hasCredits": "Organisasi anda mempunyai kredit penggunaan untuk model berbayar dan Cloud Agent.",
+        "noCredits": "Organisasi anda belum mempunyai kredit penggunaan. Auto Free, alat tempatan dan BYOK masih tersedia.",
+        "openOrganization": "Buka organisasi"
+      }
     }
   },
   "authErrors": {

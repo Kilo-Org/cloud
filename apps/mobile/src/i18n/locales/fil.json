@@ -3863,6 +3863,40 @@
       "processingBlocked": "Naharang ang pagproseso",
       "processingNeedsReview": "Kailangang suriin ang pagproseso",
       "retryHint": "Muling sinusubukang i-load ang status ng Kilo Pass."
+    },
+    "setup": {
+      "title": "Pag-setup ng organisasyon",
+      "description": "Kumpletuhin ang mga hakbang na ito para ihanda ang iyong organisasyon.",
+      "progressLabel": "{{completed}} sa {{total}} ang nakumpleto",
+      "progressAccessibilityLabel": "{{completed}} sa {{total}} na hakbang sa pag-setup ang nakumpleto",
+      "checklistTitle": "Checklist ng pag-setup",
+      "loadErrorTitle": "Hindi ma-load ang pag-setup ng organisasyon",
+      "emptyTitle": "Walang hakbang sa pag-setup",
+      "emptyDescription": "Wala pang hakbang sa pag-setup para sa organisasyong ito sa ngayon.",
+      "permissionDenied": "Ang may-ari, admin o tagapamahala ng pagsingil lang ng organisasyon ang puwedeng mag-set up nito. $t(organization.boundary.accessDeniedDescription)",
+      "codeReviewerEnabled": "Naka-on ang Code Reviewer",
+      "connectSourceFirst": "Ikonekta ang GitHub bago i-on ang Code Reviewer.",
+      "steps": {
+        "sourceControl": {
+          "title": "Ikonekta ang source control",
+          "description": "Ikonekta ang iyong organisasyon sa GitHub para makapagtrabaho ang Kilo sa mga repository nito."
+        },
+        "codeReviewer": {
+          "title": "I-on ang Code Reviewer",
+          "description": "Kumuha ng awtomatikong mga review ng pull request na may balanseng default."
+        },
+        "inviteTeam": {
+          "title": "Imbitahan ang iyong team",
+          "description": "Imbitahan ang mga kasamahan para makipagtulungan sa organisasyong ito."
+        }
+      },
+      "completion": {
+        "title": "Handa na ang iyong organisasyon",
+        "description": "Nakumpleto mo ang {{completed}} sa {{total}} na gawain sa pag-setup.",
+        "hasCredits": "May available na mga kredito sa paggamit ang iyong organisasyon para sa mga paid model at Cloud Agent.",
+        "noCredits": "Wala pang mga kredito sa paggamit ang iyong organisasyon. Available pa rin ang Auto Free, mga lokal na tool, at BYOK.",
+        "openOrganization": "Buksan ang organisasyon"
+      }
     }
   },
   "authErrors": {

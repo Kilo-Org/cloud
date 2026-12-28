@@ -3801,6 +3801,40 @@
       "processingNeedsReview": "ต้องตรวจสอบการประมวลผล",
       "retryHint": "ลองโหลดสถานะ Kilo Pass อีกครั้ง",
       "paidSeat_one": "สิทธิ์ใช้งานที่ชำระเงินแล้ว {{displayCount}} สิทธิ์"
+    },
+    "setup": {
+      "title": "การตั้งค่าองค์กร",
+      "description": "ทำขั้นตอนเหล่านี้ให้เสร็จเพื่อเตรียมองค์กรของคุณ",
+      "progressLabel": "เสร็จแล้ว {{completed}} จาก {{total}}",
+      "progressAccessibilityLabel": "ขั้นตอนการตั้งค่าเสร็จแล้ว {{completed}} จาก {{total}}",
+      "checklistTitle": "รายการตรวจสอบการตั้งค่า",
+      "loadErrorTitle": "ไม่สามารถโหลดการตั้งค่าองค์กรได้",
+      "emptyTitle": "ไม่มีขั้นตอนการตั้งค่า",
+      "emptyDescription": "ขณะนี้ไม่มีขั้นตอนการตั้งค่าสำหรับองค์กรนี้",
+      "permissionDenied": "เฉพาะเจ้าขององค์กร ผู้ดูแลระบบ หรือผู้ดูแลการเรียกเก็บเงินเท่านั้นที่สามารถตั้งค่าองค์กรนี้ได้ $t(organization.boundary.accessDeniedDescription)",
+      "codeReviewerEnabled": "Code Reviewer เปิดอยู่",
+      "connectSourceFirst": "เชื่อมต่อ GitHub ก่อนเปิดใช้ Code Reviewer",
+      "steps": {
+        "sourceControl": {
+          "title": "เชื่อมต่อระบบควบคุมซอร์ส",
+          "description": "เชื่อมต่อองค์กร GitHub ของคุณเพื่อให้ Kilo ทำงานกับรีโปซิทอรีขององค์กรได้"
+        },
+        "codeReviewer": {
+          "title": "เปิดใช้ Code Reviewer",
+          "description": "รับการรีวิว pull request อัตโนมัติด้วยค่าเริ่มต้นที่สมดุล"
+        },
+        "inviteTeam": {
+          "title": "เชิญทีมของคุณ",
+          "description": "เชิญเพื่อนร่วมทีมให้ร่วมมือในองค์กรนี้"
+        }
+      },
+      "completion": {
+        "title": "องค์กรของคุณพร้อมแล้ว",
+        "description": "คุณทำภารกิจการตั้งค่าเสร็จแล้ว {{completed}} จาก {{total}}",
+        "hasCredits": "องค์กรของคุณมีเครดิตการใช้งานสำหรับโมเดลแบบชำระเงินและ Cloud Agent",
+        "noCredits": "องค์กรของคุณยังไม่มีเครดิตการใช้งาน Auto Free เครื่องมือภายในเครื่อง และ BYOK ยังคงใช้ได้",
+        "openOrganization": "เปิดองค์กร"
+      }
     }
   },
   "authErrors": {

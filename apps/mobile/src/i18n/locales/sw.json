@@ -3863,6 +3863,40 @@
       "processingBlocked": "Uchakataji umezuiliwa",
       "processingNeedsReview": "Uchakataji unahitaji ukaguzi",
       "retryHint": "Hujaribu tena kupakia hali ya Kilo Pass."
+    },
+    "setup": {
+      "title": "Usanidi wa shirika",
+      "description": "Kamilisha hatua hizi ili kuandaa shirika lako.",
+      "progressLabel": "{{completed}} kati ya {{total}} zimekamilika",
+      "progressAccessibilityLabel": "{{completed}} kati ya {{total}} hatua za usanidi zimekamilika",
+      "checklistTitle": "Orodha ya hatua za usanidi",
+      "loadErrorTitle": "Imeshindwa kupakia usanidi wa shirika",
+      "emptyTitle": "Hakuna hatua za usanidi",
+      "emptyDescription": "Hakuna hatua za usanidi za shirika hili kwa sasa.",
+      "permissionDenied": "Ni mmiliki, msimamizi au msimamizi wa bili wa shirika pekee anayeweza kusanidi shirika hili. $t(organization.boundary.accessDeniedDescription)",
+      "codeReviewerEnabled": "Code Reviewer imewashwa",
+      "connectSourceFirst": "Unganisha GitHub kabla ya kuwasha Code Reviewer.",
+      "steps": {
+        "sourceControl": {
+          "title": "Unganisha udhibiti wa chanzo",
+          "description": "Unganisha shirika lako la GitHub ili Kilo iweze kufanya kazi na hifadhi zake."
+        },
+        "codeReviewer": {
+          "title": "Washa Code Reviewer",
+          "description": "Pata hakiki za kiotomatiki za maombi ya kuvuta kwa chaguo-msingi zilizosawazishwa."
+        },
+        "inviteTeam": {
+          "title": "Alika timu yako",
+          "description": "Alika wenzako wa timu kushirikiana katika shirika hili."
+        }
+      },
+      "completion": {
+        "title": "Shirika lako liko tayari",
+        "description": "Umekamilisha {{completed}} kati ya {{total}} kazi za usanidi.",
+        "hasCredits": "Shirika lako lina salio la matumizi linalopatikana kwa modeli za kulipia na Cloud Agent.",
+        "noCredits": "Shirika lako halina salio la matumizi bado. Auto Free, zana za ndani, na BYOK bado zinapatikana.",
+        "openOrganization": "Fungua shirika"
+      }
     }
   },
   "authErrors": {

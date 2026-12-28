@@ -7,7 +7,11 @@ import {
 } from 'expo-router';
 import { useEffect, useRef } from 'react';
 
-import { ORGANIZATION_HUB_PATH, ORGANIZATION_HUB_ROUTE_NAME } from '@/lib/organization-navigation';
+import {
+  ORGANIZATION_HUB_PATH,
+  ORGANIZATION_HUB_ROUTE_NAME,
+  ORGANIZATION_SETUP_ROUTE_NAME,
+} from '@/lib/organization-navigation';
 import {
   isFocusedProfileScreen,
   profileScreenPath,
@@ -39,6 +43,7 @@ export const ORGANIZATION_ROUTE_NAMES: readonly string[] = [
   'modes',
   'providers-and-models',
   'request-logs',
+  ORGANIZATION_SETUP_ROUTE_NAME,
   'usage',
   'usage-breakdown',
   '[org-id]',

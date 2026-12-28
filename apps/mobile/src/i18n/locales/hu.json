@@ -3863,6 +3863,40 @@
       "processingBlocked": "A feldolgozás blokkolva",
       "processingNeedsReview": "A feldolgozás felülvizsgálatot igényel",
       "retryHint": "Újra megpróbálja betölteni a Kilo Pass állapotát."
+    },
+    "setup": {
+      "title": "Szervezet beállítása",
+      "description": "Végezze el ezeket a lépéseket a szervezet előkészítéséhez.",
+      "progressLabel": "{{completed}} / {{total}} kész",
+      "progressAccessibilityLabel": "{{completed}} / {{total}} beállítási lépés kész",
+      "checklistTitle": "Beállítási ellenőrzőlista",
+      "loadErrorTitle": "Nem sikerült betölteni a szervezet beállításait",
+      "emptyTitle": "Nincsenek beállítási lépések",
+      "emptyDescription": "Jelenleg nincsenek beállítási lépések ehhez a szervezethez.",
+      "permissionDenied": "Csak a szervezet tulajdonosa, adminisztrátora vagy számlázási felelőse állíthatja be ezt a szervezetet. $t(organization.boundary.accessDeniedDescription)",
+      "codeReviewerEnabled": "A Code Reviewer be van kapcsolva",
+      "connectSourceFirst": "A Code Reviewer bekapcsolása előtt csatlakoztassa a GitHubot.",
+      "steps": {
+        "sourceControl": {
+          "title": "Forráskezelés csatlakoztatása",
+          "description": "Csatlakoztassa a GitHub-szervezetét, hogy a Kilo dolgozhasson a tárolóival."
+        },
+        "codeReviewer": {
+          "title": "A Code Reviewer bekapcsolása",
+          "description": "Automatikus pull request-felülvizsgálatok kiegyensúlyozott alapbeállításokkal."
+        },
+        "inviteTeam": {
+          "title": "Csapat meghívása",
+          "description": "Hívja meg munkatársait, hogy együttműködhessenek ebben a szervezetben."
+        }
+      },
+      "completion": {
+        "title": "A szervezet készen áll",
+        "description": "{{completed}} / {{total}} beállítási feladatot fejezett be.",
+        "hasCredits": "A szervezet rendelkezik használati kreditekkel a fizetős modellekhez és a Cloud Agenthez.",
+        "noCredits": "A szervezet még nem rendelkezik használati kreditekkel. Az Auto Free, a helyi eszközök és a BYOK továbbra is elérhetők.",
+        "openOrganization": "Szervezet megnyitása"
+      }
     }
   },
   "authErrors": {

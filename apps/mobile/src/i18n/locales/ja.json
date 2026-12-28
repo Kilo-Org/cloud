@@ -3792,6 +3792,40 @@
       "processingBlocked": "処理がブロックされています",
       "processingNeedsReview": "処理内容の確認が必要",
       "retryHint": "Kilo Passのステータスの読み込みを再試行します。"
+    },
+    "setup": {
+      "title": "組織のセットアップ",
+      "description": "組織を準備するために、次のステップを完了してください。",
+      "progressLabel": "{{total}}件中{{completed}}件完了",
+      "progressAccessibilityLabel": "{{total}}件中{{completed}}件のセットアップステップが完了しました",
+      "checklistTitle": "セットアップチェックリスト",
+      "loadErrorTitle": "組織のセットアップを読み込めませんでした",
+      "emptyTitle": "セットアップステップはありません",
+      "emptyDescription": "この組織には現在セットアップステップがありません。",
+      "permissionDenied": "組織をセットアップできるのは、組織のオーナー、管理者、または請求管理者のみです。 $t(organization.boundary.accessDeniedDescription)",
+      "codeReviewerEnabled": "Code Reviewerが有効です",
+      "connectSourceFirst": "Code Reviewerを有効にする前にGitHubを接続してください。",
+      "steps": {
+        "sourceControl": {
+          "title": "ソース管理を接続",
+          "description": "GitHub組織を接続すると、Kiloがそのリポジトリで作業できるようになります。"
+        },
+        "codeReviewer": {
+          "title": "Code Reviewerを有効にする",
+          "description": "バランスの取れたデフォルト設定でプルリクエストの自動レビューを受けられます。"
+        },
+        "inviteTeam": {
+          "title": "チームを招待",
+          "description": "チームメイトを招待して、この組織で共同作業しましょう。"
+        }
+      },
+      "completion": {
+        "title": "組織の準備ができました",
+        "description": "{{total}}件中{{completed}}件のセットアップタスクを完了しました。",
+        "hasCredits": "お使いの組織には、有料モデルとCloud Agentに利用できる使用量クレジットがあります。",
+        "noCredits": "お使いの組織にはまだ使用量クレジットがありません。Auto Free、ローカルツール、BYOKは引き続き利用できます。",
+        "openOrganization": "組織を開く"
+      }
     }
   },
   "feedback": {

@@ -3875,6 +3875,40 @@
       "auditLogs": "Audit logs",
       "requestLogs": "Request logs"
     },
+    "setup": {
+      "title": "Organization setup",
+      "description": "Complete these steps to prepare your organization.",
+      "progressLabel": "{{completed}} of {{total}} complete",
+      "progressAccessibilityLabel": "{{completed}} of {{total}} setup steps complete",
+      "checklistTitle": "Setup checklist",
+      "loadErrorTitle": "Couldn't load organization setup",
+      "emptyTitle": "No setup steps",
+      "emptyDescription": "There are no setup steps for this organization right now.",
+      "permissionDenied": "Only an organization owner, admin or billing manager can set up this organization. $t(organization.boundary.accessDeniedDescription)",
+      "codeReviewerEnabled": "Code Reviewer is on",
+      "connectSourceFirst": "Connect GitHub before turning on Code Reviewer.",
+      "steps": {
+        "sourceControl": {
+          "title": "Connect source control",
+          "description": "Connect your GitHub organization so Kilo can work with its repositories."
+        },
+        "codeReviewer": {
+          "title": "Turn on Code Reviewer",
+          "description": "Get automatic pull request reviews with balanced defaults."
+        },
+        "inviteTeam": {
+          "title": "Invite your team",
+          "description": "Invite teammates to collaborate in this organization."
+        }
+      },
+      "completion": {
+        "title": "Your organization is ready",
+        "description": "You completed {{completed}} of {{total}} setup tasks.",
+        "hasCredits": "Your organization has usage credits available for paid models and Cloud Agent.",
+        "noCredits": "Your organization doesn't have usage credits yet. Auto Free, local tools, and BYOK are still available.",
+        "openOrganization": "Open organization"
+      }
+    },
     "requestLogs": {
       "older": "Older hour",
       "newer": "Newer hour",

@@ -3804,6 +3804,40 @@
       "processingBlocked": "Egbochiri nhazi",
       "processingNeedsReview": "Nhazi chọrọ nyocha",
       "retryHint": "Ọ na-anwa ibudata ọnọdụ Kilo Pass ọzọ."
+    },
+    "setup": {
+      "title": "Nhazi òtù",
+      "description": "Mezuo nzọụkwụ ndị a iji kwadebe òtù gị.",
+      "progressLabel": "{{completed}} n'ime {{total}} emechara",
+      "progressAccessibilityLabel": "{{completed}} n'ime {{total}} nzọụkwụ nhazi emechara",
+      "checklistTitle": "Ndepụta nlele nhazi",
+      "loadErrorTitle": "Enweghị ike ibudata nhazi òtù",
+      "emptyTitle": "Enweghị nzọụkwụ nhazi",
+      "emptyDescription": "Enweghị nzọụkwụ nhazi maka òtù a ugbu a.",
+      "permissionDenied": "Naanị onye nwe òtù, onye nchịkwa ma ọ bụ onye njikwa ịgba ụgwọ nwere ike ịhazi òtù a. $t(organization.boundary.accessDeniedDescription)",
+      "codeReviewerEnabled": "Code Reviewer agbanyela",
+      "connectSourceFirst": "Jikọọ GitHub tupu ịgbanye Code Reviewer.",
+      "steps": {
+        "sourceControl": {
+          "title": "Jikọọ njikwa isi mmalite",
+          "description": "Jikọọ òtù GitHub gị ka Kilo wee nwee ike ịrụ ọrụ na ndobe ya."
+        },
+        "codeReviewer": {
+          "title": "Gbanye Code Reviewer",
+          "description": "Nweta nyocha pull request na-akpaghị aka na ndabara ziri ezi."
+        },
+        "inviteTeam": {
+          "title": "Kpọọ ndị otu gị òkù",
+          "description": "Kpọọ ndị otu gị òkù ka ha rụkọọ ọrụ n'òtù a."
+        }
+      },
+      "completion": {
+        "title": "Òtù gị dị njikere",
+        "description": "I mechara {{completed}} n'ime {{total}} ọrụ nhazi.",
+        "hasCredits": "Òtù gị nwere kredit ojiji dị maka ụdị ndị a na-akwụ ụgwọ na Cloud Agent.",
+        "noCredits": "Òtù gị enwebeghị kredit ojiji. Auto Free, ngwaọrụ mpaghara, na BYOK ka dịnụ.",
+        "openOrganization": "Mepee òtù"
+      }
     }
   },
   "authErrors": {

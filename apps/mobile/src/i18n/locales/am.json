@@ -3863,6 +3863,40 @@
       "processingBlocked": "ሂደቱ ታግዷል",
       "processingNeedsReview": "ሂደቱ ግምገማ ይፈልጋል",
       "retryHint": "የKilo Pass ሁኔታን ለመጫን እንደገና ይሞክራል።"
+    },
+    "setup": {
+      "title": "የድርጅት ማዋቀር",
+      "description": "ድርጅትዎን ለማዘጋጀት እነዚህን ደረጃዎች ያጠናቅቁ።",
+      "progressLabel": "ከ{{total}} ውስጥ {{completed}} ተጠናቋል",
+      "progressAccessibilityLabel": "ከ{{total}} የማዋቀር ደረጃዎች ውስጥ {{completed}} ተጠናቅቀዋል",
+      "checklistTitle": "የማዋቀር ማረጋገጫ ዝርዝር",
+      "loadErrorTitle": "የድርጅት ማዋቀርን መጫን አልተቻለም",
+      "emptyTitle": "ምንም የማዋቀር ደረጃዎች የሉም",
+      "emptyDescription": "በአሁኑ ጊዜ ለዚህ ድርጅት ምንም የማዋቀር ደረጃዎች የሉም።",
+      "permissionDenied": "ይህን ድርጅት ማዋቀር የሚችሉት የድርጅቱ ባለቤት፣ አስተዳዳሪ ወይም የክፍያ አስተዳዳሪ ብቻ ናቸው። $t(organization.boundary.accessDeniedDescription)",
+      "codeReviewerEnabled": "Code Reviewer በርቷል",
+      "connectSourceFirst": "Code Reviewerን ከማብራት በፊት GitHubን ያገናኙ።",
+      "steps": {
+        "sourceControl": {
+          "title": "የምንጭ ቁጥጥርን ያገናኙ",
+          "description": "Kilo ከማከማቻዎቹ ጋር መስራት እንዲችል የGitHub ድርጅትዎን ያገናኙ።"
+        },
+        "codeReviewer": {
+          "title": "Code Reviewerን ያብሩ",
+          "description": "በተመጣጣኝ ነባሪዎች ራስ-ሰር የpull request ግምገማዎችን ያግኙ።"
+        },
+        "inviteTeam": {
+          "title": "ቡድንዎን ይጋብዙ",
+          "description": "በዚህ ድርጅት ውስጥ ለመተባበር የቡድን አጋሮችን ይጋብዙ።"
+        }
+      },
+      "completion": {
+        "title": "ድርጅትዎ ዝግጁ ነው",
+        "description": "ከ{{total}} የማዋቀር ተግባራት ውስጥ {{completed}} ተጠናቅቀዋል።",
+        "hasCredits": "ድርጅትዎ ለተከፈሉ ሞዴሎች እና Cloud Agent የሚገኙ የአጠቃቀም ክሬዲቶች አሉት።",
+        "noCredits": "ድርጅትዎ እስካሁን የአጠቃቀም ክሬዲቶች የሉትም። Auto Free፣ የአካባቢ መሳሪያዎች እና BYOK አሁንም ይገኛሉ።",
+        "openOrganization": "ድርጅትን ይክፈቱ"
+      }
     }
   },
   "authErrors": {

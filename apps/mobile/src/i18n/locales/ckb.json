@@ -3863,6 +3863,40 @@
       "processingBlocked": "پرۆسەکردن ڕاگیراوە",
       "processingNeedsReview": "پرۆسەکردن پێویستی بە پێداچوونەوە هەیە",
       "retryHint": "دووبارە هەوڵ دەدات دۆخی Kilo Pass بار بکات."
+    },
+    "setup": {
+      "title": "ڕێکخستنی ڕێکخراو",
+      "description": "ئەم هەنگاوانە تەواو بکە بۆ ئامادەکردنی ڕێکخراوەکەت.",
+      "progressLabel": "{{completed}} لە {{total}} تەواو",
+      "progressAccessibilityLabel": "{{completed}} لە {{total}} هەنگاوی ڕێکخستن تەواو بوو",
+      "checklistTitle": "لیستی پشکنینی ڕێکخستن",
+      "loadErrorTitle": "نەتوانرا ڕێکخستنی ڕێکخراو باربکرێت",
+      "emptyTitle": "هیچ هەنگاوێکی ڕێکخستن نییە",
+      "emptyDescription": "لە ئێستادا هیچ هەنگاوێکی ڕێکخستن بۆ ئەم ڕێکخراوە نییە.",
+      "permissionDenied": "تەنها خاوەن، بەڕێوەبەر یان بەڕێوەبەری پارەدانی ڕێکخراوێک دەتوانێت ئەم ڕێکخراوە ڕێک بخات. $t(organization.boundary.accessDeniedDescription)",
+      "codeReviewerEnabled": "پێداچوونەوەکەری کۆد چالاکە",
+      "connectSourceFirst": "پێش چالاککردنی پێداچوونەوەکەری کۆد، GitHub ببەستە.",
+      "steps": {
+        "sourceControl": {
+          "title": "کۆنترۆڵی سەرچاوە ببەستە",
+          "description": "ڕێکخراوی GitHub ـەکەت ببەستە بۆ ئەوەی Kilo بتوانێت لەگەڵ کۆگاکانی کار بکات."
+        },
+        "codeReviewer": {
+          "title": "پێداچوونەوەکەری کۆد چالاک بکە",
+          "description": "پێداچوونەوەی خۆکاری داواکارییەکانی pull request بە بنەڕەتە هاوسەنگەکان وەربگرە."
+        },
+        "inviteTeam": {
+          "title": "تیمەکەت بانگهێشت بکە",
+          "description": "هاوکارانی تیم بانگهێشت بکە بۆ هاوکاریکردن لەم ڕێکخراوەدا."
+        }
+      },
+      "completion": {
+        "title": "ڕێکخراوەکەت ئامادەیە",
+        "description": "تۆ {{completed}} لە {{total}} ئەرکی ڕێکخستنت تەواو کردووە.",
+        "hasCredits": "ڕێکخراوەکەت کرێدیتی بەکارهێنانی هەیە بۆ مۆدێلە پارەدراوەکان و Cloud Agent.",
+        "noCredits": "ڕێکخراوەکەت هێشتا کرێدیتی بەکارهێنانی نییە. Auto Free، ئامرازە خۆجێییەکان و BYOK هێشتا بەردەستن.",
+        "openOrganization": "ڕێکخراو بکەرەوە"
+      }
     }
   },
   "authErrors": {

@@ -3863,6 +3863,40 @@
       "processingBlocked": "Adeemsi uggurameera",
       "processingNeedsReview": "Adeemsi sakatta'uu barbaada",
       "retryHint": "Haala Kilo Pass fe'uuf deebi'ee yaala."
+    },
+    "setup": {
+      "title": "Qindaa'ina dhaabbataa",
+      "description": "Dhaabbata kee qopheessuuf tarkaanfiiwwan kana xumuri.",
+      "progressLabel": "{{total}} keessaa {{completed}} xumuraman",
+      "progressAccessibilityLabel": "{{total}} keessaa {{completed}} tarkaanfiiwwan qindaa'inaa xumuraman",
+      "checklistTitle": "Tarree qindaa'inaa",
+      "loadErrorTitle": "Qindaa'ina dhaabbataa fe'uu hin dandeenye",
+      "emptyTitle": "Tarkaanfiiwwan qindaa'inaa hin jiran",
+      "emptyDescription": "Yeroo ammaa dhaabbata kanaaf tarkaanfiiwwan qindaa'inaa hin jiran.",
+      "permissionDenied": "Dhaabbata kana qindeessuu kan danda'an abbaa dhaabbataa, bulchaa ykn bulchaa kaffaltii qofa. $t(organization.boundary.accessDeniedDescription)",
+      "codeReviewerEnabled": "Gamaaggamni Koodii banameera",
+      "connectSourceFirst": "Gamaaggama Koodii banuu dura GitHub walqabsiisi.",
+      "steps": {
+        "sourceControl": {
+          "title": "To'annoo madda walqabsiisi",
+          "description": "Dhaabbata GitHub kee walqabsiisi, Kilo repositooriiwwan isaa waliin hojjechuu akka danda'uuf."
+        },
+        "codeReviewer": {
+          "title": "Gamaaggama Koodii bani",
+          "description": "Gamaaggama gaaffii dhiyeessii ofumaan qindaa'ina madaalawaa waliin argadhu."
+        },
+        "inviteTeam": {
+          "title": "Garee kee affeeri",
+          "description": "Miseensota garee kee dhaabbata kana keessatti waliin hojjechuuf affeeri."
+        }
+      },
+      "completion": {
+        "title": "Dhaabbanni kee qophaa'eera",
+        "description": "Tarkaanfiiwwan qindaa'inaa {{total}} keessaa {{completed}} xumurte.",
+        "hasCredits": "Dhaabbanni kee kiriiditii fayyadamaa moodeelota kaffaltiidhaan fi Cloud Agent jaajaa qaba.",
+        "noCredits": "Dhaabbanni kee hanga ammaatti kiriiditii fayyadamaa hin qabu. Auto Free, meeshaalee naannoo fi BYOK ammuma argamu.",
+        "openOrganization": "Dhaabbata bani"
+      }
     }
   },
   "authErrors": {

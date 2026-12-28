@@ -3863,6 +3863,40 @@
       "processingBlocked": "Töötlemine blokeeritud",
       "processingNeedsReview": "Töötlemine vajab ülevaatamist",
       "retryHint": "Proovib Kilo Passi oleku laadimist uuesti."
+    },
+    "setup": {
+      "title": "Organisatsiooni seadistamine",
+      "description": "Tee läbi need sammud, et oma organisatsioon ette valmistada.",
+      "progressLabel": "{{completed}}/{{total}} lõpetatud",
+      "progressAccessibilityLabel": "{{completed}}/{{total}} seadistussammu lõpetatud",
+      "checklistTitle": "Seadistamise kontrollnimekiri",
+      "loadErrorTitle": "Organisatsiooni seadistamist ei õnnestunud laadida",
+      "emptyTitle": "Seadistamise samme pole",
+      "emptyDescription": "Sellel organisatsioonil pole praegu ühtegi seadistussammu.",
+      "permissionDenied": "Selle organisatsiooni saavad seadistada ainult organisatsiooni omanik, administraator või arveldushaldur. $t(organization.boundary.accessDeniedDescription)",
+      "codeReviewerEnabled": "Code Reviewer on sisse lülitatud",
+      "connectSourceFirst": "Enne Code Revieweri sisselülitamist ühenda GitHub.",
+      "steps": {
+        "sourceControl": {
+          "title": "Ühenda lähtekoodihaldus",
+          "description": "Ühenda oma GitHubi organisatsioon, et Kilo saaks selle hoidlatega töötada."
+        },
+        "codeReviewer": {
+          "title": "Lülita Code Reviewer sisse",
+          "description": "Saa automaatsed tõmbetaotluste ülevaated tasakaalustatud vaikeväärtustega."
+        },
+        "inviteTeam": {
+          "title": "Kutsu oma meeskond",
+          "description": "Kutsu meeskonnakaaslased selles organisatsioonis koostööd tegema."
+        }
+      },
+      "completion": {
+        "title": "Sinu organisatsioon on valmis",
+        "description": "Oled lõpetanud {{completed}}/{{total}} seadistusülesannet.",
+        "hasCredits": "Sinu organisatsioonil on kasutuskrediiti tasuliste mudelite ja Cloud Agenti jaoks.",
+        "noCredits": "Sinu organisatsioonil pole veel kasutuskrediiti. Auto Free, kohalikud tööriistad ja BYOK on endiselt saadaval.",
+        "openOrganization": "Ava organisatsioon"
+      }
     }
   },
   "authErrors": {

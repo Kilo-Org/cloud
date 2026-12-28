@@ -3863,6 +3863,40 @@
       "processingBlocked": "Behandling blokeret",
       "processingNeedsReview": "Behandlingen skal gennemgås",
       "retryHint": "Prøver at indlæse status for Kilo Pass igen."
+    },
+    "setup": {
+      "title": "Opsætning af organisation",
+      "description": "Fuldfør disse trin for at forberede din organisation.",
+      "progressLabel": "{{completed}} af {{total}} fuldført",
+      "progressAccessibilityLabel": "{{completed}} af {{total}} opsætningstrin fuldført",
+      "checklistTitle": "Tjekliste til opsætning",
+      "loadErrorTitle": "Kunne ikke indlæse opsætningen af organisationen",
+      "emptyTitle": "Ingen opsætningstrin",
+      "emptyDescription": "Der er ingen opsætningstrin for denne organisation lige nu.",
+      "permissionDenied": "Kun en ejer, administrator eller faktureringsansvarlig i en organisation kan opsætte denne organisation. $t(organization.boundary.accessDeniedDescription)",
+      "codeReviewerEnabled": "Code Reviewer er slået til",
+      "connectSourceFirst": "Forbind GitHub, før du slår Code Reviewer til.",
+      "steps": {
+        "sourceControl": {
+          "title": "Forbind kildekodekontrol",
+          "description": "Forbind din GitHub-organisation, så Kilo kan arbejde med dens repositorier."
+        },
+        "codeReviewer": {
+          "title": "Slå Code Reviewer til",
+          "description": "Få automatiske pull request-anmeldelser med afbalancerede standardindstillinger."
+        },
+        "inviteTeam": {
+          "title": "Inviter dit team",
+          "description": "Inviter kolleger til at samarbejde i denne organisation."
+        }
+      },
+      "completion": {
+        "title": "Din organisation er klar",
+        "description": "Du har fuldført {{completed}} af {{total}} opsætningsopgaver.",
+        "hasCredits": "Din organisation har forbrugskreditter til rådighed til betalte modeller og Cloud Agent.",
+        "noCredits": "Din organisation har endnu ikke forbrugskreditter. Auto Free, lokale værktøjer og BYOK er stadig tilgængelige.",
+        "openOrganization": "Åbn organisation"
+      }
     }
   },
   "authErrors": {

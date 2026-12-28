@@ -3863,6 +3863,40 @@
       "processingBlocked": "Emal bloklanıb",
       "processingNeedsReview": "Emalı yoxlamaq lazımdır",
       "retryHint": "Kilo Pass statusunun yüklənməsinə yenidən cəhd edir."
+    },
+    "setup": {
+      "title": "Təşkilatın qurulması",
+      "description": "Təşkilatınızı hazırlamaq üçün bu addımları tamamlayın.",
+      "progressLabel": "{{completed}} / {{total}} tamamlandı",
+      "progressAccessibilityLabel": "{{total}} qurulma addımından {{completed}} tamamlandı",
+      "checklistTitle": "Qurulma yoxlama siyahısı",
+      "loadErrorTitle": "Təşkilatın qurulması yüklənə bilmədi",
+      "emptyTitle": "Qurulma addımı yoxdur",
+      "emptyDescription": "Bu təşkilat üçün hazırda qurulma addımları yoxdur.",
+      "permissionDenied": "Bu təşkilatı yalnız təşkilatın sahibi, inzibatçısı və ya ödəniş meneceri qura bilər. $t(organization.boundary.accessDeniedDescription)",
+      "codeReviewerEnabled": "Code Reviewer aktivdir",
+      "connectSourceFirst": "Code Reviewer-i aktiv etməzdən əvvəl GitHub-i qoşun.",
+      "steps": {
+        "sourceControl": {
+          "title": "Mənbə nəzarətini qoşun",
+          "description": "Kilo onun repozitoriyaları ilə işləyə bilsin deyə GitHub təşkilatınızı qoşun."
+        },
+        "codeReviewer": {
+          "title": "Code Reviewer-i aktivləşdirin",
+          "description": "Tarazlaşdırılmış standart ayarlarla avtomatik pull request rəyləri əldə edin."
+        },
+        "inviteTeam": {
+          "title": "Komandanızı dəvət edin",
+          "description": "Bu təşkilatda birlikdə işləmək üçün komanda yoldaşlarını dəvət edin."
+        }
+      },
+      "completion": {
+        "title": "Təşkilatınız hazırdır",
+        "description": "{{total}} qurulma tapşırığından {{completed}} tamamladınız.",
+        "hasCredits": "Təşkilatınızın ödənişli modellər və Cloud Agent üçün istifadə kreditləri var.",
+        "noCredits": "Təşkilatınızın hələ istifadə kreditləri yoxdur. Auto Free, yerli alətlər və BYOK hələ də mövcuddur.",
+        "openOrganization": "Təşkilatı aç"
+      }
     }
   },
   "authErrors": {

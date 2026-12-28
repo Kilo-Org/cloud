@@ -12,6 +12,14 @@ describe('designGateFixtureRoute', () => {
     }
   );
 
+  it('routes the organization setup fixture states', () => {
+    for (const state of ['loading', 'error', 'empty', 'in-progress', 'complete']) {
+      expect(designGateFixtureRoute(`/dev/organization-setup-fixture/${state}`)).toBe(
+        `/(auth)/organization-setup-fixture?state=${state}`
+      );
+    }
+  });
+
   it('keeps the existing usage scope and Auto routing fixture routes', () => {
     expect(designGateFixtureRoute('/dev/usage-scope-fixture/org-admin')).toBe(
       '/(auth)/usage-scope-fixture?state=org-admin'

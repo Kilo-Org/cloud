@@ -3863,6 +3863,40 @@
       "processingBlocked": "പ്രോസസ്സിംഗ് തടഞ്ഞു",
       "processingNeedsReview": "പ്രോസസ്സിംഗ് പരിശോധിക്കണം",
       "retryHint": "Kilo Pass നില ലോഡ് ചെയ്യാൻ വീണ്ടും ശ്രമിക്കുന്നു."
+    },
+    "setup": {
+      "title": "ഓർഗനൈസേഷൻ സെറ്റപ്പ്",
+      "description": "നിങ്ങളുടെ ഓർഗനൈസേഷൻ തയ്യാറാക്കാൻ ഈ ഘട്ടങ്ങൾ പൂർത്തിയാക്കുക.",
+      "progressLabel": "{{total}}-ൽ {{completed}} പൂർത്തിയായി",
+      "progressAccessibilityLabel": "{{total}} സെറ്റപ്പ് ഘട്ടങ്ങളിൽ {{completed}} എണ്ണം പൂർത്തിയായി",
+      "checklistTitle": "സെറ്റപ്പ് ചെക്ക്‌ലിസ്റ്റ്",
+      "loadErrorTitle": "ഓർഗനൈസേഷൻ സെറ്റപ്പ് ലോഡ് ചെയ്യാനായില്ല",
+      "emptyTitle": "സെറ്റപ്പ് ഘട്ടങ്ങളൊന്നുമില്ല",
+      "emptyDescription": "ഈ ഓർഗനൈസേഷനിൽ ഇപ്പോൾ സെറ്റപ്പ് ഘട്ടങ്ങളൊന്നുമില്ല.",
+      "permissionDenied": "ഓർഗനൈസേഷന്റെ ഉടമയ്ക്കോ അഡ്മിനോ ബില്ലിംഗ് മാനേജർക്കോ മാത്രമേ ഈ ഓർഗനൈസേഷൻ സെറ്റപ്പ് ചെയ്യാനാകൂ. $t(organization.boundary.accessDeniedDescription)",
+      "codeReviewerEnabled": "Code Reviewer ഓണാണ്",
+      "connectSourceFirst": "Code Reviewer ഓണാക്കുന്നതിന് മുമ്പ് GitHub കണക്റ്റ് ചെയ്യുക.",
+      "steps": {
+        "sourceControl": {
+          "title": "സോഴ്‌സ് കൺട്രോൾ കണക്റ്റ് ചെയ്യുക",
+          "description": "അതിലെ റിപ്പോസിറ്ററികളുമായി Kilo പ്രവർത്തിക്കാൻ നിങ്ങളുടെ GitHub ഓർഗനൈസേഷൻ കണക്റ്റ് ചെയ്യുക."
+        },
+        "codeReviewer": {
+          "title": "Code Reviewer ഓണാക്കുക",
+          "description": "സന്തുലിതമായ ഡിഫോൾട്ടുകളോടെ ഓട്ടോമാറ്റിക് പുൾ റിക്വസ്റ്റ് റിവ്യൂകൾ നേടുക."
+        },
+        "inviteTeam": {
+          "title": "നിങ്ങളുടെ ടീമിനെ ക്ഷണിക്കുക",
+          "description": "ഈ ഓർഗനൈസേഷനിൽ സഹകരിക്കാൻ ടീമംഗങ്ങളെ ക്ഷണിക്കുക."
+        }
+      },
+      "completion": {
+        "title": "നിങ്ങളുടെ ഓർഗനൈസേഷൻ തയ്യാറാണ്",
+        "description": "നിങ്ങൾ {{total}}-ൽ {{completed}} സെറ്റപ്പ് ടാസ്കുകൾ പൂർത്തിയാക്കി.",
+        "hasCredits": "പെയ്ഡ് മോഡലുകൾക്കും Cloud Agent-നും ഉപയോഗ ക്രെഡിറ്റുകൾ നിങ്ങളുടെ ഓർഗനൈസേഷനിൽ ലഭ്യമാണ്.",
+        "noCredits": "നിങ്ങളുടെ ഓർഗനൈസേഷനിൽ ഇതുവരെ ഉപയോഗ ക്രെഡിറ്റുകളില്ല. Auto Free, ലോക്കൽ ടൂളുകൾ, BYOK എന്നിവ ഇപ്പോഴും ലഭ്യമാണ്.",
+        "openOrganization": "ഓർഗനൈസേഷൻ തുറക്കുക"
+      }
     }
   },
   "authErrors": {

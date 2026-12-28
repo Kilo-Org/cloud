@@ -3855,6 +3855,40 @@
       "processingBlocked": "Không thể tiếp tục xử lý",
       "processingNeedsReview": "Cần kiểm tra quá trình xử lý",
       "retryHint": "Thử tải lại trạng thái Kilo Pass."
+    },
+    "setup": {
+      "title": "Thiết lập tổ chức",
+      "description": "Hoàn thành các bước này để chuẩn bị tổ chức của bạn.",
+      "progressLabel": "Đã hoàn thành {{completed}}/{{total}}",
+      "progressAccessibilityLabel": "Đã hoàn thành {{completed}}/{{total}} bước thiết lập",
+      "checklistTitle": "Danh sách kiểm tra thiết lập",
+      "loadErrorTitle": "Không thể tải thiết lập tổ chức",
+      "emptyTitle": "Không có bước thiết lập nào",
+      "emptyDescription": "Hiện không có bước thiết lập nào cho tổ chức này.",
+      "permissionDenied": "Chỉ chủ sở hữu, quản trị viên hoặc người quản lý thanh toán của tổ chức mới có thể thiết lập tổ chức này. $t(organization.boundary.accessDeniedDescription)",
+      "codeReviewerEnabled": "Code Reviewer đang bật",
+      "connectSourceFirst": "Hãy kết nối GitHub trước khi bật Code Reviewer.",
+      "steps": {
+        "sourceControl": {
+          "title": "Kết nối quản lý mã nguồn",
+          "description": "Kết nối tổ chức GitHub của bạn để Kilo có thể làm việc với các kho lưu trữ của tổ chức."
+        },
+        "codeReviewer": {
+          "title": "Bật Code Reviewer",
+          "description": "Nhận đánh giá pull request tự động với các cài đặt mặc định cân bằng."
+        },
+        "inviteTeam": {
+          "title": "Mời nhóm của bạn",
+          "description": "Mời đồng đội cộng tác trong tổ chức này."
+        }
+      },
+      "completion": {
+        "title": "Tổ chức của bạn đã sẵn sàng",
+        "description": "Bạn đã hoàn thành {{completed}}/{{total}} tác vụ thiết lập.",
+        "hasCredits": "Tổ chức của bạn có sẵn tín dụng sử dụng cho các mô hình trả phí và Cloud Agent.",
+        "noCredits": "Tổ chức của bạn chưa có tín dụng sử dụng. Auto Free, công cụ cục bộ và BYOK vẫn khả dụng.",
+        "openOrganization": "Mở tổ chức"
+      }
     }
   },
   "feedback": {

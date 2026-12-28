@@ -357,6 +357,10 @@ function setupRemoved(n: number) {
   hoisted.selectResponses.set('third_party_consents', consentRows);
   hoisted.selectResponses.set('refresh_grants', grantRows);
   hoisted.selectResponses.set(
+    'workspace_sidebar_grants',
+    range(n).map(i => ({ id: `side-${n - i - 1}` }))
+  );
+  hoisted.selectResponses.set(
     'workflow_grants',
     range(n).map(i => ({ id: `wf-${i}`, scopes: ['kilo-api:profile.read'] }))
   );
@@ -576,6 +580,36 @@ describe('syncMembershipRemoval', () => {
     expect(botUpdate).toBeDefined();
     expect(botUpdate?.whereSql).toMatch(/automation_source/i);
     expect(botUpdate?.whereSql).toMatch(/is not null/i);
+  });
+
+  it('locks removed sidebar grants in id order before updating rows and tombstoning them', async () => {
+    setupRemoved(3);
+    await syncMembershipRemoval(tx, input('removed'));
+
+    const sidebarSelectIndex = hoisted.queries.findIndex(
+      query => query.kind === 'select' && query.table === 'workspace_sidebar_grants'
+    );
+    const sidebarLockIndex = hoisted.queries.findIndex(
+      query =>
+        query.kind === 'execute' &&
+        /pg_advisory_xact_lock\(hashtextextended\('workspace_sidebar_grant:'/i.test(query.text)
+    );
+    const sidebarUpdateIndex = hoisted.queries.findIndex(
+      query => query.kind === 'update' && query.table === 'workspace_sidebar_grants'
+    );
+    const sidebarInsertIndex = hoisted.queries.findIndex(
+      query =>
+        query.kind === 'execute' &&
+        /insert\s+into\s+"uts"\."workspace_sidebar_grant_revocations"/i.test(query.text)
+    );
+    expect(sidebarSelectIndex).toBeGreaterThan(-1);
+    expect(sidebarLockIndex).toBeGreaterThan(sidebarSelectIndex);
+    expect(sidebarUpdateIndex).toBeGreaterThan(sidebarLockIndex);
+    expect(sidebarInsertIndex).toBeGreaterThan(sidebarUpdateIndex);
+    const lock = hoisted.queries[sidebarLockIndex];
+    expect(lock?.text).toMatch(/workspace_sidebar_grant:/i);
+    expect(lock?.text).toMatch(/unnest\(\$\d+::uuid\[\]\)/i);
+    expect(lock?.params).toEqual([['side-0', 'side-1', 'side-2']]);
   });
 
   it('tombstones removed sidebar grants in one ordered INSERT ... SELECT before the feed phase', async () => {

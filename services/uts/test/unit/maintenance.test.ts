@@ -26,10 +26,28 @@ describe('row-maintenance contract', () => {
   });
 
   it('evicts expired sidebar grants and preserves their tombstones in one atomic statement', async () => {
-    const queries: string[] = [];
+    const queries: { text: string; values: unknown[] }[] = [];
     const client = {
-      query: async (config: string | { text: string }) => {
-        queries.push(typeof config === 'string' ? config : config.text);
+      query: async (config: string | { text: string; values?: unknown[] }, params?: unknown[]) => {
+        const text = typeof config === 'string' ? config : config.text;
+        const values = params ?? (typeof config === 'string' ? [] : (config.values ?? []));
+        queries.push({ text, values });
+        if (/pg_try_advisory_xact_lock/i.test(text))
+          return {
+            rows: [{ id: 'a' }, { id: 'b' }],
+            fields: [],
+            command: 'SELECT',
+            rowCount: 2,
+            oid: 0,
+          };
+        if (/select id from uts\.workspace_sidebar_grants/i.test(text))
+          return {
+            rows: [{ id: 'b' }, { id: 'a' }],
+            fields: [],
+            command: 'SELECT',
+            rowCount: 2,
+            oid: 0,
+          };
         return { rows: [], fields: [], command: 'DELETE', rowCount: 2, oid: 0 };
       },
     };
@@ -46,21 +64,30 @@ describe('row-maintenance contract', () => {
       { kind: 'worktree_runtime_grants', deleted: 2 },
       { kind: 'workspace_sidebar_grants', deleted: 2 },
     ]);
-    expect(queries).toHaveLength(2);
-    const sidebar = queries[1];
-    expect(sidebar).toMatch(/with expired as/i);
-    expect(sidebar).toMatch(/insert into uts\.workspace_sidebar_grant_revocations/i);
-    expect(sidebar).toMatch(/select id, parent_binding from expired/i);
-    expect(sidebar).toMatch(/where ended_at is not null/i);
-    expect(sidebar).toMatch(/on conflict \(id\) do nothing/i);
-    expect(sidebar).toMatch(
+    expect(queries).toHaveLength(4);
+    const [worktree, candidates, locks, sidebar] = queries;
+    expect(worktree?.text).toMatch(/delete from uts\.worktree_runtime_grants/i);
+    expect(candidates?.text).toMatch(/select id from uts\.workspace_sidebar_grants/i);
+    expect(candidates?.text).toMatch(/order by expires_at/i);
+    expect(locks?.text).toMatch(/pg_try_advisory_xact_lock/i);
+    expect(locks?.text).toMatch(/workspace_sidebar_grant:/i);
+    expect(locks?.text).toMatch(/unnest\(\$\d+::uuid\[\]\)/i);
+    expect(locks?.values).toEqual([['a', 'b']]);
+    expect(sidebar?.text).toMatch(/with expired as/i);
+    expect(sidebar?.text).toMatch(/insert into uts\.workspace_sidebar_grant_revocations/i);
+    expect(sidebar?.text).toMatch(/select id, parent_binding from expired/i);
+    expect(sidebar?.text).toMatch(/where ended_at is not null/i);
+    expect(sidebar?.text).toMatch(/on conflict \(id\) do nothing/i);
+    expect(sidebar?.text).toMatch(
       /delete from uts\.workspace_sidebar_grants as grant_row\s+using expired/i
     );
-    expect(sidebar).toMatch(/for update skip locked/i);
+    expect(sidebar?.text).toMatch(/for update skip locked/i);
+    expect(sidebar?.text).toMatch(/id = any\(\$\d+::uuid\[\]\)/i);
+    expect(sidebar?.values).toEqual(expect.arrayContaining([['a', 'b']]));
     const expiryGuard =
       /expires_at <= now\(\) and \([\s\S]*?parent_binding -> 'deadline'[\s\S]*?<= now\(\)/i;
-    expect(sidebar).toMatch(expiryGuard);
-    expect(sidebar?.match(expiryGuard)).toHaveLength(1);
+    expect(candidates?.text).toMatch(expiryGuard);
+    expect(sidebar?.text).toMatch(expiryGuard);
   });
 });
 

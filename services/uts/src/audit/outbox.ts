@@ -16,6 +16,7 @@ import {
 } from '../db/client';
 
 import { auditEvents, auditRelayWatermarks } from '../db/schema';
+import { tryLockWorkspaceSidebarGrants } from '../exchange/workspace-grant-locks';
 import { maintainOAuthRows, maintainThirdPartyClients } from '../grants/maintenance';
 import { maintainProviderSignInRows } from '../signin/providers/maintenance';
 import { maintainSubjectOperationRows } from '../subjects/maintenance-store';
@@ -497,24 +498,6 @@ const expireRuntimeRows = {
     select id from uts.worktree_runtime_grants where deadline <= now()
     order by deadline limit ${ROW_MAINTENANCE_BATCH} for update skip locked
   )`,
-  // Lock the batch, write durable tombstones for any row that already ended (including by an
-  // older in-flight Worker), and delete under the same statement so a concurrent `ended_at`
-  // write cannot slip in between the tombstone scan and the eviction.
-  workspace_sidebar_grants: sql`with expired as (
-    select id, parent_binding, ended_at
-    from uts.workspace_sidebar_grants
-    where ${sidebarGrantExpired}
-    order by expires_at limit ${ROW_MAINTENANCE_BATCH} for update skip locked
-  ), tombstoned as (
-    insert into uts.workspace_sidebar_grant_revocations (id, parent_binding)
-    select id, parent_binding from expired
-    where ended_at is not null
-    order by id
-    on conflict (id) do nothing
-  )
-  delete from uts.workspace_sidebar_grants as grant_row
-  using expired
-  where grant_row.id = expired.id`,
 };
 
 async function expireRuntime(
@@ -532,10 +515,43 @@ async function expireRuntime(
   });
 }
 
+// Lock the batch, write durable tombstones for any row that already ended (including by an older
+// in-flight Worker), and delete under the same statement so a concurrent `ended_at` write cannot
+// slip in between the tombstone scan and the eviction. Candidates are locked through the
+// per-grant advisory lock before any row lock so the tombstone trigger cannot invert
+// `sidebarGrant`'s grant-lock-before-row-lock order.
 async function expireWorkspaceGrants(store: IdentityStore): Promise<OAuthStep[]> {
   return store.transaction(async tx => {
     const worktree = await tx.execute(expireRuntimeRows.worktree_runtime_grants);
-    const sidebar = await tx.execute(expireRuntimeRows.workspace_sidebar_grants);
+    const { rows: candidates } = await tx.execute<{ id: string }>(sql`
+      select id from uts.workspace_sidebar_grants
+      where ${sidebarGrantExpired}
+      order by expires_at limit ${ROW_MAINTENANCE_BATCH}
+    `);
+    const lockedIds = await tryLockWorkspaceSidebarGrants(
+      tx,
+      candidates.map(row => row.id)
+    );
+    const sidebar = lockedIds.length
+      ? await tx.execute(sql`
+          with expired as (
+            select id, parent_binding, ended_at
+            from uts.workspace_sidebar_grants
+            where id = any(${sql.param(lockedIds)}::uuid[])
+              and ${sidebarGrantExpired}
+            order by expires_at limit ${ROW_MAINTENANCE_BATCH} for update skip locked
+          ), tombstoned as (
+            insert into uts.workspace_sidebar_grant_revocations (id, parent_binding)
+            select id, parent_binding from expired
+            where ended_at is not null
+            order by id
+            on conflict (id) do nothing
+          )
+          delete from uts.workspace_sidebar_grants as grant_row
+          using expired
+          where grant_row.id = expired.id
+        `)
+      : { rowCount: 0 };
     return [
       { kind: 'worktree_runtime_grants', deleted: worktree.rowCount ?? 0 },
       { kind: 'workspace_sidebar_grants', deleted: sidebar.rowCount ?? 0 },

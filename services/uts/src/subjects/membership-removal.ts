@@ -34,6 +34,7 @@ import {
   workspaceSidebarGrantRevocations,
   workspaceSidebarGrants,
 } from '../db/schema';
+import { lockWorkspaceSidebarGrants } from '../exchange/workspace-grant-locks';
 import { recordThirdPartyFamilyRevocations, revokeFirstPartyGrants } from '../grants/end';
 import { enqueueBackchannelLogoutsForFamilies } from '../oauth/backchannel-logout-outbox';
 import { grantFeedCutoff } from '../grants/limits';
@@ -626,8 +627,19 @@ export async function syncMembershipRemoval(
     counts.endedSessionIngestRuntimeParents = endedParents.length;
 
     // Sidebar grants end in place; worktree runtime grants retire through their tombstone
-    // table (whose trigger publishes the feed entry) in the deferred feed phase below.
+    // table (whose trigger publishes the feed entry) in the deferred feed phase below. Take every
+    // removed grant's advisory lock in id order before the row locks so the tombstone trigger
+    // cannot invert `sidebarGrant`'s grant-lock-before-row-lock order.
     const sidebars = workspaceSidebarGrants;
+    const sidebarGrants = await tx
+      .select({ id: sidebars.id })
+      .from(sidebars)
+      .where(and(eq(sidebars.accountId, subject), eq(sidebars.orgId, orgId)))
+      .orderBy(sidebars.id);
+    await lockWorkspaceSidebarGrants(
+      tx,
+      sidebarGrants.map(row => row.id)
+    );
     const endedSidebars = await tx
       .update(sidebars)
       .set({ endedAt: sql`now()` })

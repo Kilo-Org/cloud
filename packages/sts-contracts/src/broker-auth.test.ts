@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { BundleRequestSchema } from './bundle';
 import {
   BROKER_CALLER_BUCKET_MS,
   BROKER_PROOF_CONFIG_ERROR_MESSAGES,
@@ -11,7 +12,9 @@ import {
   validateBrokerProofOptions,
   verifyBrokerCallerProof,
 } from './broker-auth';
-import type { BROKER_PROOF_CONFIG_ERROR_CODES } from './broker-auth';
+import type { BROKER_PROOF_CONFIG_ERROR_CODES, BrokerMethod } from './broker-auth';
+import { SecretCrudChallengeLookupRequestSchema } from './secret-crud';
+import { MintRequestSchema } from './token';
 
 const KEY = 'broker-test-key-that-is-long-enough-0123456789';
 const PREVIOUS_KEY = 'broker-previous-key-that-is-long-enough-98765';
@@ -118,6 +121,87 @@ describe('broker caller proof', () => {
     // The version is part of the signed message, so a v3 tag cannot be replayed as v2.
     expect(await verify(`v2.${v3.slice(3)}`, args)).toBe(false);
     expect(await verify(await mintBrokerCallerProof(KEY, ...call, NOW), args)).toBe(true);
+  });
+
+  it('mints and verifies v3 proofs for maximum-size valid requests and legacy options', async () => {
+    const audience = (index: number) => `a${index}${'a'.repeat(252)}`;
+    const mintRequest = {
+      tokens: Array.from({ length: 8 }, (_, index) => {
+        const value = audience(index);
+        return { audience: value, scope: `${value}:x` };
+      }),
+      dpopJkt: 'A'.repeat(43),
+    };
+    const bundleRequest = { ifNoneMatch: `"${'e'.repeat(96)}"` };
+    const challengeRequest = {
+      requestId: '00000000-0000-4000-8000-000000000001',
+      nonceHash: 'a'.repeat(64),
+    };
+    expect(BundleRequestSchema.safeParse(bundleRequest).success).toBe(true);
+    expect(MintRequestSchema.safeParse(mintRequest).success).toBe(true);
+    expect(SecretCrudChallengeLookupRequestSchema.safeParse(challengeRequest).success).toBe(true);
+
+    const cases: ReadonlyArray<{
+      method: BrokerMethod;
+      caller: string;
+      args: readonly unknown[];
+    }> = [
+      { method: 'getBundle', caller: 'o11y', args: [bundleRequest] },
+      { method: 'mintTokens', caller: 'usage-ingest', args: [mintRequest] },
+      {
+        method: 'secretCrudChallenge',
+        caller: 'uts',
+        args: [challengeRequest, { includeContext: true }],
+      },
+      {
+        method: 'secretCrudChallenge',
+        caller: 'uts',
+        args: [challengeRequest, { includeContext: 'yes' }],
+      },
+    ];
+    for (const { method, caller, args } of cases) {
+      const proof = await mintBrokerCallerProof(KEY, method, 'production', caller, NOW, args);
+      expect(proof).toMatch(/^v3\./);
+      await expect(
+        verifyBrokerCallerProof(KEY, method, 'production', caller, proof, NOW, args)
+      ).resolves.toBe(true);
+    }
+  });
+
+  it('bounds v3 proof argument canonicalization before verification', async () => {
+    const call = ['mintTokens', 'production', 'uts'] as const;
+    const forged = `v3.${'A'.repeat(64)}`;
+    let deeplyNested: unknown = 'leaf';
+    for (let depth = 0; depth < 12; depth += 1) deeplyNested = { next: deeplyNested };
+    const cyclicObject: Record<string, unknown> = {};
+    cyclicObject.self = cyclicObject;
+    const cyclicArray: unknown[] = [];
+    cyclicArray.push(cyclicArray);
+    let shared: unknown = { leaf: 'x' };
+    for (let level = 0; level < 5; level += 1) {
+      shared = { a: shared, b: shared, c: shared };
+    }
+    const wide: Record<string, undefined> = {};
+    for (let index = 0; index < 257; index += 1) wide[`key-${index}`] = undefined;
+    const oversizedKey: Record<string, number> = { ['k'.repeat(20_000)]: 1 };
+
+    const cases: unknown[][] = [
+      [deeplyNested],
+      [cyclicObject],
+      [cyclicArray],
+      [shared],
+      [new Array(257)],
+      [wide],
+      ['x'.repeat(20_000)],
+      [oversizedKey],
+      ['\n'.repeat(8192)],
+    ];
+    for (const args of cases) {
+      await expect(mintBrokerCallerProof(KEY, ...call, NOW, args)).rejects.toBeInstanceOf(
+        RangeError
+      );
+      await expect(verifyBrokerCallerProof(KEY, ...call, forged, NOW, args)).resolves.toBe(false);
+    }
   });
 
   it('verifies in the same and adjacent buckets, and refuses two buckets away', async () => {

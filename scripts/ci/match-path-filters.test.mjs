@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { posix } from 'node:path';
 import test from 'node:test';
 
@@ -20,6 +20,8 @@ import {
   matchesFilterPattern,
   webTestFromTestOnly,
 } from './match-path-filters.mjs';
+
+import { MIGRATION_INPUT_PATTERNS } from './check-uts-migrations-needed.mjs';
 
 test('resources filter matches DEPENDENCY_INPUTS exactly', () => {
   const filters = loadFilters();
@@ -712,6 +714,190 @@ test('the UTS helper files select the uts jobs', () => {
     eventName: 'pull_request',
   });
   assert.equal(unrelated.uts, 'false');
+});
+
+test('the UTS migration gate filter matches migration inputs and not other UTS files', () => {
+  const selects = (changedFiles, eventName = 'pull_request') =>
+    evaluateFilters({ changedFiles, baseValid: true, eventName });
+  // Every path the gate script (services/uts/test/migration-gate.sh) reads or
+  // executes, plus the install inputs of the job that runs it.
+  const gateInputs = [
+    'services/uts/migrations/0099_new_table.sql',
+    'services/uts/drizzle/0005_new_table.sql',
+    'services/uts/drizzle/meta/_journal.json',
+    'services/uts/drizzle/meta/0005_snapshot.json',
+    'services/uts/test/migration-gate.sh',
+    'services/uts/scripts/migrate.sh',
+    // Imported by scripts/migrate.ts and scripts/migrate-local.ts, which the gate runs.
+    'services/uts/scripts/migrator.ts',
+    'services/uts/scripts/connection.ts',
+    'services/uts/scripts/local-postgres.ts',
+    // Pins the Postgres image digest the gate starts.
+    'services/uts/scripts/local-db.sh',
+    'services/uts/package.json',
+    'packages/sts-contracts/src/index.ts',
+    'pnpm-lock.yaml',
+    '.github/workflows/ci.yml',
+    'scripts/ci/ci-path-filters.json',
+    'scripts/ci/match-path-filters.mjs',
+    'scripts/ci/check-uts-migrations-needed.mjs',
+  ];
+  for (const file of gateInputs) {
+    assert.equal(selects([file]).uts_migration_gate, 'true', file);
+  }
+  // The gate inputs under the `uts` filter select the other rows too; the
+  // install and selection inputs outside it select only the gate row through
+  // its own filter, so a lockfile-adjacent or matcher change cannot skip it.
+  for (const file of [
+    'services/uts/migrations/0099_new_table.sql',
+    'packages/sts-contracts/src/index.ts',
+    'pnpm-lock.yaml',
+    '.github/workflows/ci.yml',
+  ]) {
+    assert.equal(selects([file]).uts, 'true', file);
+  }
+  for (const file of ['package.json', 'scripts/ci/match-path-filters.mjs']) {
+    const out = selects([file]);
+    assert.equal(out.uts, 'false', file);
+    assert.equal(out.uts_migration_gate, 'true', file);
+  }
+  // UTS changes outside the gate's inputs still select the other uts-postgres
+  // rows through `uts`, but not the migration-gate row.
+  for (const file of [
+    'services/uts/src/index.ts',
+    'services/uts/src/db/tables.ts',
+    'services/uts/test/db/privileges.test.ts',
+    'services/uts/README.md',
+  ]) {
+    const out = selects([file]);
+    assert.equal(out.uts, 'true', file);
+    assert.equal(out.uts_migration_gate, 'false', file);
+  }
+  // A merge group diffs from the cumulative base below the whole chain, so a
+  // migration changed by a lower queue entry selects the gate even when the
+  // top entry touches no migration input.
+  const chain = selects(
+    ['services/uts/src/index.ts', 'services/uts/migrations/0099_new_table.sql'],
+    'merge_group'
+  );
+  assert.equal(chain.uts_migration_gate, 'true');
+  const topOnly = selects(['services/uts/src/index.ts'], 'merge_group');
+  assert.equal(topOnly.uts_migration_gate, 'false');
+  // An invalid base fails closed for the gate too.
+  const noBase = evaluateFilters({ changedFiles: [], baseValid: false, eventName: 'merge_group' });
+  assert.equal(noBase.uts_migration_gate, 'true');
+
+  // The uts-postgres matrix rows derived from the two filters.
+  const suites = out => JSON.parse(out.uts_postgres_suites);
+  const allRows = [
+    'identity-store-1',
+    'identity-store-2',
+    'identity-store-3',
+    'identity-store-4',
+    'migration-gate',
+    'issuance-receipts',
+  ];
+  const noGate = allRows.filter(row => row !== 'migration-gate');
+  assert.deepEqual(suites(selects(['services/uts/migrations/0099_new_table.sql'])), allRows);
+  assert.deepEqual(suites(selects(['services/uts/src/index.ts'])), noGate);
+  // A gate input outside the `uts` filter runs only the gate row.
+  assert.deepEqual(suites(selects(['package.json'])), ['migration-gate']);
+  // The merge-group chain above selects the gate row through the matrix too.
+  assert.deepEqual(suites(chain), allRows);
+  assert.deepEqual(suites(topOnly), noGate);
+  // A push to main keeps the old behaviour: the gate row runs whenever `uts`
+  // matched, and no row runs for an unrelated push.
+  assert.deepEqual(suites(selects(['services/uts/src/index.ts'], 'push')), allRows);
+  assert.deepEqual(suites(selects(['docs/notes.md'], 'push')), []);
+  assert.deepEqual(suites(noBase), allRows);
+  const reused = evaluateFilters({
+    changedFiles: ['services/uts/migrations/0099_new_table.sql'],
+    baseValid: true,
+    mainReused: true,
+    eventName: 'push',
+  });
+  assert.deepEqual(suites(reused), []);
+});
+
+test('the UTS migration gate filter covers the production migration input patterns', () => {
+  const patterns = loadFilters().uts_migration_gate;
+  // One concrete path per production pattern. A new pattern in
+  // check-uts-migrations-needed.mjs has no sample here and fails this test
+  // until the gate filter covers it too: one definition of migration inputs.
+  const samples = [
+    'services/uts/migrations/0000_roles.sql',
+    'services/uts/drizzle/0000_baseline.sql',
+    'services/uts/scripts/migrate.ts',
+    'services/uts/production-migration-target.json',
+    'services/uts/drizzle.config.ts',
+    'services/uts/package.json',
+    'packages/sts-contracts/src/index.ts',
+    'package.json',
+    'pnpm-workspace.yaml',
+    'patches/example.patch',
+    '.github/workflows/ci.yml',
+    '.github/workflows/uts-production-migrations.yml',
+    '.github/actions/sts-db-lease/action.yml',
+    'scripts/ci/check-uts-migrations-needed.mjs',
+    'pnpm-lock.yaml',
+    '.nvmrc',
+  ];
+  for (const pattern of MIGRATION_INPUT_PATTERNS) {
+    assert.ok(
+      samples.some(sample => pattern.test(sample)),
+      `no sample path covers production pattern ${pattern}`
+    );
+  }
+  for (const sample of samples) {
+    assert.ok(
+      MIGRATION_INPUT_PATTERNS.some(pattern => pattern.test(sample)),
+      `sample ${sample} matches no production pattern`
+    );
+    assert.ok(
+      patterns.some(pattern => matchesFilterPattern(sample, pattern)),
+      `uts_migration_gate must cover production migration input ${sample}`
+    );
+  }
+});
+
+test('every file under the UTS migration directories selects the migration gate', () => {
+  const patterns = loadFilters().uts_migration_gate;
+  const repoRoot = new URL('../../', import.meta.url);
+  const utsRoot = new URL('services/uts/', repoRoot);
+  // A new top-level directory under services/uts (for example a second
+  // migrations directory) must fail here until the gate filter is reviewed.
+  // Generated trees (node_modules, tool state) are not source directories.
+  const dirs = readdirSync(utsRoot, { withFileTypes: true })
+    .filter(entry => entry.isDirectory())
+    .map(entry => entry.name)
+    .filter(name => name !== 'node_modules' && !name.startsWith('.'))
+    .sort();
+  assert.deepEqual(dirs, ['drizzle', 'migrations', 'scripts', 'src', 'test']);
+  for (const dir of ['migrations', 'drizzle', 'scripts']) {
+    const files = readdirSync(new URL(`${dir}/`, utsRoot), {
+      recursive: true,
+      withFileTypes: true,
+    })
+      .filter(entry => entry.isFile())
+      .map(entry => {
+        const parent = entry.parentPath ?? entry.path;
+        return `services/uts/${posix.relative(
+          posix.normalize(utsRoot.pathname),
+          posix.join(parent, entry.name)
+        )}`;
+      });
+    assert.ok(files.length > 0, `${dir} has files to check`);
+    for (const file of files) {
+      assert.ok(
+        patterns.some(pattern => matchesFilterPattern(file, pattern)),
+        `uts_migration_gate must cover ${file}`
+      );
+    }
+  }
+  assert.ok(
+    patterns.some(pattern => matchesFilterPattern('services/uts/test/migration-gate.sh', pattern)),
+    'uts_migration_gate must cover the gate script itself'
+  );
 });
 
 test('matchesFilterPattern handles root, nested **, dot-segments, and non-ASCII paths', () => {

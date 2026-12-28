@@ -224,6 +224,21 @@ export function webTestFromTestOnly(affected) {
   return webFiles.some(file => WEB_JEST_TEST_RE.test(file)) ? 'true' : 'false';
 }
 
+// The uts-postgres matrix rows for this run. The five identity-store and
+// issuance rows follow the `uts` filter; the migration-gate row follows the
+// narrower `uts_migration_gate` filter (its inputs include install and
+// selection files outside `uts`), and on a push to main it also runs
+// whenever `uts` matched, keeping its pre-filter behaviour as a post-merge
+// safety net. Row order matches the static matrix this replaced.
+const utsPostgresSuites = ({ uts, gate, eventName }) =>
+  JSON.stringify([
+    ...(uts
+      ? ['identity-store-1', 'identity-store-2', 'identity-store-3', 'identity-store-4']
+      : []),
+    ...(gate || (uts && eventName === 'push') ? ['migration-gate'] : []),
+    ...(uts ? ['issuance-receipts'] : []),
+  ]);
+
 export function evaluateFilters({
   changedFiles,
   baseValid,
@@ -234,6 +249,7 @@ export function evaluateFilters({
   const outputs = {};
   if (mainReused) {
     for (const name of Object.keys(filters)) outputs[name] = 'false';
+    outputs.uts_postgres_suites = '[]';
     outputs.manifests = 'false';
     outputs.web_test_mode = 'full';
     outputs.web_test_shards = JSON.stringify(FULL_WEB_SHARDS);
@@ -245,6 +261,7 @@ export function evaluateFilters({
 
   if (!baseValid) {
     for (const name of Object.keys(filters)) outputs[name] = 'true';
+    outputs.uts_postgres_suites = utsPostgresSuites({ uts: true, gate: true, eventName });
     outputs.manifests = 'true';
     outputs.web_test_mode = 'full';
     outputs.web_test_shards = JSON.stringify(FULL_WEB_SHARDS);
@@ -261,6 +278,11 @@ export function evaluateFilters({
     outputs[name] = hit ? 'true' : 'false';
   }
   outputs.manifests = changedFiles.some(isDependencyInput) ? 'true' : 'false';
+  outputs.uts_postgres_suites = utsPostgresSuites({
+    uts: outputs.uts === 'true',
+    gate: outputs.uts_migration_gate === 'true',
+    eventName,
+  });
 
   // PRs and merge-queue entries with a valid base may narrow to related tests when every
   // web-relevant changed file is a web/web-shared/ai-gateway source file and no shared input

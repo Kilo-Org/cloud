@@ -4122,14 +4122,7 @@ test('the UTS Postgres job installs the UTS closure and routes warm rows to a pr
   assert.deepEqual(job.strategy, {
     'fail-fast': false,
     matrix: {
-      suite: [
-        'identity-store-1',
-        'identity-store-2',
-        'identity-store-3',
-        'identity-store-4',
-        'migration-gate',
-        'issuance-receipts',
-      ],
+      suite: '${{ fromJSON(needs.changes.outputs.uts_postgres_suites) }}',
     },
   });
   const installs = job.steps.filter(step => /^pnpm\b.*\binstall\b/.test(step.run ?? ''));
@@ -4329,6 +4322,46 @@ test('the UTS Postgres job installs the UTS closure and routes warm rows to a pr
   assert.ok(oldIdentityStep.if !== undefined && oldIdentityStep.if.includes('identity-store-'));
   assert.ok(oldIssuanceStep.if !== undefined && oldIssuanceStep.if.includes('issuance-receipts'));
   assert.match(oldIssuanceStep.run, /docker exec -i "\$UTS_PG_CONTAINER" psql/);
+});
+
+test('the UTS migration-gate row is selected by the changes job matrix', () => {
+  const job = ciJobs['uts-postgres'];
+  // The row set is computed by utsPostgresSuites in
+  // scripts/ci/match-path-filters.mjs, whose cases (gate row only for
+  // migration inputs, always on a UTS push, cumulative in merge groups) are
+  // covered there. Here the workflow must consume exactly that output, and
+  // an empty row set must skip the job instead of failing on an empty matrix.
+  assert.equal(
+    ciJobs.changes.outputs.uts_migration_gate,
+    '${{ steps.filters.outputs.uts_migration_gate }}'
+  );
+  assert.equal(
+    ciJobs.changes.outputs.uts_postgres_suites,
+    '${{ steps.filters.outputs.uts_postgres_suites }}'
+  );
+  assert.equal(job.if, "needs.changes.outputs.uts_postgres_suites != '[]'");
+  assert.equal(
+    evaluateStepCondition(job.if, {
+      needs: { changes: { outputs: { uts_postgres_suites: '["migration-gate"]' } } },
+    }),
+    true
+  );
+  assert.equal(
+    evaluateStepCondition(job.if, {
+      needs: { changes: { outputs: { uts_postgres_suites: '[]' } } },
+    }),
+    false
+  );
+  assert.equal(
+    job.strategy.matrix.suite,
+    '${{ fromJSON(needs.changes.outputs.uts_postgres_suites) }}'
+  );
+  // The required aggregate passes when this job is skipped and fails when a
+  // needed job fails.
+  assert.ok(ciJobs.test.needs.includes('uts-postgres'));
+  const check = ciJobs.test.steps.find(step => step.name === 'Check test results');
+  assert.ok(check, 'missing Check test results step');
+  assert.match(check.run, /== "success" or \. == "skipped"/);
 });
 
 test('the UTS Postgres warm-pool predicate agrees across every run-time surface', () => {

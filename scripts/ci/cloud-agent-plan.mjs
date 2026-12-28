@@ -35,6 +35,12 @@ export const CLOUD_AGENT_TARGETED_PARTS = Object.freeze([
 ]);
 
 const ALL_CLOUD_AGENT_PARTS = new Set([...CLOUD_AGENT_FULL_PARTS, ...CLOUD_AGENT_TARGETED_PARTS]);
+const PAIRED_FAMILIES = new Map([
+  ['unit', CLOUD_AGENT_UNIT_PARTS.length],
+  ['workers', 48],
+  ['wrapper-other', 8],
+]);
+const CANONICAL_CLOUD_AGENT_PARTS = [...CLOUD_AGENT_FULL_PARTS, ...CLOUD_AGENT_TARGETED_PARTS];
 
 export function isCloudAgentOwnPath(file) {
   return typeof file === 'string' && file.startsWith(CLOUD_AGENT_OWN_PREFIX);
@@ -47,6 +53,84 @@ export function isValidCloudAgentParts(parts) {
     parts.every(part => typeof part === 'string' && ALL_CLOUD_AGENT_PARTS.has(part))
   );
 }
+
+function isPairRow(row) {
+  const members = typeof row === 'string' ? row.split('+') : [];
+  if (members.length !== 2 || !isValidCloudAgentParts(members)) return false;
+  const first = /^(unit|workers|wrapper-other)-(\d+)$/.exec(members[0]);
+  const second = /^(unit|workers|wrapper-other)-(\d+)$/.exec(members[1]);
+  if (!first || !second || first[1] !== second[1]) return false;
+  const family = first[1];
+  const number = Number(first[2]);
+  return (
+    row === `${members[0]}+${members[1]}` &&
+    number % 2 === 1 &&
+    number < PAIRED_FAMILIES.get(family) &&
+    Number(second[2]) === number + 1
+  );
+}
+
+export function isValidCloudAgentRows(rows) {
+  if (!Array.isArray(rows)) return false;
+  if (rows.length === 0) return true;
+  if (!rows.every(row => typeof row === 'string')) return false;
+  if (new Set(rows).size !== rows.length) return false;
+  const covered = new Set();
+  for (const row of rows) {
+    const members = row.split('+');
+    if (members.length > 2) return false;
+    if (members.length === 2) {
+      if (!isPairRow(row)) return false;
+    } else if (!isValidCloudAgentParts(members)) {
+      return false;
+    }
+    for (const member of members) {
+      if (covered.has(member)) return false;
+      covered.add(member);
+    }
+  }
+  return true;
+}
+
+// Keep the selected logical parts as the source of truth and pack compatible
+// rows only for execution: adjacent numeric shards inside one family share one
+// physical job. A selected part without its partner stays alone, so packing
+// never widens a partial selection.
+export function packCloudAgentParts(parts) {
+  if (!isValidCloudAgentParts(parts)) return [];
+  const selected = new Set(parts);
+  const consumed = new Set();
+  const rows = [];
+  for (const part of CANONICAL_CLOUD_AGENT_PARTS) {
+    if (!selected.has(part) || consumed.has(part)) continue;
+    const match = /^(unit|workers|wrapper-other)-(\d+)$/.exec(part);
+    if (match) {
+      const number = Number(match[2]);
+      const partner = `${match[1]}-${number + 1}`;
+      if (
+        number % 2 === 1 &&
+        number < PAIRED_FAMILIES.get(match[1]) &&
+        selected.has(partner) &&
+        !consumed.has(partner)
+      ) {
+        rows.push(`${part}+${partner}`);
+        consumed.add(part);
+        consumed.add(partner);
+        continue;
+      }
+    }
+    rows.push(part);
+    consumed.add(part);
+  }
+  return rows;
+}
+
+export function cloudAgentLogicalPartsOfRows(rows) {
+  if (!isValidCloudAgentRows(rows)) return [];
+  return rows.flatMap(row => row.split('+'));
+}
+
+export const CLOUD_AGENT_FULL_ROWS = Object.freeze(packCloudAgentParts(CLOUD_AGENT_FULL_PARTS));
 
 function cloudAgentFiles(affected) {
   return Array.isArray(affected?.test_only_files)
@@ -79,19 +163,22 @@ export function selectCloudAgentDependencyParts({ affected = {}, changed = false
 function fullPlan() {
   return {
     parts: [...CLOUD_AGENT_FULL_PARTS],
+    rows: [...CLOUD_AGENT_FULL_ROWS],
     targetedFiles: [],
     targetedFromTestOnly: false,
   };
 }
 
 function emptyPlan() {
-  return { parts: [], targetedFiles: [], targetedFromTestOnly: false };
+  return { parts: [], rows: [], targetedFiles: [], targetedFromTestOnly: false };
 }
 
 function targetedPlan(targetedParts, targetedFiles) {
   if (!isValidCloudAgentParts(targetedParts)) return fullPlan();
+  const parts = [...targetedParts];
   return {
-    parts: [...targetedParts],
+    parts,
+    rows: packCloudAgentParts(parts),
     targetedFiles: Array.isArray(targetedFiles) ? [...targetedFiles] : [],
     targetedFromTestOnly: false,
   };
@@ -124,6 +211,7 @@ export function planCloudAgentParts({
   const targetedFromTestOnly = parts.length === 1 && parts[0] === 'unit-targeted';
   return {
     parts,
+    rows: packCloudAgentParts(parts),
     targetedFiles: targetedFromTestOnly ? targetedUnitFiles(affected) : [],
     targetedFromTestOnly,
   };
@@ -172,7 +260,15 @@ function requireLiteralBoolean(name, value) {
   return value === 'true';
 }
 
-if (isMainModule(import.meta.url, process.argv[1])) {
+if (isMainModule(import.meta.url, process.argv[1]) && process.argv[2] === '--validate-row') {
+  const row = process.argv[3] ?? '';
+  if (isValidCloudAgentRows([row])) {
+    process.stdout.write(`valid=${row}\n`);
+  } else {
+    process.stderr.write(`Invalid Cloud Agent row: ${JSON.stringify(row)}\n`);
+    process.exitCode = 1;
+  }
+} else if (isMainModule(import.meta.url, process.argv[1])) {
   try {
     const own = requireLiteralBoolean('CLOUD_AGENT_OWN', process.env.CLOUD_AGENT_OWN);
     const changed = requireLiteralBoolean(
@@ -196,13 +292,15 @@ if (isMainModule(import.meta.url, process.argv[1])) {
       affected: readStdinJson(),
       labels: parseLabels(process.env.CLOUD_AGENT_LABELS),
     });
-    const valid = isValidCloudAgentParts(plan.parts);
+    const valid = isValidCloudAgentParts(plan.parts) && isValidCloudAgentRows(plan.rows);
     const parts = valid ? plan.parts : [...CLOUD_AGENT_FULL_PARTS];
+    const rows = valid ? plan.rows : [...CLOUD_AGENT_FULL_ROWS];
     const targetedFiles = valid ? plan.targetedFiles : [];
     const targetedFromTestOnly = valid ? plan.targetedFromTestOnly : false;
     process.stdout.write(
       [
         `parts=${JSON.stringify(parts)}`,
+        `rows=${JSON.stringify(rows)}`,
         `targeted_files=${JSON.stringify(targetedFiles)}`,
         `targeted_from_test_only=${targetedFromTestOnly}`,
         '',

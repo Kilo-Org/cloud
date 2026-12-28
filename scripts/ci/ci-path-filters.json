@@ -60,11 +60,13 @@
     ".github/workflows/ci.yml",
     "scripts/ci/ci-path-filters.json",
     "scripts/ci/cloud-agent-plan.mjs",
+    "scripts/ci/run-cloud-agent-parts.sh",
     "scripts/ci/match-path-filters.mjs",
     "services/cloud-agent-next/**"
   ],
   "cloud_agent_next": [
     "scripts/ci/cloud-agent-plan.mjs",
+    "scripts/ci/run-cloud-agent-parts.sh",
     "services/cloud-agent-next/**",
     ".github/workflows/ci.yml"
   ],

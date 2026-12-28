@@ -3,6 +3,7 @@ import {
   KILO_GATEWAY_AUDIENCE,
   KILO_GATEWAY_INFERENCE_SCOPE,
   KILO_MCP_CATALOG_READ_SCOPE,
+  UTS_MULTI_TENANT_OIDC_PINNING,
 } from '@kilocode/uts-contracts';
 import type * as UtsContracts from '@kilocode/uts-contracts';
 import { drizzle } from 'drizzle-orm/node-postgres';
@@ -176,6 +177,36 @@ describe('GitHub Actions subject pinning', () => {
       })
     ).toThrow(/tenant-pinned subject pattern/);
   });
+});
+
+describe('shared multi-tenant OIDC issuer pinning contract', () => {
+  const subjects = {
+    github: 'repo:acme/app:ref:refs/heads/main',
+    gitlab: 'project_path:acme/app:ref_type:branch:ref:main',
+    google: '109876543210987654321',
+    terraform: 'organization:acme:project:app:workspace:prod:run_phase:apply',
+  } as const;
+
+  it.each(Object.entries(UTS_MULTI_TENANT_OIDC_PINNING))(
+    'enforces %s issuer and required claims',
+    (key, pinning) => {
+      const subject = subjects[key as keyof typeof subjects];
+      const requiredClaims = [
+        ...(pinning.requiredNumericClaims ?? []),
+        ...(pinning.requiredNonEmptyClaims ?? []),
+      ];
+      const claims = Object.fromEntries(requiredClaims.map(claim => [claim, '12345']));
+      expect(validateMultiTenantSubjectPinning(pinning.issuer, subject, claims)).toBe(true);
+      for (const claim of requiredClaims) {
+        const missing = { ...claims };
+        delete missing[claim];
+        expect(validateMultiTenantSubjectPinning(pinning.issuer, subject, missing)).toBe(false);
+        expect(
+          validateMultiTenantSubjectPinning(pinning.issuer, subject, { ...claims, [claim]: '' })
+        ).toBe(false);
+      }
+    }
+  );
 });
 
 describe('SSRF-safe OIDC URL validation and JWKS fetching', () => {

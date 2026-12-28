@@ -2477,7 +2477,20 @@
       "startFreshMessageUnknown": "Dette kasserer det gemte snapshot af arbejdsområdet, som ikke kunne læses. Ikke-committede ændringer fra det arbejdsområde går tabt.",
       "startFreshDone": "Snapshot af arbejdsområdet fjernet.",
       "couldNotRemoveSnapshot": "Kunne ikke fjerne snapshottet af arbejdsområdet.",
-      "snapshotCaptured": "Snapshot af arbejdsområdet taget {{when}}"
+      "snapshotCaptured": "Snapshot af arbejdsområdet taget {{when}}",
+      "sandboxSleepingSoon": "Sandboxen går snart i dvale",
+      "sandboxDetailSleepingSoon": "Sandboxen går snart i dvale, hvis inaktiviteten fortsætter.",
+      "sandboxRuntime": "Runtime",
+      "sandboxType": "Sandbox-type",
+      "sandboxInstanceType": "Instanstype",
+      "sandboxCapacity": "Kapacitet",
+      "sandboxWorkspaceSnapshot": "Snapshot af arbejdsområde",
+      "sandboxCaptured": "Taget",
+      "sandboxTiming": "Timing",
+      "sandboxSleepsInLabel": "Går i dvale om",
+      "sandboxSleepsIn": "Cirka {{displayCount}} min, hvis inaktiv",
+      "sandboxSleepsIn_one": "Cirka {{displayCount}} min, hvis inaktiv",
+      "sandboxSleepsIn_other": "Cirka {{displayCount}} min, hvis inaktiv"
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} fil er opdateret.",

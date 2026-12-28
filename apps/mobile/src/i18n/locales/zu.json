@@ -2477,7 +2477,20 @@
       "startFreshMessageUnknown": "Lokhu kulahla i-snapshot yesikhala sokusebenza egciniwe, engakwazanga ukufundwa. Izinguquko ezingakenziwa commit kuleso sikhala sokusebenza zizolahleka.",
       "startFreshDone": "I-snapshot yesikhala sokusebenza isusiwe.",
       "couldNotRemoveSnapshot": "Akukwazekanga ukususa i-snapshot yesikhala sokusebenza.",
-      "snapshotCaptured": "I-snapshot yesikhala sokusebenza ithathwe {{when}}"
+      "snapshotCaptured": "I-snapshot yesikhala sokusebenza ithathwe {{when}}",
+      "sandboxSleepingSoon": "I-sandbox izolala maduze",
+      "sandboxDetailSleepingSoon": "I-sandbox izolala maduze uma ukungasebenzi kuqhubeka.",
+      "sandboxRuntime": "Isikhathi sokusebenza",
+      "sandboxType": "Uhlobo lwe-sandbox",
+      "sandboxInstanceType": "Uhlobo lwe-instance",
+      "sandboxCapacity": "Umthamo",
+      "sandboxWorkspaceSnapshot": "Isithombe sesikhala sokusebenza",
+      "sandboxCaptured": "Kuthathwe",
+      "sandboxTiming": "Isikhathi",
+      "sandboxSleepsInLabel": "Izolala emva kwe",
+      "sandboxSleepsIn": "Cishe {{displayCount}} min uma ingasebenzi",
+      "sandboxSleepsIn_one": "Cishe umzuzu ongu-{{displayCount}} uma ingasebenzi",
+      "sandboxSleepsIn_other": "Cishe imizuzu engu-{{displayCount}} uma ingasebenzi"
     },
     "partRenderer": {
       "updatedFileCount_one": "Kubuyekezwe ifayela eli-{{displayCount}}.",

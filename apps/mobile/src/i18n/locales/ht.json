@@ -2477,7 +2477,20 @@
       "startFreshMessageUnknown": "Sa a ap jete snapshot espas travay ki te sove a, ki pa t kapab li. Chanjman ki pa t komite nan espas travay sa a ap pèdi.",
       "startFreshDone": "Snapshot espas travay la retire.",
       "couldNotRemoveSnapshot": "Pa t kapab retire snapshot espas travay la.",
-      "snapshotCaptured": "Snapshot espas travay kaptire {{when}}"
+      "snapshotCaptured": "Snapshot espas travay kaptire {{when}}",
+      "sandboxSleepingSoon": "Sandbox la pral dòmi byento",
+      "sandboxDetailSleepingSoon": "Sandbox la pral dòmi byento si inaktivite a kontinye.",
+      "sandboxRuntime": "Tan ekzekisyon",
+      "sandboxType": "Kalite sandbox",
+      "sandboxInstanceType": "Kalite enstans",
+      "sandboxCapacity": "Kapasite",
+      "sandboxWorkspaceSnapshot": "Snapshot espas travay",
+      "sandboxCaptured": "Kaptire",
+      "sandboxTiming": "Tan",
+      "sandboxSleepsInLabel": "Dòmi nan",
+      "sandboxSleepsIn": "Apeprè {{displayCount}} min si inaktif",
+      "sandboxSleepsIn_one": "Apeprè {{displayCount}} min si inaktif",
+      "sandboxSleepsIn_other": "Apeprè {{displayCount}} min si inaktif"
     },
     "partRenderer": {
       "updatedFileCount_one": "Nou mete {{displayCount}} fichye ajou.",

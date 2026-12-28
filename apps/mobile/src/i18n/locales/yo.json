@@ -2438,7 +2438,19 @@
       "startFreshMessageUnknown": "Èyí yóò pa snapshot ibi iṣẹ́ tí a fipamọ́ rẹ́, èyí tí a kò lè kà. Àwọn àyípadà tí a kò tíì commit láti ibi iṣẹ́ náà yóò sọnù.",
       "startFreshDone": "A ti yọ snapshot ibi iṣẹ́ kúrò.",
       "couldNotRemoveSnapshot": "A kò lè yọ snapshot ibi iṣẹ́ kúrò.",
-      "snapshotCaptured": "A ya snapshot ibi iṣẹ́ {{when}}"
+      "snapshotCaptured": "A ya snapshot ibi iṣẹ́ {{when}}",
+      "sandboxSleepingSoon": "Sandbox yóò sùn láìpẹ́",
+      "sandboxDetailSleepingSoon": "Sandbox náà máa sùn láìpẹ́ bí àìṣiṣẹ́ bá ń tẹ̀síwájú.",
+      "sandboxRuntime": "Àkókò ìṣiṣẹ́",
+      "sandboxType": "Irú sandbox",
+      "sandboxInstanceType": "Irú instance",
+      "sandboxCapacity": "Agbára",
+      "sandboxWorkspaceSnapshot": "Àwòrán ibi iṣẹ́",
+      "sandboxCaptured": "A ti ya",
+      "sandboxTiming": "Àkókò",
+      "sandboxSleepsInLabel": "Yóò sùn ní",
+      "sandboxSleepsIn": "Ní nǹkan bí {{displayCount}} min bí kò bá ṣiṣẹ́",
+      "sandboxSleepsIn_other": "Ní nǹkan bí {{displayCount}} min bí kò bá ṣiṣẹ́"
     },
     "partRenderer": {
       "updatedFileCount": "A ti ṣe ìmúdójúìwọ̀n fáìlì {{displayCount}}.",

@@ -2436,7 +2436,19 @@
       "startFreshMessageUnknown": "၎င်းသည် ဖတ်၍မရသော သိမ်းဆည်းထားသည့် အလုပ်နေရာ စနက်ရှော့ကို ဖယ်ရှားပါမည်။ ထိုအလုပ်နေရာမှ ကွန်မစ် မလုပ်ရသေးသော ပြောင်းလဲမှုများ ပျောက်ဆုံးသွားပါမည်။",
       "startFreshDone": "အလုပ်နေရာ စနက်ရှော့ကို ဖယ်ရှားပြီးပါပြီ။",
       "couldNotRemoveSnapshot": "အလုပ်နေရာ စနက်ရှော့ကို ဖယ်ရှား၍မရပါ။",
-      "snapshotCaptured": "အလုပ်နေရာ စနက်ရှော့ကို {{when}} ရိုက်ယူခဲ့သည်"
+      "snapshotCaptured": "အလုပ်နေရာ စနက်ရှော့ကို {{when}} ရိုက်ယူခဲ့သည်",
+      "sandboxSleepingSoon": "ဆန်းဘောက်စ် မကြာမီ အိပ်တော့မည်",
+      "sandboxDetailSleepingSoon": "မလှုပ်ရှားမှု ဆက်ရှိနေပါက ဆန်းဘောက်စ်သည် မကြာမီ အိပ်တော့မည်။",
+      "sandboxRuntime": "ရန်တိုင်",
+      "sandboxType": "ဆန်းဘောက်စ် အမျိုးအစား",
+      "sandboxInstanceType": "အင်စတန့် အမျိုးအစား",
+      "sandboxCapacity": "စွမ်းရည်",
+      "sandboxWorkspaceSnapshot": "အလုပ်ခွင် လျှပ်တစ်ပြက်ပုံ",
+      "sandboxCaptured": "ဖမ်းယူပြီး",
+      "sandboxTiming": "အချိန်",
+      "sandboxSleepsInLabel": "အိပ်ရန် ကျန်ချိန်",
+      "sandboxSleepsIn": "မလှုပ်ရှားပါက ခန့်မှန်း {{displayCount}} မိနစ်အတွင်း",
+      "sandboxSleepsIn_other": "မလှုပ်ရှားပါက ခန့်မှန်း {{displayCount}} မိနစ်အတွင်း"
     },
     "partRenderer": {
       "updatedFileCount": "ဖိုင် {{displayCount}} ခုကို မွမ်းမံပြီးပါပြီ။",

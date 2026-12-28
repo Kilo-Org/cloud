@@ -2477,7 +2477,20 @@
       "startFreshMessageUnknown": "Honek gordetako lan-eremuaren snapshot-a baztertzen du, ezin izan baita irakurri. Lan-eremu horretako commit egin gabeko aldaketak galdu egingo dira.",
       "startFreshDone": "Lan-eremuaren snapshot-a kendu da.",
       "couldNotRemoveSnapshot": "Ezin izan da lan-eremuaren snapshot-a kendu.",
-      "snapshotCaptured": "Lan-eremuaren snapshot-a hartuta: {{when}}"
+      "snapshotCaptured": "Lan-eremuaren snapshot-a hartuta: {{when}}",
+      "sandboxSleepingSoon": "Sandbox-a laster loak hartuko du",
+      "sandboxDetailSleepingSoon": "Sandbox-a laster loak hartuko du jarduerarik eza jarraitzen badu.",
+      "sandboxRuntime": "Exekuzio-denbora",
+      "sandboxType": "Sandbox mota",
+      "sandboxInstanceType": "Instantzia mota",
+      "sandboxCapacity": "Gaitasuna",
+      "sandboxWorkspaceSnapshot": "Lan-eremuaren snapshot-a",
+      "sandboxCaptured": "Hartua",
+      "sandboxTiming": "Denbora",
+      "sandboxSleepsInLabel": "Loak hartu arte",
+      "sandboxSleepsIn": "{{displayCount}} min inguru jarduerarik ez bada",
+      "sandboxSleepsIn_one": "{{displayCount}} min inguru jarduerarik ez bada",
+      "sandboxSleepsIn_other": "{{displayCount}} min inguru jarduerarik ez bada"
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} fitxategi eguneratu da.",

@@ -2477,7 +2477,20 @@
       "startFreshMessageUnknown": "Tämä hylkää tallennetun työtilan tilannevedoksen, jota ei voitu lukea. Kyseisen työtilan commitoimattomat muutokset menetetään.",
       "startFreshDone": "Työtilan tilannevedos poistettu.",
       "couldNotRemoveSnapshot": "Työtilan tilannevedoksen poistaminen epäonnistui.",
-      "snapshotCaptured": "Työtilan tilannevedos otettu {{when}}"
+      "snapshotCaptured": "Työtilan tilannevedos otettu {{when}}",
+      "sandboxSleepingSoon": "Hiekkalaatikko menee pian lepotilaan",
+      "sandboxDetailSleepingSoon": "Hiekkalaatikko menee pian lepotilaan, jos toimettomuus jatkuu.",
+      "sandboxRuntime": "Suoritusympäristö",
+      "sandboxType": "Hiekkalaatikon tyyppi",
+      "sandboxInstanceType": "Instanssityyppi",
+      "sandboxCapacity": "Kapasiteetti",
+      "sandboxWorkspaceSnapshot": "Työtilan tilannekuva",
+      "sandboxCaptured": "Kaapattu",
+      "sandboxTiming": "Ajoitus",
+      "sandboxSleepsInLabel": "Nukahtaa",
+      "sandboxSleepsIn": "Noin {{displayCount}} min toimettomana",
+      "sandboxSleepsIn_one": "Noin {{displayCount}} min toimettomana",
+      "sandboxSleepsIn_other": "Noin {{displayCount}} min toimettomana"
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} tiedosto päivitettiin.",

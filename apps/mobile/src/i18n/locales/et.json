@@ -2477,7 +2477,20 @@
       "startFreshMessageUnknown": "See kustutab salvestatud tööruumi hetktõmmise, mida ei õnnestunud lugeda. Selle tööruumi kinnitamata muudatused lähevad kaotsi.",
       "startFreshDone": "Tööruumi hetktõmmis eemaldati.",
       "couldNotRemoveSnapshot": "Tööruumi hetktõmmist ei õnnestunud eemaldada.",
-      "snapshotCaptured": "Tööruumi hetktõmmis jäädvustati {{when}}"
+      "snapshotCaptured": "Tööruumi hetktõmmis jäädvustati {{when}}",
+      "sandboxSleepingSoon": "Liivakast uinub varsti",
+      "sandboxDetailSleepingSoon": "Liivakast uinub varsti, kui tegevusetus jätkub.",
+      "sandboxRuntime": "Käituskeskkond",
+      "sandboxType": "Liivakasti tüüp",
+      "sandboxInstanceType": "Eksemplari tüüp",
+      "sandboxCapacity": "Võimsus",
+      "sandboxWorkspaceSnapshot": "Tööruumi hetktõmmis",
+      "sandboxCaptured": "Jäädvustatud",
+      "sandboxTiming": "Ajastus",
+      "sandboxSleepsInLabel": "Uinub",
+      "sandboxSleepsIn": "Umbes {{displayCount}} min, kui tegevusetus jätkub",
+      "sandboxSleepsIn_one": "Umbes {{displayCount}} min, kui tegevusetus jätkub",
+      "sandboxSleepsIn_other": "Umbes {{displayCount}} min, kui tegevusetus jätkub"
     },
     "partRenderer": {
       "updatedFileCount_one": "Uuendati {{displayCount}} fail.",

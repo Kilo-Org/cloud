@@ -2477,7 +2477,20 @@
       "startFreshMessageUnknown": "यसले सेभ गरिएको कार्यक्षेत्र स्न्यापसट हटाउँछ, जुन पढ्न सकिएन। त्यस कार्यक्षेत्रका कमिट नगरिएका परिवर्तनहरू हराउनेछन्।",
       "startFreshDone": "कार्यक्षेत्र स्न्यापसट हटाइयो।",
       "couldNotRemoveSnapshot": "कार्यक्षेत्र स्न्यापसट हटाउन सकिएन।",
-      "snapshotCaptured": "कार्यक्षेत्र स्न्यापसट {{when}} लिइएको"
+      "snapshotCaptured": "कार्यक्षेत्र स्न्यापसट {{when}} लिइएको",
+      "sandboxSleepingSoon": "स्यान्डबक्स छिट्टै निद्रामा जानेछ",
+      "sandboxDetailSleepingSoon": "निष्क्रियता जारी रहेमा स्यान्डबक्स छिट्टै निद्रामा जानेछ।",
+      "sandboxRuntime": "रनटाइम",
+      "sandboxType": "स्यान्डबक्स प्रकार",
+      "sandboxInstanceType": "इन्स्टेन्स प्रकार",
+      "sandboxCapacity": "क्षमता",
+      "sandboxWorkspaceSnapshot": "वर्कस्पेस स्न्यापसट",
+      "sandboxCaptured": "क्याप्चर गरिएको",
+      "sandboxTiming": "टाइमिङ",
+      "sandboxSleepsInLabel": "निद्रामा जाने समय",
+      "sandboxSleepsIn": "निष्क्रिय भएमा करिब {{displayCount}} मिनेटमा",
+      "sandboxSleepsIn_one": "निष्क्रिय भएमा करिब {{displayCount}} मिनेटमा",
+      "sandboxSleepsIn_other": "निष्क्रिय भएमा करिब {{displayCount}} मिनेटमा"
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} फाइल अद्यावधिक गरियो।",

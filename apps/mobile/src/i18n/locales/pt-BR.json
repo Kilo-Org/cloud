@@ -1927,7 +1927,22 @@
       "startFreshMessageUnknown": "Isso descarta o snapshot salvo do espaço de trabalho, que não pôde ser lido. As alterações não commitadas desse espaço de trabalho serão perdidas.",
       "startFreshDone": "Snapshot do espaço de trabalho removido.",
       "couldNotRemoveSnapshot": "Não foi possível remover o snapshot do espaço de trabalho.",
-      "snapshotCaptured": "Snapshot do espaço de trabalho capturado {{when}}"
+      "snapshotCaptured": "Snapshot do espaço de trabalho capturado {{when}}",
+      "sandboxSleepingSoon": "Sandbox entrará em suspensão em breve",
+      "sandboxDetailSleepingSoon": "O sandbox entrará em suspensão em breve se a inatividade continuar.",
+      "sandboxRuntime": "Runtime",
+      "sandboxType": "Tipo de sandbox",
+      "sandboxInstanceType": "Tipo de instância",
+      "sandboxCapacity": "Capacidade",
+      "sandboxWorkspaceSnapshot": "Snapshot do workspace",
+      "sandboxCaptured": "Capturado",
+      "sandboxTiming": "Tempo",
+      "sandboxSleepsInLabel": "Suspensão em",
+      "sandboxSleepsIn": "Cerca de {{displayCount}} min se inativo",
+      "sandboxSleepsIn_one": "Cerca de {{displayCount}} min se inativo",
+      "sandboxSleepsIn_many": "Cerca de {{displayCount}} min se inativo",
+      "sandboxSleepsIn_other": "Cerca de {{displayCount}} min se inativo",
+      "sandboxSleepsIn_zero": "Cerca de {{displayCount}} min se inativo"
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} arquivo foi atualizado.",

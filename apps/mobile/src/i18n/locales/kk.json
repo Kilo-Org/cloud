@@ -2477,7 +2477,20 @@
       "startFreshMessageUnknown": "Бұл әрекет оқу мүмкін болмаған, сақталған жұмыс кеңістігінің снапшотын жояды. Сол жұмыс кеңістігіндегі commit жасалмаған өзгерістер жоғалады.",
       "startFreshDone": "Жұмыс кеңістігінің снапшоты жойылды.",
       "couldNotRemoveSnapshot": "Жұмыс кеңістігінің снапшотын жою мүмкін болмады.",
-      "snapshotCaptured": "Жұмыс кеңістігінің снапшоты түсірілді: {{when}}"
+      "snapshotCaptured": "Жұмыс кеңістігінің снапшоты түсірілді: {{when}}",
+      "sandboxSleepingSoon": "Сэндбокс жақын арада ұйқы режиміне өтеді",
+      "sandboxDetailSleepingSoon": "Әрекетсіздік жалғасса, сэндбокс жақын арада ұйқы режиміне өтеді.",
+      "sandboxRuntime": "Орындалу ортасы",
+      "sandboxType": "Сэндбокс түрі",
+      "sandboxInstanceType": "Экземпляр түрі",
+      "sandboxCapacity": "Сыйымдылық",
+      "sandboxWorkspaceSnapshot": "Жұмыс кеңістігі снапшоты",
+      "sandboxCaptured": "Түсірілді",
+      "sandboxTiming": "Уақыт",
+      "sandboxSleepsInLabel": "Ұйқыға дейін",
+      "sandboxSleepsIn": "Әрекетсіздік болса, шамамен {{displayCount}} мин ішінде ұйқыға кетеді",
+      "sandboxSleepsIn_one": "Әрекетсіздік болса, шамамен {{displayCount}} мин ішінде ұйқыға кетеді",
+      "sandboxSleepsIn_other": "Әрекетсіздік болса, шамамен {{displayCount}} мин ішінде ұйқыға кетеді"
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} файл жаңартылды.",

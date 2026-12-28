@@ -2477,7 +2477,20 @@
       "startFreshMessageUnknown": "Ez elveti a munkaterület mentett pillanatképét, amelyet nem sikerült beolvasni. A munkaterület nem véglegesített módosításai elvesznek.",
       "startFreshDone": "Munkaterület-pillanatkép eltávolítva.",
       "couldNotRemoveSnapshot": "Nem sikerült eltávolítani a munkaterület-pillanatképet.",
-      "snapshotCaptured": "Munkaterület-pillanatkép rögzítve: {{when}}"
+      "snapshotCaptured": "Munkaterület-pillanatkép rögzítve: {{when}}",
+      "sandboxSleepingSoon": "A sandbox hamarosan elalszik",
+      "sandboxDetailSleepingSoon": "A sandbox hamarosan elalszik, ha továbbra is tétlen marad.",
+      "sandboxRuntime": "Futtatókörnyezet",
+      "sandboxType": "Sandbox típusa",
+      "sandboxInstanceType": "Példánytípus",
+      "sandboxCapacity": "Kapacitás",
+      "sandboxWorkspaceSnapshot": "Munkaterület pillanatképe",
+      "sandboxCaptured": "Rögzítve",
+      "sandboxTiming": "Időzítés",
+      "sandboxSleepsInLabel": "Elalvás ideje",
+      "sandboxSleepsIn": "Körülbelül {{displayCount}} perc, ha tétlen",
+      "sandboxSleepsIn_one": "Körülbelül {{displayCount}} perc, ha tétlen",
+      "sandboxSleepsIn_other": "Körülbelül {{displayCount}} perc, ha tétlen"
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} fájl frissült.",

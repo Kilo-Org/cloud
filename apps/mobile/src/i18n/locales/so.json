@@ -2477,7 +2477,20 @@
       "startFreshMessageUnknown": "Tani waxay tuuraysaa snapshot-ka goobta shaqada ee la kaydiyay, kaas oo aan la akhrin karin. Isbeddellada aan la commit-gareyn ee goobtaas shaqo way lumayaan.",
       "startFreshDone": "Snapshot-ka goobta shaqada waa la saaray.",
       "couldNotRemoveSnapshot": "Snapshot-ka goobta shaqada lama saari karin.",
-      "snapshotCaptured": "Snapshot-ka goobta shaqada waxaa la qaaday {{when}}"
+      "snapshotCaptured": "Snapshot-ka goobta shaqada waxaa la qaaday {{when}}",
+      "sandboxSleepingSoon": "Sandbox-ku dhowaan wuu seexan doonaa",
+      "sandboxDetailSleepingSoon": "Sandbox-ku dhowaan wuu seexan doonaa haddii waxqabad la'aan sii socoto.",
+      "sandboxRuntime": "Waqtiga fulinta",
+      "sandboxType": "Nooca sandbox-ka",
+      "sandboxInstanceType": "Nooca instance-ka",
+      "sandboxCapacity": "Awoodda",
+      "sandboxWorkspaceSnapshot": "Sawirka workspace-ka",
+      "sandboxCaptured": "La qabtay",
+      "sandboxTiming": "Waqtiga",
+      "sandboxSleepsInLabel": "Wuxuu seexan doonaa",
+      "sandboxSleepsIn": "Qiyaastii {{displayCount}} min haddii uusan firfircoonayn",
+      "sandboxSleepsIn_one": "Qiyaastii {{displayCount}} min haddii uusan firfircoonayn",
+      "sandboxSleepsIn_other": "Qiyaastii {{displayCount}} min haddii uusan firfircoonayn"
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} fayl ayaa la cusboonaysiiyay.",

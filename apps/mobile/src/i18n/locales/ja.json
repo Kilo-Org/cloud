@@ -1893,7 +1893,19 @@
       "startFreshMessageUnknown": "読み取れなかった保存済みのワークスペースのスナップショットを破棄します。そのワークスペースのコミットされていない変更は失われます。",
       "startFreshDone": "ワークスペースのスナップショットを削除しました。",
       "couldNotRemoveSnapshot": "ワークスペースのスナップショットを削除できませんでした。",
-      "snapshotCaptured": "{{when}}にワークスペースのスナップショットを取得"
+      "snapshotCaptured": "{{when}}にワークスペースのスナップショットを取得",
+      "sandboxSleepingSoon": "サンドボックスはまもなくスリープします",
+      "sandboxDetailSleepingSoon": "操作がない状態が続くと、サンドボックスはまもなくスリープします。",
+      "sandboxRuntime": "ランタイム",
+      "sandboxType": "サンドボックスの種類",
+      "sandboxInstanceType": "インスタンスタイプ",
+      "sandboxCapacity": "キャパシティ",
+      "sandboxWorkspaceSnapshot": "ワークスペースのスナップショット",
+      "sandboxCaptured": "取得日時",
+      "sandboxTiming": "タイミング",
+      "sandboxSleepsInLabel": "スリープまで",
+      "sandboxSleepsIn": "非アクティブの場合、約{{displayCount}}分",
+      "sandboxSleepsIn_other": "非アクティブの場合、約{{displayCount}}分"
     },
     "partRenderer": {
       "updatedFileCount": "{{displayCount}}件のファイルを更新しました。",

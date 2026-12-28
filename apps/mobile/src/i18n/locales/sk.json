@@ -2575,7 +2575,22 @@
       "startFreshMessageUnknown": "Týmto sa zahodí uložený snapshot pracovného priestoru, ktorý sa nepodarilo načítať. Necommitnuté zmeny z tohto pracovného priestoru sa stratia.",
       "startFreshDone": "Snapshot pracovného priestoru bol odstránený.",
       "couldNotRemoveSnapshot": "Snapshot pracovného priestoru sa nepodarilo odstrániť.",
-      "snapshotCaptured": "Snapshot pracovného priestoru zachytený {{when}}"
+      "snapshotCaptured": "Snapshot pracovného priestoru zachytený {{when}}",
+      "sandboxSleepingSoon": "Sandbox sa čoskoro uspí",
+      "sandboxDetailSleepingSoon": "Ak bude nečinnosť pokračovať, sandbox sa čoskoro uspí.",
+      "sandboxRuntime": "Behové prostredie",
+      "sandboxType": "Typ sandboxu",
+      "sandboxInstanceType": "Typ inštancie",
+      "sandboxCapacity": "Kapacita",
+      "sandboxWorkspaceSnapshot": "Snímka pracovného priestoru",
+      "sandboxCaptured": "Zachytené",
+      "sandboxTiming": "Časovanie",
+      "sandboxSleepsInLabel": "Uspí sa za",
+      "sandboxSleepsIn": "Približne {{displayCount}} min, ak bude nečinný",
+      "sandboxSleepsIn_one": "Približne {{displayCount}} min, ak bude nečinný",
+      "sandboxSleepsIn_few": "Približne {{displayCount}} min, ak bude nečinný",
+      "sandboxSleepsIn_many": "Približne {{displayCount}} min, ak bude nečinný",
+      "sandboxSleepsIn_other": "Približne {{displayCount}} min, ak bude nečinný"
     },
     "partRenderer": {
       "updatedFileCount_one": "Aktualizoval sa {{displayCount}} súbor.",

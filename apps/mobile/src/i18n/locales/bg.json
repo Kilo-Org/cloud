@@ -2477,7 +2477,20 @@
       "startFreshMessageUnknown": "Това изтрива запазената моментна снимка на работното пространство, която не можа да бъде прочетена. Некомитнатите промени от това работно пространство ще бъдат загубени.",
       "startFreshDone": "Моментната снимка на работното пространство е премахната.",
       "couldNotRemoveSnapshot": "Моментната снимка на работното пространство не можа да бъде премахната.",
-      "snapshotCaptured": "Моментна снимка на работното пространство, заснета {{when}}"
+      "snapshotCaptured": "Моментна снимка на работното пространство, заснета {{when}}",
+      "sandboxSleepingSoon": "Пясъчникът скоро ще заспи",
+      "sandboxDetailSleepingSoon": "Пясъчникът скоро ще заспи, ако неактивността продължи.",
+      "sandboxRuntime": "Среда за изпълнение",
+      "sandboxType": "Тип на пясъчника",
+      "sandboxInstanceType": "Тип на инстанцията",
+      "sandboxCapacity": "Капацитет",
+      "sandboxWorkspaceSnapshot": "Снимка на работното пространство",
+      "sandboxCaptured": "Заснета",
+      "sandboxTiming": "Време",
+      "sandboxSleepsInLabel": "Заспива след",
+      "sandboxSleepsIn": "Около {{displayCount}} мин при неактивност",
+      "sandboxSleepsIn_one": "Около {{displayCount}} мин при неактивност",
+      "sandboxSleepsIn_other": "Около {{displayCount}} мин при неактивност"
     },
     "partRenderer": {
       "updatedFileCount_one": "Актуализиран е {{displayCount}} файл.",

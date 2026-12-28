@@ -2477,7 +2477,20 @@
       "startFreshMessageUnknown": "Энэ нь уншиж чадаагүй, хадгалагдсан ажлын талбарын snapshot-ыг устгана. Тэр ажлын талбарын commit хийгээгүй өөрчлөлтүүд алга болно.",
       "startFreshDone": "Ажлын талбарын snapshot устгагдлаа.",
       "couldNotRemoveSnapshot": "Ажлын талбарын snapshot-ыг устгаж чадсангүй.",
-      "snapshotCaptured": "Ажлын талбарын snapshot авсан: {{when}}"
+      "snapshotCaptured": "Ажлын талбарын snapshot авсан: {{when}}",
+      "sandboxSleepingSoon": "Sandbox удахгүй унтаж байна",
+      "sandboxDetailSleepingSoon": "Идэвхгүй байдал үргэлжилбэл sandbox удахгүй унтана.",
+      "sandboxRuntime": "Гүйцэтгэх орчин",
+      "sandboxType": "Sandbox төрөл",
+      "sandboxInstanceType": "Инстансын төрөл",
+      "sandboxCapacity": "Багтаамж",
+      "sandboxWorkspaceSnapshot": "Ажлын талбарын хувилбар",
+      "sandboxCaptured": "Авсан",
+      "sandboxTiming": "Хугацаа",
+      "sandboxSleepsInLabel": "Унтах хүртэл",
+      "sandboxSleepsIn": "Идэвхгүй бол ойролцоогоор {{displayCount}} мин",
+      "sandboxSleepsIn_one": "Идэвхгүй бол ойролцоогоор {{displayCount}} мин",
+      "sandboxSleepsIn_other": "Идэвхгүй бол ойролцоогоор {{displayCount}} мин"
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} файлыг шинэчиллээ.",

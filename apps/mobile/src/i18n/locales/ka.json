@@ -2477,7 +2477,20 @@
       "startFreshMessageUnknown": "ეს წაშლის სამუშაო სივრცის შენახულ სნეპშოტს, რომლის წაკითხვაც ვერ მოხერხდა. ამ სამუშაო სივრცის დაუკომიტებელი ცვლილებები დაიკარგება.",
       "startFreshDone": "სამუშაო სივრცის სნეპშოტი წაიშალა.",
       "couldNotRemoveSnapshot": "სამუშაო სივრცის სნეპშოტის წაშლა ვერ მოხერხდა.",
-      "snapshotCaptured": "სამუშაო სივრცის სნეპშოტი გადაღებულია {{when}}"
+      "snapshotCaptured": "სამუშაო სივრცის სნეპშოტი გადაღებულია {{when}}",
+      "sandboxSleepingSoon": "სენდბოქსი მალე დაიძინებს",
+      "sandboxDetailSleepingSoon": "სენდბოქსი მალე დაიძინებს, თუ უმოქმედობა გაგრძელდება.",
+      "sandboxRuntime": "რანთაიმი",
+      "sandboxType": "სენდბოქსის ტიპი",
+      "sandboxInstanceType": "ინსტანსის ტიპი",
+      "sandboxCapacity": "სიმძლავრე",
+      "sandboxWorkspaceSnapshot": "სამუშაო სივრცის სნეპშოტი",
+      "sandboxCaptured": "გადაღებულია",
+      "sandboxTiming": "დრო",
+      "sandboxSleepsInLabel": "დაიძინებს",
+      "sandboxSleepsIn": "დაახლოებით {{displayCount}} წუთში უმოქმედობის შემთხვევაში",
+      "sandboxSleepsIn_one": "დაახლოებით {{displayCount}} წუთში უმოქმედობის შემთხვევაში",
+      "sandboxSleepsIn_other": "დაახლოებით {{displayCount}} წუთში უმოქმედობის შემთხვევაში"
     },
     "partRenderer": {
       "updatedFileCount_one": "განახლდა {{displayCount}} ფაილი.",

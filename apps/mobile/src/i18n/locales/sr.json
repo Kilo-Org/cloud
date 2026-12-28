@@ -2526,7 +2526,21 @@
       "startFreshMessageUnknown": "Ovim se odbacuje sačuvani snapshot radnog prostora, koji nije mogao da se pročita. Izmene iz tog radnog prostora koje nisu commit-ovane biće izgubljene.",
       "startFreshDone": "Snapshot radnog prostora je uklonjen.",
       "couldNotRemoveSnapshot": "Uklanjanje snapshot-a radnog prostora nije uspelo.",
-      "snapshotCaptured": "Snapshot radnog prostora snimljen {{when}}"
+      "snapshotCaptured": "Snapshot radnog prostora snimljen {{when}}",
+      "sandboxSleepingSoon": "Sandbox uskoro prelazi u mirovanje",
+      "sandboxDetailSleepingSoon": "Sandbox će uskoro preći u mirovanje ako neaktivnost potraje.",
+      "sandboxRuntime": "Runtime",
+      "sandboxType": "Tip sandboxa",
+      "sandboxInstanceType": "Tip instance",
+      "sandboxCapacity": "Kapacitet",
+      "sandboxWorkspaceSnapshot": "Snimak radnog prostora",
+      "sandboxCaptured": "Snimljeno",
+      "sandboxTiming": "Tajming",
+      "sandboxSleepsInLabel": "Mirovanje za",
+      "sandboxSleepsIn": "Oko {{displayCount}} min ako nema aktivnosti",
+      "sandboxSleepsIn_one": "Oko {{displayCount}} min ako nema aktivnosti",
+      "sandboxSleepsIn_few": "Oko {{displayCount}} min ako nema aktivnosti",
+      "sandboxSleepsIn_other": "Oko {{displayCount}} min ako nema aktivnosti"
     },
     "partRenderer": {
       "updatedFileCount_one": "Ažuriran je {{displayCount}} fajl.",

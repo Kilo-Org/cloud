@@ -1915,7 +1915,20 @@
       "startFreshMessageUnknown": "Thao tác này sẽ loại bỏ snapshot không gian làm việc đã lưu, vốn không thể đọc được. Các thay đổi chưa commit trong không gian làm việc đó sẽ bị mất.",
       "startFreshDone": "Đã xóa snapshot không gian làm việc.",
       "couldNotRemoveSnapshot": "Không thể xóa snapshot không gian làm việc.",
-      "snapshotCaptured": "Đã chụp snapshot không gian làm việc {{when}}"
+      "snapshotCaptured": "Đã chụp snapshot không gian làm việc {{when}}",
+      "sandboxSleepingSoon": "Sandbox sắp ngủ",
+      "sandboxDetailSleepingSoon": "Sandbox sẽ sớm ngủ nếu không có hoạt động.",
+      "sandboxRuntime": "Môi trường chạy",
+      "sandboxType": "Loại sandbox",
+      "sandboxInstanceType": "Loại instance",
+      "sandboxCapacity": "Dung lượng",
+      "sandboxWorkspaceSnapshot": "Ảnh chụp nhanh workspace",
+      "sandboxCaptured": "Đã chụp",
+      "sandboxTiming": "Thời gian",
+      "sandboxSleepsInLabel": "Sẽ ngủ sau",
+      "sandboxSleepsIn": "Khoảng {{displayCount}} phút nếu không hoạt động",
+      "sandboxSleepsIn_other": "Khoảng {{displayCount}} phút nếu không hoạt động",
+      "sandboxSleepsIn_one": "Khoảng {{displayCount}} phút nếu không hoạt động"
     },
     "partRenderer": {
       "updatedFileCount_one": "Đã cập nhật {{displayCount}} tệp.",

@@ -2526,7 +2526,21 @@
       "startFreshMessageUnknown": "Astfel se renunță la snapshotul salvat al spațiului de lucru, care nu a putut fi citit. Modificările necomise din acel spațiu de lucru se pierd.",
       "startFreshDone": "Snapshotul spațiului de lucru a fost eliminat.",
       "couldNotRemoveSnapshot": "Snapshotul spațiului de lucru nu a putut fi eliminat.",
-      "snapshotCaptured": "Snapshot al spațiului de lucru capturat {{when}}"
+      "snapshotCaptured": "Snapshot al spațiului de lucru capturat {{when}}",
+      "sandboxSleepingSoon": "Sandboxul intră în repaus în curând",
+      "sandboxDetailSleepingSoon": "Sandboxul va intra în repaus în curând dacă inactivitatea continuă.",
+      "sandboxRuntime": "Runtime",
+      "sandboxType": "Tip de sandbox",
+      "sandboxInstanceType": "Tip de instanță",
+      "sandboxCapacity": "Capacitate",
+      "sandboxWorkspaceSnapshot": "Instantaneu al spațiului de lucru",
+      "sandboxCaptured": "Capturat",
+      "sandboxTiming": "Temporizare",
+      "sandboxSleepsInLabel": "Intră în repaus în",
+      "sandboxSleepsIn": "Aproximativ {{displayCount}} min dacă este inactiv",
+      "sandboxSleepsIn_one": "Aproximativ {{displayCount}} min dacă este inactiv",
+      "sandboxSleepsIn_few": "Aproximativ {{displayCount}} min dacă este inactiv",
+      "sandboxSleepsIn_other": "Aproximativ {{displayCount}} min dacă este inactiv"
     },
     "partRenderer": {
       "updatedFileCount_one": "S-a actualizat {{displayCount}} fișier.",

@@ -2477,7 +2477,20 @@
       "startFreshMessageUnknown": "ਇਹ ਸੰਭਾਲੇ ਗਏ ਵਰਕਸਪੇਸ ਸਨੈਪਸ਼ਾਟ ਨੂੰ ਹਟਾ ਦਿੰਦਾ ਹੈ, ਜਿਸਨੂੰ ਪੜ੍ਹਿਆ ਨਹੀਂ ਜਾ ਸਕਿਆ। ਉਸ ਵਰਕਸਪੇਸ ਦੀਆਂ ਕਮਿਟ ਨਾ ਕੀਤੀਆਂ ਤਬਦੀਲੀਆਂ ਗੁਆਚ ਜਾਣਗੀਆਂ।",
       "startFreshDone": "ਵਰਕਸਪੇਸ ਸਨੈਪਸ਼ਾਟ ਹਟਾਇਆ ਗਿਆ।",
       "couldNotRemoveSnapshot": "ਵਰਕਸਪੇਸ ਸਨੈਪਸ਼ਾਟ ਹਟਾਇਆ ਨਹੀਂ ਜਾ ਸਕਿਆ।",
-      "snapshotCaptured": "ਵਰਕਸਪੇਸ ਸਨੈਪਸ਼ਾਟ {{when}} ਕੈਪਚਰ ਕੀਤਾ ਗਿਆ"
+      "snapshotCaptured": "ਵਰਕਸਪੇਸ ਸਨੈਪਸ਼ਾਟ {{when}} ਕੈਪਚਰ ਕੀਤਾ ਗਿਆ",
+      "sandboxSleepingSoon": "ਸੈਂਡਬਾਕਸ ਜਲਦੀ ਸੌਂ ਜਾਵੇਗਾ",
+      "sandboxDetailSleepingSoon": "ਜੇ ਅਕਿਰਿਆਤਾ ਜਾਰੀ ਰਹੀ ਤਾਂ ਸੈਂਡਬਾਕਸ ਜਲਦੀ ਸੌਂ ਜਾਵੇਗਾ।",
+      "sandboxRuntime": "ਰਨਟਾਈਮ",
+      "sandboxType": "ਸੈਂਡਬਾਕਸ ਦੀ ਕਿਸਮ",
+      "sandboxInstanceType": "ਇੰਸਟੈਂਸ ਦੀ ਕਿਸਮ",
+      "sandboxCapacity": "ਸਮਰੱਥਾ",
+      "sandboxWorkspaceSnapshot": "ਵਰਕਸਪੇਸ ਸਨੈਪਸ਼ਾਟ",
+      "sandboxCaptured": "ਕੈਪਚਰ ਕੀਤਾ ਗਿਆ",
+      "sandboxTiming": "ਸਮਾਂ",
+      "sandboxSleepsInLabel": "ਸੌਣ ਵਿੱਚ",
+      "sandboxSleepsIn": "ਜੇ ਅਕਿਰਿਆਸ਼ੀਲ ਹੈ ਤਾਂ ਲਗਭਗ {{displayCount}} ਮਿੰਟ",
+      "sandboxSleepsIn_one": "ਜੇ ਅਕਿਰਿਆਸ਼ੀਲ ਹੈ ਤਾਂ ਲਗਭਗ {{displayCount}} ਮਿੰਟ",
+      "sandboxSleepsIn_other": "ਜੇ ਅਕਿਰਿਆਸ਼ੀਲ ਹੈ ਤਾਂ ਲਗਭਗ {{displayCount}} ਮਿੰਟ"
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} ਫਾਈਲ ਅੱਪਡੇਟ ਕੀਤੀ ਗਈ ਹੈ।",

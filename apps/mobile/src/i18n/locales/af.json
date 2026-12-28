@@ -2477,7 +2477,20 @@
       "startFreshMessageUnknown": "Dit gooi die gestoorde werkruimte-snapshot weg, wat nie gelees kon word nie. Veranderinge in daardie werkruimte wat nie gecommit is nie, gaan verlore.",
       "startFreshDone": "Werkruimte-snapshot verwyder.",
       "couldNotRemoveSnapshot": "Kon nie die werkruimte-snapshot verwyder nie.",
-      "snapshotCaptured": "Werkruimte-snapshot geneem {{when}}"
+      "snapshotCaptured": "Werkruimte-snapshot geneem {{when}}",
+      "sandboxSleepingSoon": "Sandbox slaap binnekort",
+      "sandboxDetailSleepingSoon": "Die sandbox sal binnekort slaap as onaktiwiteit voortduur.",
+      "sandboxRuntime": "Looptyd",
+      "sandboxType": "Sandbox-tipe",
+      "sandboxInstanceType": "Instansietipe",
+      "sandboxCapacity": "Kapasiteit",
+      "sandboxWorkspaceSnapshot": "Werkruimtemomentopname",
+      "sandboxCaptured": "Vastgeleg",
+      "sandboxTiming": "Tydsberekening",
+      "sandboxSleepsInLabel": "Slaap oor",
+      "sandboxSleepsIn": "Ongeveer {{displayCount}} min as onaktief",
+      "sandboxSleepsIn_one": "Ongeveer {{displayCount}} min as onaktief",
+      "sandboxSleepsIn_other": "Ongeveer {{displayCount}} min as onaktief"
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} lêer is bygewerk.",

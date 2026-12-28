@@ -1961,7 +1961,22 @@
       "startFreshMessageUnknown": "Сохранённый снимок рабочей области, который не удалось прочитать, будет удалён. Незафиксированные изменения из этой рабочей области будут потеряны.",
       "startFreshDone": "Снимок рабочей области удалён.",
       "couldNotRemoveSnapshot": "Не удалось удалить снимок рабочей области.",
-      "snapshotCaptured": "Снимок рабочей области создан {{when}}"
+      "snapshotCaptured": "Снимок рабочей области создан {{when}}",
+      "sandboxSleepingSoon": "Песочница скоро уснёт",
+      "sandboxDetailSleepingSoon": "Песочница скоро уснёт, если бездействие продолжится.",
+      "sandboxRuntime": "Среда выполнения",
+      "sandboxType": "Тип песочницы",
+      "sandboxInstanceType": "Тип экземпляра",
+      "sandboxCapacity": "Ёмкость",
+      "sandboxWorkspaceSnapshot": "Снимок рабочей области",
+      "sandboxCaptured": "Создан",
+      "sandboxTiming": "Время",
+      "sandboxSleepsInLabel": "Уснёт через",
+      "sandboxSleepsIn": "Примерно {{displayCount}} мин без активности",
+      "sandboxSleepsIn_one": "Примерно {{displayCount}} мин без активности",
+      "sandboxSleepsIn_few": "Примерно {{displayCount}} мин без активности",
+      "sandboxSleepsIn_many": "Примерно {{displayCount}} мин без активности",
+      "sandboxSleepsIn_other": "Примерно {{displayCount}} мин без активности"
     },
     "partRenderer": {
       "updatedFileCount_one": "Обновлён {{displayCount}} файл.",

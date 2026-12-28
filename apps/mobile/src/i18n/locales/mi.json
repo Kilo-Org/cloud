@@ -2477,7 +2477,20 @@
       "startFreshMessageUnknown": "Ka makaia e tēnei te hopuāhua wāhi mahi kua tiakina, kāore i taea te pānui. Ka ngaro ngā panonitanga kāore anō kia tukua mai i taua wāhi mahi.",
       "startFreshDone": "Kua tangohia te hopuāhua wāhi mahi.",
       "couldNotRemoveSnapshot": "Kāore i taea te tango i te hopuāhua wāhi mahi.",
-      "snapshotCaptured": "I hopukina te hopuāhua wāhi mahi i te {{when}}"
+      "snapshotCaptured": "I hopukina te hopuāhua wāhi mahi i te {{when}}",
+      "sandboxSleepingSoon": "Ka moe tata te pouaka onepu",
+      "sandboxDetailSleepingSoon": "Ka moe tata te pouaka onepu mēnā ka noho kore mahi tonu.",
+      "sandboxRuntime": "Wā whakahaere",
+      "sandboxType": "Momo pouaka onepu",
+      "sandboxInstanceType": "Momo wāhanga",
+      "sandboxCapacity": "Kaha",
+      "sandboxWorkspaceSnapshot": "Whakaahua wāhi mahi",
+      "sandboxCaptured": "Kua hopukina",
+      "sandboxTiming": "Wā",
+      "sandboxSleepsInLabel": "Ka moe i roto i",
+      "sandboxSleepsIn": "Tata ki te {{displayCount}} meneti ki te kore e mahi",
+      "sandboxSleepsIn_one": "Tata ki te {{displayCount}} meneti ki te kore e mahi",
+      "sandboxSleepsIn_other": "Tata ki te {{displayCount}} meneti ki te kore e mahi"
     },
     "partRenderer": {
       "updatedFileCount_one": "Te kōnae kua whakahoutia: {{displayCount}}",

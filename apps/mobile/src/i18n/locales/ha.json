@@ -2477,7 +2477,20 @@
       "startFreshMessageUnknown": "Wannan zai watsar da snapshot na wurin aiki da aka adana, wanda ba a iya karanta shi ba. Canje-canjen da ba a commit ba daga wannan wurin aiki za su ɓace.",
       "startFreshDone": "An cire snapshot na wurin aiki.",
       "couldNotRemoveSnapshot": "An kasa cire snapshot na wurin aiki.",
-      "snapshotCaptured": "An ɗauki snapshot na wurin aiki {{when}}"
+      "snapshotCaptured": "An ɗauki snapshot na wurin aiki {{when}}",
+      "sandboxSleepingSoon": "Sandbox zai yi barci nan ba da daɗewa ba",
+      "sandboxDetailSleepingSoon": "Sandbox ɗin zai yi barci nan ba da daɗewa ba idan rashin aiki ya ci gaba.",
+      "sandboxRuntime": "Lokacin gudana",
+      "sandboxType": "Nau'in sandbox",
+      "sandboxInstanceType": "Nau'in instance",
+      "sandboxCapacity": "Iyawa",
+      "sandboxWorkspaceSnapshot": "Hoton wurin aiki",
+      "sandboxCaptured": "An ɗauka",
+      "sandboxTiming": "Lokaci",
+      "sandboxSleepsInLabel": "Zai yi barci cikin",
+      "sandboxSleepsIn": "Kusan minti {{displayCount}} idan babu aiki",
+      "sandboxSleepsIn_one": "Kusan minti {{displayCount}} idan babu aiki",
+      "sandboxSleepsIn_other": "Kusan minti {{displayCount}} idan babu aiki"
     },
     "partRenderer": {
       "updatedFileCount_one": "An sabunta fayil {{displayCount}}.",

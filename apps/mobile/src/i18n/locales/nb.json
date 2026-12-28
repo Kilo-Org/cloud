@@ -2477,7 +2477,20 @@
       "startFreshMessageUnknown": "Dette forkaster det lagrede øyeblikksbildet av arbeidsområdet, som ikke kunne leses. Endringer som ikke er committet i det arbeidsområdet, går tapt.",
       "startFreshDone": "Øyeblikksbildet av arbeidsområdet er fjernet.",
       "couldNotRemoveSnapshot": "Kunne ikke fjerne øyeblikksbildet av arbeidsområdet.",
-      "snapshotCaptured": "Øyeblikksbilde av arbeidsområdet tatt {{when}}"
+      "snapshotCaptured": "Øyeblikksbilde av arbeidsområdet tatt {{when}}",
+      "sandboxSleepingSoon": "Sandkassen går snart i dvale",
+      "sandboxDetailSleepingSoon": "Sandkassen går snart i dvale hvis den forblir inaktiv.",
+      "sandboxRuntime": "Kjøretid",
+      "sandboxType": "Sandkassetype",
+      "sandboxInstanceType": "Instanstype",
+      "sandboxCapacity": "Kapasitet",
+      "sandboxWorkspaceSnapshot": "Øyeblikksbilde av arbeidsområdet",
+      "sandboxCaptured": "Tatt",
+      "sandboxTiming": "Tidsangivelse",
+      "sandboxSleepsInLabel": "Går i dvale om",
+      "sandboxSleepsIn": "Omtrent {{displayCount}} min uten aktivitet",
+      "sandboxSleepsIn_one": "Omtrent {{displayCount}} min uten aktivitet",
+      "sandboxSleepsIn_other": "Omtrent {{displayCount}} min uten aktivitet"
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} fil er oppdatert.",

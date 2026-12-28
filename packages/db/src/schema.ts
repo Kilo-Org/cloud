@@ -12404,6 +12404,16 @@ export const admin_action_audit_logs = pgTable(
       table.target_id,
       table.created_at
     ),
+    index('IDX_admin_action_audit_logs_lower_actor_email_created_id')
+      .on(
+        sql`lower(${table.actor_email})`,
+        table.created_at.desc().nullsFirst(),
+        table.id.desc().nullsFirst()
+      )
+      .concurrently(),
+    index('IDX_admin_action_audit_logs_target_id_created_id')
+      .on(table.target_id, table.created_at.desc().nullsFirst(), table.id.desc().nullsFirst())
+      .concurrently(),
   ]
 );
 

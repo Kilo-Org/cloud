@@ -170,6 +170,14 @@ export const WORKER_SECRET_CONTRACTS = {
     localOnlySecrets: [],
     localOnlyReaderNames: [],
   },
+  kiloclaw: {
+    baseSecrets: ['NEXTAUTH_SECRET'],
+    productionSecrets: [],
+    aliases: {},
+    bindings: { NEXTAUTH_SECRET: 'NEXTAUTH_SECRET' },
+    localOnlySecrets: [],
+    localOnlyReaderNames: [],
+  },
   'latency-ingest': {
     baseSecrets: ['NEXTAUTH_SECRET'],
     productionSecrets: [],

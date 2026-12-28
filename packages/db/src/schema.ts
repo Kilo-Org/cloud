@@ -857,6 +857,10 @@ export const kilocode_users = pgTable(
       .on(table.id)
       .concurrently()
       .where(sql`${table.blocked_reason} IS NOT NULL AND ${table.api_token_pepper} IS NULL`),
+    index('IDX_kilocode_users_internal_bots')
+      .on(table.id)
+      .concurrently()
+      .where(sql`${table.id} LIKE 'bot-internal-%'`),
   ]
 );
 

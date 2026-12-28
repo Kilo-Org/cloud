@@ -2,6 +2,7 @@ import type * as WebAuthn from '@simplewebauthn/server';
 import type { RegistrationResponseJSON } from '@simplewebauthn/server';
 import {
   PASSKEY_REGISTRATION_ALGORITHMS,
+  PASSKEY_TRANSPORTS,
   UTS_PASSKEY_STEP_UP_CONTEXT_HEADER,
   aaguidOrNull,
   describePasskeyAuthenticator,
@@ -81,7 +82,6 @@ const Base64Url = z
   .string()
   .regex(/^[A-Za-z0-9_-]+$/)
   .max(8192);
-const TRANSPORTS = ['ble', 'hybrid', 'internal', 'nfc', 'usb', 'smart-card', 'cable'] as const;
 
 /** The authenticator's attestation, as the platform's WebAuthn API or a native bridge returns it. */
 export const RegistrationResponseSchema = z.strictObject({
@@ -94,7 +94,7 @@ export const RegistrationResponseSchema = z.strictObject({
     clientDataJSON: Base64Url,
     attestationObject: Base64Url,
     authenticatorData: optionalNativeField(Base64Url),
-    transports: optionalNativeField(z.array(z.enum(TRANSPORTS)).max(8)),
+    transports: optionalNativeField(z.array(z.enum(PASSKEY_TRANSPORTS)).max(8)),
     publicKeyAlgorithm: optionalNativeField(z.number().int()),
     publicKey: optionalNativeField(Base64Url),
   }),

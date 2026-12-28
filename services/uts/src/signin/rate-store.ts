@@ -102,6 +102,31 @@ function nextWindow(expired: SQL, startedAt: SQLWrapper) {
   return sql`case when ${expired} then ${now} else ${startedAt} end`;
 }
 
+const USER_CODE_LIMITS = {
+  account: { table: 'uts.account_user_code_failures', max: ACCOUNT_USER_CODE_MAX_FAILURES },
+  network: { table: 'uts.network_user_code_failures', max: NETWORK_USER_CODE_MAX_FAILURES },
+} as const;
+
+type UserCodeCounter = keyof typeof USER_CODE_LIMITS;
+
+/** The single failure-cap predicate shared by the reservation and the prefetch check. */
+function userCodeWithinCap(counter: UserCodeCounter, alias?: string) {
+  const { table, max } = USER_CODE_LIMITS[counter];
+  const ref = sql.raw(alias ?? table);
+  return sql`${ref}.window_started_at <= ${RATE_HOUR_AGO} or ${ref}.failures < ${max}`;
+}
+
+/** Both failure-cap predicates that let a user-code attempt proceed, keyed by the request network. */
+export function userCodeAttemptPredicates(accountId: string | SQLWrapper, clientIp: string | null) {
+  const key = networkKey(clientIp);
+  return [
+    sql`not exists (select 1 from uts.account_user_code_failures as f
+      where f.account_id = ${accountId} and not (${userCodeWithinCap('account', 'f')}))`,
+    sql`not exists (select 1 from uts.network_user_code_failures as n
+      where n.client_network = ${key}::inet and not (${userCodeWithinCap('network', 'n')}))`,
+  ] as const;
+}
+
 /**
  * Reserves one user-code attempt against both counters in one statement: conditionally upserts
  * the account counter, then the network counter only if the account charge succeeded. Inserting
@@ -123,8 +148,7 @@ async function reserveUserCodeAttempt(tx: UtsDb, accountId: string, clientIp: st
           when uts.account_user_code_failures.window_started_at <= ${RATE_HOUR_AGO} then now()
           else uts.account_user_code_failures.window_started_at
         end
-      where uts.account_user_code_failures.window_started_at <= ${RATE_HOUR_AGO}
-        or uts.account_user_code_failures.failures < ${ACCOUNT_USER_CODE_MAX_FAILURES}
+      where ${userCodeWithinCap('account')}
       returning failures
     ), network_charged as (
       insert into uts.network_user_code_failures (client_network, failures, window_started_at)
@@ -138,8 +162,7 @@ async function reserveUserCodeAttempt(tx: UtsDb, accountId: string, clientIp: st
           when uts.network_user_code_failures.window_started_at <= ${RATE_HOUR_AGO} then now()
           else uts.network_user_code_failures.window_started_at
         end
-      where uts.network_user_code_failures.window_started_at <= ${RATE_HOUR_AGO}
-        or uts.network_user_code_failures.failures < ${NETWORK_USER_CODE_MAX_FAILURES}
+      where ${userCodeWithinCap('network')}
       returning failures
     )
     select (

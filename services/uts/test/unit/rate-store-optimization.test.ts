@@ -3,6 +3,7 @@ import { PgDialect } from 'drizzle-orm/pg-core';
 import { describe, expect, it } from 'vitest';
 import type { UtsDb } from '../../src/db/client';
 import { chargeEmailCodeEntry, checkUserCode } from '../../src/signin/rate-store';
+import { deviceCodeAuthorityTarget } from '../../src/sso-authority/prefetch';
 
 /**
  * Sign-in rate-limit helpers consolidate their counter writes into single statements. User-code
@@ -233,6 +234,48 @@ describe('sign-in rate-limit statement consolidation', () => {
         expect(reservation?.params).toContain(ip);
         expect(reservation?.sql).toMatch(/network\(set_masklen/i);
         expect(reservation?.sql).toMatch(/::inet::inet/);
+      }
+    }
+  });
+
+  it('shares the user-code failure cap predicates with device-code prefetch', async () => {
+    async function whereFor(clientIp: string | null) {
+      let captured: SQL | undefined;
+      const builder = {
+        from: () => builder,
+        innerJoin: () => builder,
+        where: (condition: SQL) => {
+          captured = condition;
+          return Promise.resolve([]);
+        },
+      };
+      const db = { select: () => builder } as unknown as UtsDb;
+      await deviceCodeAuthorityTarget(db, {
+        userCodeHash: new Uint8Array(32),
+        sessionTokenHash: new Uint8Array(32),
+        clientIp,
+      });
+      expect(captured).toBeDefined();
+      return dialect.sqlToQuery(captured as SQL);
+    }
+
+    for (const ip of [null, '203.0.113.10', '2001:db8:1:2::1'] as const) {
+      const query = await whereFor(ip);
+      expect(query.sql).toMatch(
+        /not exists \(select 1 from uts\.account_user_code_failures as f[\s\S]*not \(f\.window_started_at <= now\(\) - interval '1 hour' or f\.failures < \$\d+\)\)/i
+      );
+      expect(query.sql).toMatch(
+        /not exists \(select 1 from uts\.network_user_code_failures as n[\s\S]*not \(n\.window_started_at <= now\(\) - interval '1 hour' or n\.failures < \$\d+\)\)/i
+      );
+      expect(query.sql).toMatch(/f\.account_id = "uts"\."browser_sessions"\."account_id"/);
+      expect(query.params).toContain(10);
+      expect(query.params).toContain(30);
+      if (ip === null) {
+        expect(query.params).toContain('0.0.0.0/32');
+      } else {
+        expect(query.params).toContain(ip);
+        expect(query.sql).toMatch(/network\(set_masklen/i);
+        expect(query.sql).toMatch(/::inet::inet/);
       }
     }
   });

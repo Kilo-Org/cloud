@@ -233,7 +233,12 @@ export class TenantConnectionDO extends DurableObject<Env> {
             })
           );
         }
-      } catch {
+      } catch (error) {
+        console.error('Tenant roster heartbeat failed', {
+          errorClass: errorClass(error),
+          scope: 'tenant-roster-heartbeat',
+          connectionId: grant.incarnation,
+        });
         ws.close(1013, 'Roster unavailable');
       }
     })();

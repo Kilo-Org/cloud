@@ -622,6 +622,68 @@ describe('maybeAutoDismissCompletedAnalysis', () => {
     }
   );
 
+  it('re-checks current finding metadata inside the dismissal transaction', async () => {
+    const snapshot = makeFinding({ severity: 'low', dependency_scope: 'runtime' });
+    const { db, state } = createDbHarness({
+      finding: makeFinding({ severity: 'high', dependency_scope: 'runtime' }),
+    });
+    const fetchSpy = vi.fn().mockResolvedValue(new Response('', { status: 200 }));
+    vi.stubGlobal('fetch', fetchSpy);
+
+    await maybeAutoDismissCompletedAnalysis({
+      db: db as never,
+      env: {
+        GIT_TOKEN_SERVICE: { getToken: async () => 'github-token' },
+      } as unknown as CloudflareEnv,
+      findingId: FINDING_ID,
+      finding: snapshot as never,
+      analysis: sandboxAnalysis('correlation-stale-snapshot'),
+    });
+
+    expect(state.finding.status).toBe('open');
+    expect(state.committedUpdates).toEqual([]);
+    expect(state.auditRows).toEqual([]);
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, Record<string, unknown>]>([
+    ['high severity runtime', { severity: 'high', dependency_scope: 'runtime' }],
+    ['medium severity runtime', { severity: 'medium', dependency_scope: 'runtime' }],
+  ])(
+    'keeps %s triage findings open when triage recommends dismiss',
+    async (_label, findingOverrides) => {
+      const finding = makeFinding(findingOverrides);
+      const { db, state } = createDbHarness({ finding });
+      const fetchSpy = vi.fn().mockResolvedValue(new Response('', { status: 200 }));
+      vi.stubGlobal('fetch', fetchSpy);
+
+      await maybeAutoDismissCompletedAnalysis({
+        db: db as never,
+        env: {
+          GIT_TOKEN_SERVICE: { getToken: async () => 'github-token' },
+        } as unknown as CloudflareEnv,
+        findingId: FINDING_ID,
+        finding: finding as never,
+        analysis: {
+          analyzedAt: '2026-05-18T10:00:00.000Z',
+          correlationId: 'correlation-triage-guardrail',
+          triage: {
+            needsSandboxAnalysis: false,
+            needsSandboxReasoning: 'No relevant runtime path.',
+            suggestedAction: 'dismiss',
+            confidence: 'high',
+            triageAt: '2026-05-18T09:59:00.000Z',
+          },
+        },
+      });
+
+      expect(state.finding.status).toBe('open');
+      expect(state.committedUpdates).toEqual([]);
+      expect(state.auditRows).toEqual([]);
+      expect(fetchSpy).not.toHaveBeenCalled();
+    }
+  );
+
   it('keeps triage findings open when triage says sandbox analysis is needed', async () => {
     const { db, state } = createDbHarness();
 

@@ -138,11 +138,14 @@ export type ExtractionGuardrailFinding = {
 };
 
 function escapeUntrustedJson(value: unknown): string {
-  return JSON.stringify(value).replace(/</g, '\\u003c').replace(/>/g, '\\u003e');
+  return JSON.stringify(value)
+    .replace(/&/g, '\\u0026')
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e');
 }
 
 function escapeUntrustedBlockText(value: string): string {
-  return value.replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
 function normalizeGuardrailValue(value: string | null | undefined): string {

@@ -213,6 +213,7 @@ async function dismissFindingWithAuditEvent(params: {
       .for('update')
       .limit(1);
     if (!finding || finding.status !== 'open') return null;
+    if (!canAutoDismissExtraction(finding)) return null;
 
     const [updatedFinding] = await tx
       .update(security_findings)

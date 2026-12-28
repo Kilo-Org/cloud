@@ -36,6 +36,7 @@ const STATE_COOKIE_MAX_AGE_SECONDS = 15 * 60;
 const BASE_CONNECT_COOKIE_NAME = 'kilo-openai-connect';
 const SCOPED_CONNECT_COOKIE_HASH_LENGTH = 16;
 const CONNECT_STATE_PATTERN = /^[A-Za-z0-9_-]{32,128}$/;
+const PROVIDER_ERROR_CODE_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 
 export const STANDALONE_OPENAI_CONNECT_LIFETIME_SECONDS = STATE_COOKIE_MAX_AGE_SECONDS;
 
@@ -144,6 +145,25 @@ async function readBoundedText(response: Response): Promise<string> {
     offset += chunk.byteLength;
   }
   return new TextDecoder().decode(merged);
+}
+
+async function readTokenEndpointErrorCode(response: Response): Promise<string> {
+  let text: string;
+  try {
+    text = await readBoundedText(response);
+  } catch {
+    return 'OAuthCallback';
+  }
+  try {
+    const json: unknown = JSON.parse(text);
+    if (typeof json !== 'object' || json === null) return 'OAuthCallback';
+    const code = (json as { error?: unknown }).error;
+    return typeof code === 'string' && PROVIDER_ERROR_CODE_PATTERN.test(code)
+      ? code
+      : 'OAuthCallback';
+  } catch {
+    return 'OAuthCallback';
+  }
 }
 
 export async function resolveOpenAiOidcMetadata(): Promise<DiscoveryMetadata> {
@@ -393,8 +413,9 @@ export async function exchangeOpenAiConnectCode(params: {
     throw new OpenAiConnectOAuthError('OAuthCallback', 'Could not reach OpenAI token endpoint');
   }
   if (!response.ok) {
+    const errorCode = await readTokenEndpointErrorCode(response);
     throw new OpenAiConnectOAuthError(
-      'OAuthCallback',
+      errorCode,
       `OpenAI token exchange failed with status ${response.status}`
     );
   }

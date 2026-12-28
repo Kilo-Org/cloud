@@ -3711,7 +3711,9 @@
       "loadError": "요청 로그를 불러오지 못했습니다.",
       "permissionDenied": "조직의 소유자, 관리자 또는 결제 관리자만 요청 로그를 볼 수 있습니다. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "입력 {{input}} · 출력 {{output}}",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "detailsLabel": "요청 세부정보 보기",
+      "viewDetailsHint": "브라우저에서 요청의 라우팅 및 페일오버 세부정보를 엽니다."
     },
     "usageStats": {
       "inputTokens": "입력 토큰",

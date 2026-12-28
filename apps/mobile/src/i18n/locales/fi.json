@@ -3771,7 +3771,9 @@
       "loadError": "Pyyntölokien lataaminen epäonnistui.",
       "permissionDenied": "Vain organisaation omistaja, ylläpitäjä tai laskutusvastaava voi lukea organisaation pyyntölokeja. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} sisään · {{output}} ulos",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "detailsLabel": "Näytä pyynnön tiedot",
+      "viewDetailsHint": "Avaa pyynnön reititys- ja vikasiirtymätiedot selaimessasi."
     },
     "usageStats": {
       "inputTokens": "Syötetokenit",

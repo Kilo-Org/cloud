@@ -3843,7 +3843,9 @@
       "loadError": "לא ניתן לטעון את יומני הבקשות.",
       "permissionDenied": "רק בעלים, מנהל או מנהל חיובים של הארגון יכולים לצפות ביומני הבקשות שלו. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "קלט {{input}} · פלט {{output}}",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "detailsLabel": "הצג פרטי בקשה",
+      "viewDetailsHint": "פותח בדפדפן את פרטי הניתוב והמעבר לגיבוי של הבקשה."
     },
     "usageStats": {
       "inputTokens": "טוקני קלט",

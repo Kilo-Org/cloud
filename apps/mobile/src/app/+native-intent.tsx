@@ -63,9 +63,8 @@ export function redirectSystemPath({
   // fixture/reconnecting|gaps`): the handler records the state and returns the
   // demo route, so the resolver lands on the screen with the fixture active.
   const nativeRemoteFixture = nativeRemoteFixtureRoute(path);
-  if (nativeRemoteFixture) {
-    return nativeRemoteFixture;
-  }
+  // eslint-disable-next-line curly -- keep the native-intent file within its line budget
+  if (nativeRemoteFixture) return nativeRemoteFixture;
   // Dev-only Home fixture links (`kiloapp:///dev/home-fixture/<name>`).
   if (__DEV__ && handleHomeFixturePath(path)) {
     return null;
@@ -98,9 +97,8 @@ export function redirectSystemPath({
     // Dev-only Run on sheet, opened with the bridge the composer writes
     // (`dev/instance-picker-fixture/<state>` under the development scheme).
     const instancePickerRoute = instancePickerFixtureRoute(path);
-    if (instancePickerRoute) {
-      return instancePickerRoute;
-    }
+    // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
+    if (instancePickerRoute) return instancePickerRoute;
     // Dev-only branch, folder, mode and repository sheets, opened with the
     // bridge the composer writes (`dev/<picker>-picker-fixture/<state>`).
     const agentChatPickerRoute = agentChatPickerFixtureRoute(path);
@@ -402,6 +400,11 @@ export function redirectSystemPath({
     const patFixture = /(?:^|\/)dev\/personal-access-tokens-fixture\/?(?:[?#].*)?$/.test(path);
     // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
     if (patFixture) return '/(auth)/personal-access-tokens-fixture';
+    // Dev-only request-log row fixture (`kiloapp:///dev/org-request-log-details-fixture`).
+    const requestLogDetailsFixture =
+      /(?:^|\/)dev\/org-request-log-details-fixture\/?(?:[?#].*)?$/.test(path);
+    // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
+    if (requestLogDetailsFixture) return '/(auth)/org-request-log-details-fixture';
     // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
     if (/(?:^|\/)dev\/support-fixture\/?(?:[?#].*)?$/.test(path)) return '/(auth)/support-fixture';
   }

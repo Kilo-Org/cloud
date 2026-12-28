@@ -3907,7 +3907,9 @@
       "loadError": "Protokoly požadavků se nepodařilo načíst.",
       "permissionDenied": "Protokoly požadavků organizace si může prohlížet jen její vlastník, správce nebo správce fakturace. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} vstup · {{output}} výstup",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "detailsLabel": "Zobrazit podrobnosti požadavku",
+      "viewDetailsHint": "Otevře v prohlížeči podrobnosti směrování a převzetí při selhání požadavku."
     },
     "usageStats": {
       "inputTokens": "Vstupní tokeny",

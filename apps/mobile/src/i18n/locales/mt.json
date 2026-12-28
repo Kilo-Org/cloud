@@ -3975,7 +3975,9 @@
       "loadError": "Ma setgħux jitgħabbew ir-reġistri tat-talbiet.",
       "permissionDenied": "Ir-reġistri tat-talbiet jista' jaqrahom biss sid, amministratur jew maniġer tal-ħlasijiet tal-organizzazzjoni. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} dħul · {{output}} ħruġ",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "detailsLabel": "Ara d-dettalji tat-talba",
+      "viewDetailsHint": "Jiftaħ id-dettalji tar-routing u tal-failover tat-talba fil-browser tiegħek."
     },
     "usageStats": {
       "inputTokens": "Unitajiet tat-test tad-dħul",

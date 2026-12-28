@@ -3714,7 +3714,9 @@
       "loadError": "Enweghị ike ibudata ndekọ arịrịọ.",
       "permissionDenied": "Naanị onye nwe òtù, onye nchịkwa ma ọ bụ onye njikwa ịgba ụgwọ nwere ike ịgụ ndekọ arịrịọ ya. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} batara · {{output}} pụtara",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "detailsLabel": "Lelee nkọwa arịrịọ",
+      "viewDetailsHint": "Na-emepe nkọwa nhazi na nnọchi nke arịrịọ na nchọgharị gị."
     },
     "usageStats": {
       "inputTokens": "Tokin ntinye",

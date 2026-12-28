@@ -3771,7 +3771,9 @@
       "loadError": "Ezin izan dira eskaeren erregistroak kargatu.",
       "permissionDenied": "Erakunde baten jabeak, administratzaileak edo fakturazio-kudeatzaileak soilik irakur ditzake haren eskaeren erregistroak. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} sarrera · {{output}} irteera",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "detailsLabel": "Ikusi eskaeraren xehetasunak",
+      "viewDetailsHint": "Nabigatzailean irekitzen ditu eskaeraren bideratze- eta failover-xehetasunak."
     },
     "usageStats": {
       "inputTokens": "Sarrerako tokenak",

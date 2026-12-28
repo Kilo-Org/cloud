@@ -3771,7 +3771,9 @@
       "loadError": "রিকোয়েস্ট লগ লোড করা যায়নি।",
       "permissionDenied": "শুধুমাত্র সংস্থার মালিক, অ্যাডমিন বা বিলিং ম্যানেজার এর রিকোয়েস্ট লগ দেখতে পারেন। $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} ইনপুট · {{output}} আউটপুট",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "detailsLabel": "রিকোয়েস্টের বিবরণ দেখুন",
+      "viewDetailsHint": "আপনার ব্রাউজারে রিকোয়েস্টের রাউটিং এবং ফেইলওভার বিবরণ খোলে।"
     },
     "usageStats": {
       "inputTokens": "ইনপুট টোকেন",

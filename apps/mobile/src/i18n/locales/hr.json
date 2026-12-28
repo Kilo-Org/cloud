@@ -3839,7 +3839,9 @@
       "loadError": "Učitavanje zapisnika zahtjeva nije uspjelo.",
       "permissionDenied": "Zapisnike zahtjeva organizacije mogu čitati samo vlasnik, administrator ili upravitelj naplate. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "ulaz: {{input}} · izlaz: {{output}}",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "detailsLabel": "Prikaži pojedinosti zahtjeva",
+      "viewDetailsHint": "Otvara pojedinosti o usmjeravanju i prebacivanju u slučaju kvara za ovaj zahtjev u vašem pregledniku."
     },
     "usageStats": {
       "inputTokens": "Ulazni tokeni",

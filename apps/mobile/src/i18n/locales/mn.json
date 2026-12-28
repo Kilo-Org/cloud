@@ -3771,7 +3771,9 @@
       "loadError": "Хүсэлтийн бүртгэлийг ачаалж чадсангүй.",
       "permissionDenied": "Хүсэлтийн бүртгэлийг зөвхөн байгууллагын эзэмшигч, админ эсвэл төлбөрийн менежер харах боломжтой. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} оролт · {{output}} гаралт",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "detailsLabel": "Хүсэлтийн дэлгэрэнгүйг харах",
+      "viewDetailsHint": "Хүсэлтийн чиглүүлэлт болон нөөц шилжилтийн дэлгэрэнгүйг таны хөтөч дээр нээнэ."
     },
     "usageStats": {
       "inputTokens": "Оролтын токенууд",

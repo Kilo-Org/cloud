@@ -3771,7 +3771,9 @@
       "loadError": "د غوښتنو لاګونه بار نه شول.",
       "permissionDenied": "یوازې د سازمان مالک، مدیر یا د بلونو مدیر کولی شي د هغه د غوښتنو لاګونه ولولي. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} ننوتي · {{output}} وتلي",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "detailsLabel": "د غوښتنې توضیحات وګورئ",
+      "viewDetailsHint": "د غوښتنې د روټینګ او فیلیور توضیحات ستاسو په براوزر کې خلاصوي."
     },
     "usageStats": {
       "inputTokens": "د ننوتنې ټوکنونه",

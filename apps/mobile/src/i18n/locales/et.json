@@ -3771,7 +3771,9 @@
       "loadError": "Päringulogide laadimine ebaõnnestus.",
       "permissionDenied": "Päringulogisid saavad lugeda ainult organisatsiooni omanik, administraator või arveldushaldur. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} sisse · {{output}} välja",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "detailsLabel": "Kuva päringu üksikasjad",
+      "viewDetailsHint": "Avab päringu marsruutimise ja tõrkesiirde üksikasjad sinu brauseris."
     },
     "usageStats": {
       "inputTokens": "Sisendtokenid",

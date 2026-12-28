@@ -3839,7 +3839,9 @@
       "loadError": "Učitavanje dnevnika zahteva nije uspelo.",
       "permissionDenied": "Dnevnike zahteva organizacije mogu da čitaju samo njen vlasnik, administrator ili menadžer za naplatu. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} ulaz · {{output}} izlaz",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "detailsLabel": "Prikaži detalje zahteva",
+      "viewDetailsHint": "Otvara detalje usmeravanja i prebacivanja na rezervu zahteva u vašem pregledaču."
     },
     "usageStats": {
       "inputTokens": "Ulazni tokeni",

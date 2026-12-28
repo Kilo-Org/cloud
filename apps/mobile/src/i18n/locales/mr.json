@@ -3771,7 +3771,9 @@
       "loadError": "विनंती लॉग लोड करता आले नाहीत.",
       "permissionDenied": "संस्थेचा मालक, प्रशासक किंवा बिलिंग व्यवस्थापकच तिचे विनंती लॉग पाहू शकतो. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} इनपुट · {{output}} आउटपुट",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "detailsLabel": "विनंती तपशील पहा",
+      "viewDetailsHint": "तुमच्या ब्राउझरमध्ये विनंतीचे राउटिंग आणि फेलओव्हर तपशील उघडते."
     },
     "usageStats": {
       "inputTokens": "इनपुट टोकन",

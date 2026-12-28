@@ -4047,7 +4047,9 @@
       "loadError": "تعذّر تحميل سجلات الطلبات.",
       "permissionDenied": "يمكن فقط لمالك المؤسسة أو مشرفها أو مدير الفوترة فيها قراءة سجلات الطلبات الخاصة بها. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} إدخال · {{output}} إخراج",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "detailsLabel": "عرض تفاصيل الطلب",
+      "viewDetailsHint": "يفتح تفاصيل التوجيه وتجاوز الفشل الخاصة بالطلب في متصفحك."
     },
     "usageStats": {
       "inputTokens": "رموز الإدخال",

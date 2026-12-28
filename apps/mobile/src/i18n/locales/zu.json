@@ -3771,7 +3771,9 @@
       "loadError": "Akukwazekanga ukulayisha amarekhodi ezicelo.",
       "permissionDenied": "Ngumnikazi wenhlangano, umlawuli noma umphathi wokukhokha kuphela ongafunda amarekhodi ayo ezicelo. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} okungenayo · {{output}} okuphumayo",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "detailsLabel": "Buka imininingwane yesicelo",
+      "viewDetailsHint": "Ivula imininingwane yomzila nokushintsha kwesipele kwesicelo kusiphequluli sakho."
     },
     "usageStats": {
       "inputTokens": "Amathokheni okufakiwe",

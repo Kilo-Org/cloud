@@ -31,6 +31,8 @@ const STEPS_TO_HISTORY_BOUND = Math.ceil(
   (REQUEST_LOGS_START_TIME_MAX_AGE_DAYS * 24 - 1) / REQUEST_LOGS_WINDOW_HOURS
 );
 
+const openAppShellHandoff = vi.hoisted(() => vi.fn());
+
 const logsQuery = vi.hoisted(() => ({
   startTimes: [] as string[],
   enabled: [] as boolean[],
@@ -113,7 +115,7 @@ vi.mock('@/components/tab-screen', async () => {
 });
 
 vi.mock('@/lib/hooks/use-theme-colors', () => ({
-  useThemeColors: () => ({ foreground: 'black' }),
+  useThemeColors: () => ({ foreground: 'black', mutedForeground: '#999999' }),
   useMutedDisabledInk: () => '#999999',
 }));
 
@@ -134,6 +136,8 @@ vi.mock('@/components/ui/refresh-control', () => ({ RefreshControl: 'RefreshCont
 // The failed pull announces through this adapter, and the real module pulls
 // native deps; the spy records the screen's announcement instead.
 vi.mock('@/lib/a11y/announcing-toast', () => ({ announcingToast: { error: vi.fn() } }));
+
+vi.mock('@/lib/app-shell-handoff', () => ({ openAppShellHandoff }));
 
 vi.mock('@/components/organization/organization-boundary', async () => {
   const { createElement: h } = await import('react');
@@ -186,7 +190,7 @@ vi.mock('@/components/ui/text', async () => {
   };
 });
 
-vi.mock('react-native', () => ({ View: 'View' }));
+vi.mock('react-native', () => ({ Pressable: 'Pressable', View: 'View' }));
 
 function entries(count: number) {
   return Array.from({ length: count }, (_, index) => ({
@@ -254,6 +258,7 @@ beforeEach(() => {
   // The pull reads the settled result, so the spy resolves one by default.
   logsQuery.refetch.mockResolvedValue({ isError: false });
   vi.mocked(announcingToast.error).mockClear();
+  openAppShellHandoff.mockClear();
   boundary.organizationId = 'org-1';
   boundary.role = 'owner';
   boundary.isResolving = false;
@@ -413,6 +418,38 @@ describe('OrganizationRequestLogsScreen', () => {
     expect(meta).toContain('\u2069 · ');
     expect(meta?.split('·')).toHaveLength(3);
     expect(painted).toContain('BYOK');
+    unmount();
+  });
+
+  it('opens the request details handoff when a row is pressed', async () => {
+    logsQuery.data = entries(1);
+    const { renderer, unmount } = await mount();
+
+    const [row] = renderer.root.findAllByType('Pressable');
+    expect(row).toBeDefined();
+    expect(row?.props.accessibilityRole).toBe('button');
+    const label = row?.props.accessibilityLabel as string | undefined;
+    expect(label).toContain(i18n.t('organization.requestLogs.detailsLabel'));
+    expect(label).toContain('anthropic/claude-sonnet-4');
+    expect(label).toContain('$1.00');
+    expect(label).toContain('Owner');
+    expect(label).toContain('Anthropic');
+    expect(label).toContain('1,234 in');
+    expect(label).toContain('567 out');
+    expect(label).toContain('BYOK');
+    expect(row?.props.accessibilityHint).toBe(i18n.t('organization.requestLogs.viewDetailsHint'));
+    expect(row?.props.className).toContain('active:opacity-70');
+    if (!row) {
+      throw new Error('request log row rendered no press target');
+    }
+
+    await act(() => {
+      handlerOf(row, 'onPress')?.();
+    });
+    expect(openAppShellHandoff).toHaveBeenCalledWith(
+      { page: 'organization-request-log-details', organizationId: 'org-1', usageId: 'log-0' },
+      { label: i18n.t('organization.requestLogs.detailsLabel'), retryOnError: true }
+    );
     unmount();
   });
 

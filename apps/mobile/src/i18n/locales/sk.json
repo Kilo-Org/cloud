@@ -3907,7 +3907,9 @@
       "loadError": "Protokoly požiadaviek sa nepodarilo načítať.",
       "permissionDenied": "Protokoly požiadaviek si môže prezerať iba vlastník, správca alebo správca fakturácie organizácie. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} vstup · {{output}} výstup",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "detailsLabel": "Zobraziť podrobnosti požiadavky",
+      "viewDetailsHint": "Otvorí podrobnosti o smerovaní a prepnutí pri zlyhaní požiadavky v prehliadači."
     },
     "usageStats": {
       "inputTokens": "Vstupné tokeny",

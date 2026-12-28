@@ -3911,7 +3911,9 @@
       "loadError": "Nie udało się wczytać dzienników żądań.",
       "permissionDenied": "Dzienniki żądań może przeglądać tylko właściciel, administrator lub osoba zarządzająca rozliczeniami organizacji. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} wej. · {{output}} wyj.",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "detailsLabel": "Zobacz szczegóły żądania",
+      "viewDetailsHint": "Otwiera w przeglądarce szczegóły trasowania i przełączania awaryjnego żądania."
     },
     "usageStats": {
       "inputTokens": "Tokeny wejściowe",

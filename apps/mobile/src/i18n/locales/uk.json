@@ -3911,7 +3911,9 @@
       "loadError": "Не вдалося завантажити журнали запитів.",
       "permissionDenied": "Журнали запитів організації можуть переглядати лише її власник, адміністратор або менеджер з оплати. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} вх. · {{output}} вих.",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "detailsLabel": "Переглянути деталі запиту",
+      "viewDetailsHint": "Відкриває в браузері деталі маршрутизації та відмовостійкості цього запиту."
     },
     "usageStats": {
       "inputTokens": "Вхідні токени",

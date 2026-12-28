@@ -25,6 +25,7 @@ import {
 import { RefreshControl } from '@/components/ui/refresh-control';
 import { Text } from '@/components/ui/text';
 import { i18n } from '@/i18n';
+import { openAppShellHandoff } from '@/lib/app-shell-handoff';
 import { isolateBidiText } from '@/lib/bidi';
 import { formatClockTime, formatDate } from '@/lib/format';
 import { useManualRefresh } from '@/lib/hooks/use-manual-refresh';
@@ -125,11 +126,26 @@ export function OrganizationRequestLogsScreen() {
   // announced: the inert reduced-motion indicator cannot say it.
   const [refreshing, onRefresh] = useManualRefresh(logs.refetch, t('common.couldNotRefresh'));
 
+  const openDetails = useCallback(
+    (entry: OrgRequestLogEntry) => {
+      if (organizationId == null) {
+        return;
+      }
+      void openAppShellHandoff(
+        { page: 'organization-request-log-details', organizationId, usageId: entry.id },
+        { label: t('organization.requestLogs.detailsLabel'), retryOnError: true }
+      );
+    },
+    [organizationId, t]
+  );
+
   // `RequestLogRow` is memoized at module scope, so one identity across data
   // updates keeps every unchanged row from re-rendering.
   const renderItem = useCallback(
-    ({ item }: ListRenderItemInfo<OrgRequestLogEntry>) => <RequestLogRow entry={item} />,
-    []
+    ({ item }: ListRenderItemInfo<OrgRequestLogEntry>) => (
+      <RequestLogRow entry={item} onPress={openDetails} />
+    ),
+    [openDetails]
   );
 
   if (isResolving || organizationId == null || org == null) {

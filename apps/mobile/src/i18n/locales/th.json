@@ -3710,7 +3710,9 @@
       "loadError": "โหลดบันทึกคำขอไม่สำเร็จ",
       "permissionDenied": "เฉพาะเจ้าของ ผู้ดูแลระบบ หรือผู้ดูแลการเรียกเก็บเงินขององค์กรเท่านั้นที่ดูบันทึกคำขอได้ $t(organization.boundary.accessDeniedDescription)",
       "tokens": "อินพุต {{input}} · เอาต์พุต {{output}}",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "detailsLabel": "ดูรายละเอียดคำขอ",
+      "viewDetailsHint": "เปิดรายละเอียดการกำหนดเส้นทางและการสลับไปใช้ระบบสำรองของคำขอในเบราว์เซอร์ของคุณ"
     },
     "usageStats": {
       "inputTokens": "โทเคนขาเข้า",

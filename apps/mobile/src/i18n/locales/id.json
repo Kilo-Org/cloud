@@ -3716,7 +3716,9 @@
       "loadError": "Tidak dapat memuat log permintaan.",
       "permissionDenied": "Hanya pemilik, admin, atau manajer penagihan organisasi yang dapat membaca log permintaannya. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} masuk · {{output}} keluar",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "detailsLabel": "Lihat detail permintaan",
+      "viewDetailsHint": "Membuka detail perutean dan failover permintaan di browser Anda."
     },
     "usageStats": {
       "inputTokens": "Token masukan",

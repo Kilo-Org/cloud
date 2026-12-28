@@ -3911,7 +3911,9 @@
       "loadError": "Не удалось загрузить журналы запросов.",
       "permissionDenied": "Журналы запросов организации доступны только владельцу, администратору или ответственному за оплату. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} вх. · {{output}} исх.",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "detailsLabel": "Просмотр деталей запроса",
+      "viewDetailsHint": "Открывает сведения о маршрутизации и отказоустойчивости запроса в вашем браузере."
     },
     "usageStats": {
       "inputTokens": "Входные токены",

@@ -3843,7 +3843,9 @@
       "loadError": "No se pudieron cargar los registros de solicitudes.",
       "permissionDenied": "Solo un propietario, administrador o gestor de facturación de la organización puede ver sus registros de solicitudes. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} entrada · {{output}} salida",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "detailsLabel": "Ver detalles de la solicitud",
+      "viewDetailsHint": "Abre los detalles de enrutamiento y conmutación por error de la solicitud en tu navegador."
     },
     "usageStats": {
       "inputTokens": "Tokens de entrada",

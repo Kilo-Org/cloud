@@ -13,6 +13,7 @@ import {
 } from './shell-paths';
 
 const ORGANIZATION_ID = '00000000-0000-4000-8000-000000000001';
+const USAGE_ID = '00000000-0000-4000-8000-000000000002';
 
 describe('buildAppShellTargetPath', () => {
   it('builds the personal GitHub install page', () => {
@@ -55,6 +56,13 @@ describe('buildAppShellTargetPath', () => {
         organizationId: ORGANIZATION_ID,
       })
     ).toBe(`/app-shell/organizations/${ORGANIZATION_ID}/data-collection`);
+    expect(
+      buildAppShellTargetPath({
+        page: 'organization-request-log-details',
+        organizationId: ORGANIZATION_ID,
+        usageId: USAGE_ID,
+      })
+    ).toBe(`/app-shell/organizations/${ORGANIZATION_ID}/request-logs/${USAGE_ID}`);
   });
 
   it('produces only paths the shell owns', () => {
@@ -68,6 +76,11 @@ describe('buildAppShellTargetPath', () => {
       { page: 'personal-access-tokens' },
       { page: 'organization-sso', organizationId: ORGANIZATION_ID },
       { page: 'organization-data-collection', organizationId: ORGANIZATION_ID },
+      {
+        page: 'organization-request-log-details',
+        organizationId: ORGANIZATION_ID,
+        usageId: USAGE_ID,
+      },
     ];
 
     for (const target of targets) {
@@ -96,6 +109,30 @@ describe('appShellTargetSchema', () => {
         .success
     ).toBe(false);
   });
+
+  it('accepts a request-log details target and refuses malformed ids', () => {
+    expect(
+      appShellTargetSchema.safeParse({
+        page: 'organization-request-log-details',
+        organizationId: ORGANIZATION_ID,
+        usageId: USAGE_ID,
+      }).success
+    ).toBe(true);
+    expect(
+      appShellTargetSchema.safeParse({
+        page: 'organization-request-log-details',
+        organizationId: '../../credits',
+        usageId: USAGE_ID,
+      }).success
+    ).toBe(false);
+    expect(
+      appShellTargetSchema.safeParse({
+        page: 'organization-request-log-details',
+        organizationId: ORGANIZATION_ID,
+        usageId: 'not-a-uuid',
+      }).success
+    ).toBe(false);
+  });
 });
 
 describe('appShellHandoffStartPath', () => {
@@ -111,6 +148,15 @@ describe('appShellHandoffStartPath', () => {
       })
     ).toBe(
       `${APP_SHELL_HANDOFF_START_PATH}?page=integration&platform=github&organizationId=${ORGANIZATION_ID}`
+    );
+    expect(
+      appShellHandoffStartPath({
+        page: 'organization-request-log-details',
+        organizationId: ORGANIZATION_ID,
+        usageId: USAGE_ID,
+      })
+    ).toBe(
+      `${APP_SHELL_HANDOFF_START_PATH}?page=organization-request-log-details&organizationId=${ORGANIZATION_ID}&usageId=${USAGE_ID}`
     );
   });
 });

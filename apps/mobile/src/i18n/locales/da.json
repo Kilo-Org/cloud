@@ -3771,7 +3771,9 @@
       "loadError": "Anmodningslogs kunne ikke indlæses.",
       "permissionDenied": "Kun en ejer, administrator eller faktureringsansvarlig i organisationen kan se dens anmodningslogs. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} ind · {{output}} ud",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "detailsLabel": "Vis anmodningsdetaljer",
+      "viewDetailsHint": "Åbner anmodningens routing- og failoverdetaljer i din browser."
     },
     "usageStats": {
       "inputTokens": "Tokens i inddata",

@@ -3713,7 +3713,9 @@
       "loadError": "ບໍ່ສາມາດໂຫຼດບັນທຶກຄຳຮ້ອງຂໍໄດ້.",
       "permissionDenied": "ມີແຕ່ເຈົ້າຂອງອົງກອນ, ຜູ້ດູແລລະບົບ ຫຼື ຜູ້ຈັດການການຮຽກເກັບເງິນເທົ່ານັ້ນທີ່ສາມາດອ່ານບັນທຶກຄຳຮ້ອງຂໍຂອງອົງກອນໄດ້. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "ເຂົ້າ {{input}} · ອອກ {{output}}",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "detailsLabel": "ເບິ່ງລາຍລະອຽດການຮ້ອງຂໍ",
+      "viewDetailsHint": "ເປີດລາຍລະອຽດການກຳນົດເສັ້ນທາງ ແລະ ການໃຊ້ລະບົບສຳຮອງຂອງການຮ້ອງຂໍໃນບຣາວເຊີຂອງທ່ານ."
     },
     "usageStats": {
       "inputTokens": "ໂທເຄັນຂາເຂົ້າ",

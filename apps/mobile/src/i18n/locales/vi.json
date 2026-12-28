@@ -3775,7 +3775,9 @@
       "loadError": "Không thể tải nhật ký yêu cầu.",
       "permissionDenied": "Chỉ chủ sở hữu, quản trị viên hoặc người quản lý thanh toán của tổ chức mới có thể xem nhật ký yêu cầu của tổ chức. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} vào · {{output}} ra",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "detailsLabel": "Xem chi tiết yêu cầu",
+      "viewDetailsHint": "Mở chi tiết định tuyến và chuyển đổi dự phòng của yêu cầu trong trình duyệt của bạn."
     },
     "usageStats": {
       "inputTokens": "Token đầu vào",

@@ -3907,7 +3907,9 @@
       "loadError": "Nepavyko įkelti užklausų žurnalų.",
       "permissionDenied": "Organizacijos užklausų žurnalus gali skaityti tik jos savininkas, administratorius arba atsiskaitymų administratorius. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "Įvestis {{input}} · išvestis {{output}}",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "detailsLabel": "Peržiūrėti užklausos detales",
+      "viewDetailsHint": "Naršyklėje atveria užklausos maršrutizavimo ir atsarginio perjungimo informaciją."
     },
     "usageStats": {
       "inputTokens": "Įvesties žetonai",

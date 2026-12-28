@@ -4043,7 +4043,9 @@
       "loadError": "Methu llwytho logiau ceisiadau.",
       "permissionDenied": "Dim ond perchennog, gweinyddwr neu reolwr bilio sefydliad all ddarllen ei logiau ceisiadau. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} i mewn · {{output}} allan",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "detailsLabel": "Gweld manylion y cais",
+      "viewDetailsHint": "Yn agor manylion llwybro a throi drosodd y cais yn eich porwr."
     },
     "usageStats": {
       "inputTokens": "Tocynnau mewnbwn",

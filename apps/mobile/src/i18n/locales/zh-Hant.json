@@ -3714,7 +3714,9 @@
       "loadError": "無法載入請求記錄。",
       "permissionDenied": "只有組織的擁有者、管理員或帳單管理員可以查看其請求記錄。 $t(organization.boundary.accessDeniedDescription)",
       "tokens": "輸入 {{input}} · 輸出 {{output}}",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "detailsLabel": "檢視請求詳細資料",
+      "viewDetailsHint": "在瀏覽器中開啟該請求的路由與容錯移轉詳細資料。"
     },
     "usageStats": {
       "inputTokens": "輸入詞元",

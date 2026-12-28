@@ -3839,7 +3839,9 @@
       "loadError": "No s'han pogut carregar els registres de sol·licituds.",
       "permissionDenied": "Només un propietari, administrador o gestor de facturació d'una organització pot consultar-ne els registres de sol·licituds. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} d'entrada · {{output}} de sortida",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "detailsLabel": "Veure els detalls de la sol·licitud",
+      "viewDetailsHint": "Obre al navegador els detalls d'encaminament i de failover de la sol·licitud."
     },
     "usageStats": {
       "inputTokens": "Tòkens d'entrada",

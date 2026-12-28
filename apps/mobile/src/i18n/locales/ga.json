@@ -3975,7 +3975,9 @@
       "loadError": "Níorbh fhéidir logaí iarratas a lódáil.",
       "permissionDenied": "Ní féidir ach le húinéir, riarthóir nó bainisteoir billeála eagraíochta a logaí iarratas a léamh. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} isteach · {{output}} amach",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "detailsLabel": "Féach ar shonraí an iarratais",
+      "viewDetailsHint": "Osclaíonn sé sonraí ródaithe agus aistrithe cúltach an iarratais i do bhrabhsálaí."
     },
     "usageStats": {
       "inputTokens": "Comharthaí ionchuir",

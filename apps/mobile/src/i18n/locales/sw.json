@@ -3771,7 +3771,9 @@
       "loadError": "Imeshindwa kupakia kumbukumbu za maombi.",
       "permissionDenied": "Ni mmiliki, msimamizi au msimamizi wa bili wa shirika pekee anayeweza kusoma kumbukumbu zake za maombi. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} ndani · {{output}} nje",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "detailsLabel": "Tazama maelezo ya ombi",
+      "viewDetailsHint": "Hufungua maelezo ya uelekezaji na ya kuhama kwenye njia mbadala ya ombi katika kivinjari chako."
     },
     "usageStats": {
       "inputTokens": "Tokeni za ingizo",

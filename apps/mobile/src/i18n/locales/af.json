@@ -3771,7 +3771,9 @@
       "loadError": "Kon nie versoeklogs laai nie.",
       "permissionDenied": "Slegs 'n organisasie-eienaar, -administrateur of -faktureringsbestuurder kan die organisasie se versoeklogs lees. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} in · {{output}} uit",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "detailsLabel": "Bekyk versoekbesonderhede",
+      "viewDetailsHint": "Maak die versoek se roetebepaling- en failover-besonderhede in jou blaaier oop."
     },
     "usageStats": {
       "inputTokens": "Invoertekens",

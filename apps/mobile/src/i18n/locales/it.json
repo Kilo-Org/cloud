@@ -3843,7 +3843,9 @@
       "loadError": "Impossibile caricare i registri delle richieste.",
       "permissionDenied": "Solo un proprietario, un amministratore o un responsabile della fatturazione dell'organizzazione può consultare i registri delle richieste. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} input · {{output}} output",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "detailsLabel": "Visualizza dettagli richiesta",
+      "viewDetailsHint": "Apre nel browser i dettagli di routing e failover della richiesta."
     },
     "usageStats": {
       "inputTokens": "Token in ingresso",

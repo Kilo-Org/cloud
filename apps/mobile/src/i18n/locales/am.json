@@ -3771,7 +3771,9 @@
       "loadError": "የጥያቄ መዝገቦችን መጫን አልተቻለም።",
       "permissionDenied": "የጥያቄ መዝገቦቹን ማንበብ የሚችሉት የድርጅቱ ባለቤት፣ አስተዳዳሪ ወይም የክፍያ አስተዳዳሪ ብቻ ናቸው። $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} ግብዓት · {{output}} ውጤት",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "detailsLabel": "የጥያቄ ዝርዝሮችን ይመልከቱ",
+      "viewDetailsHint": "የጥያቄውን የመንገድ አሰራር እና የውድቀት መተካት ዝርዝሮችን በአሳሽዎ ውስጥ ይከፍታል።"
     },
     "usageStats": {
       "inputTokens": "የግብዓት ቶከኖች",

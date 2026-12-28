@@ -3771,7 +3771,9 @@
       "loadError": "ඉල්ලීම් ලොග පූරණය කළ නොහැකි විය.",
       "permissionDenied": "සංවිධානයක ඉල්ලීම් ලොග කියවිය හැක්කේ එහි හිමිකරුට, පරිපාලකට හෝ බිල්පත් කළමනාකරුට පමණි. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "ආදාන {{input}} · ප්‍රතිදාන {{output}}",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "detailsLabel": "ඉල්ලීමේ විස්තර බලන්න",
+      "viewDetailsHint": "ඔබේ බ්‍රව්සරයේ ඉල්ලීමේ රවුටිං සහ ෆේල්ඕවර් විස්තර විවෘත කරයි"
     },
     "usageStats": {
       "inputTokens": "ආදාන ටෝකන",

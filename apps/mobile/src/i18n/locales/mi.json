@@ -3771,7 +3771,9 @@
       "loadError": "Kāore i taea te uta i ngā pūkete tono.",
       "permissionDenied": "Mā te rangatira, te kaiwhakahaere, te kaiwhakahaere utu rānei o tētahi rōpū anake e pānui ōna pūkete tono. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} ki roto · {{output}} ki waho",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "detailsLabel": "Tirohia ngā taipitopito tono",
+      "viewDetailsHint": "Ka whakatuwhera i ngā taipitopito ararere me te whakawhiti hapa o te tono i tō pūtirotiro."
     },
     "usageStats": {
       "inputTokens": "Ngā tōkena tāuru",

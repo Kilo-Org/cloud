@@ -3775,7 +3775,9 @@
       "loadError": "रिक्वेस्ट लॉग लोड नहीं हो सके।",
       "permissionDenied": "सिर्फ़ संगठन के मालिक, एडमिन या बिलिंग प्रबंधक ही इसके रिक्वेस्ट लॉग देख सकते हैं। $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} इनपुट · {{output}} आउटपुट",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "detailsLabel": "अनुरोध का विवरण देखें",
+      "viewDetailsHint": "आपके ब्राउज़र में अनुरोध की रूटिंग और फ़ेलओवर का विवरण खोलता है।"
     },
     "usageStats": {
       "inputTokens": "इनपुट टोकन",

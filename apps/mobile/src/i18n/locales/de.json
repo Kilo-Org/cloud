@@ -3775,7 +3775,9 @@
       "loadError": "Anfrage-Logs konnten nicht geladen werden.",
       "permissionDenied": "Nur Inhaber, Admins oder Abrechnungsmanager einer Organisation können deren Anfrage-Logs einsehen. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} ein · {{output}} aus",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "detailsLabel": "Anfragedetails anzeigen",
+      "viewDetailsHint": "Öffnet die Routing- und Failover-Details der Anfrage in Ihrem Browser."
     },
     "usageStats": {
       "inputTokens": "Eingabe-Tokens",

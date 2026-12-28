@@ -3771,7 +3771,9 @@
       "loadError": "Ekki tókst að sækja beiðnaskrár.",
       "permissionDenied": "Aðeins eigandi, stjórnandi eða innheimtustjóri félags getur lesið beiðnaskrár þess. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} inn · {{output}} út",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "detailsLabel": "Skoða upplýsingar um beiðni",
+      "viewDetailsHint": "Opnar upplýsingar um leiðsögn og varaskipti beiðnarinnar í vafranum þínum."
     },
     "usageStats": {
       "inputTokens": "Inntakstókar",

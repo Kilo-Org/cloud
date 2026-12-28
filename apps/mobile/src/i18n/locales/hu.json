@@ -3771,7 +3771,9 @@
       "loadError": "Nem sikerült betölteni a kérésnaplókat.",
       "permissionDenied": "A kérésnaplókat csak a szervezet tulajdonosa, adminisztrátora vagy számlázási felelőse olvashatja. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} be · {{output}} ki",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "detailsLabel": "Kérés részleteinek megtekintése",
+      "viewDetailsHint": "A kérés útválasztási és feladatátvételi részleteit nyitja meg a böngészőben."
     },
     "usageStats": {
       "inputTokens": "Bemeneti tokenek",

@@ -3885,7 +3885,9 @@
       "loadError": "Couldn't load request logs.",
       "permissionDenied": "Only an organization owner, admin or billing manager can read its request logs. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} in · {{output}} out",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "detailsLabel": "View request details",
+      "viewDetailsHint": "Opens the request's routing and failover details in your browser."
     },
     "usageStats": {
       "inputTokens": "Input tokens",

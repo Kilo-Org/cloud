@@ -3771,7 +3771,9 @@
       "loadError": "ଅନୁରୋଧ ଲଗ୍ ଲୋଡ୍ କରିହେଲା ନାହିଁ।",
       "permissionDenied": "କେବଳ ସଂଗଠନର ମାଲିକ, ପ୍ରଶାସକ କିମ୍ବା ବିଲିଂ ପରିଚାଳକ ଏହାର ଅନୁରୋଧ ଲଗ୍ ପଢ଼ିପାରିବେ। $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} ଇନପୁଟ୍ · {{output}} ଆଉଟପୁଟ୍",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "detailsLabel": "ଅନୁରୋଧ ବିବରଣୀ ଦେଖନ୍ତୁ",
+      "viewDetailsHint": "ଆପଣଙ୍କ ବ୍ରାଉଜରରେ ଅନୁରୋଧର ରୁଟିଂ ଏବଂ ଫେଲଓଭର ବିବରଣୀ ଖୋଲେ।"
     },
     "usageStats": {
       "inputTokens": "ଇନପୁଟ୍ ଟୋକନ୍",

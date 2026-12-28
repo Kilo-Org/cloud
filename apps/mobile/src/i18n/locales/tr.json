@@ -3775,7 +3775,9 @@
       "loadError": "İstek günlükleri yüklenemedi.",
       "permissionDenied": "İstek günlüklerini yalnızca kuruluşun sahibi, yöneticisi veya faturalandırma yöneticisi görüntüleyebilir. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} giriş · {{output}} çıkış",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "detailsLabel": "İstek ayrıntılarını görüntüle",
+      "viewDetailsHint": "İsteğin yönlendirme ve yük devretme ayrıntılarını tarayıcınızda açar."
     },
     "usageStats": {
       "inputTokens": "Girdi tokenları",

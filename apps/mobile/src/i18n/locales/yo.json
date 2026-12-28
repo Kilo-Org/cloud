@@ -3715,7 +3715,9 @@
       "loadError": "A kò lè gbé àwọn àkọsílẹ̀ ìbéèrè wọlé.",
       "permissionDenied": "Ẹni tó ni àjọ, alákòóso tàbí olùṣàkóso ìsanwó nìkan ló lè ka àkọsílẹ̀ ìbéèrè rẹ̀. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} wọlé · {{output}} jáde",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "detailsLabel": "Wo àlàyé ìbéèrè",
+      "viewDetailsHint": "Yóò ṣí àlàyé ìtọ́sọ́nà àti ìpadàbọ̀sípò ìbéèrè náà ní browser rẹ."
     },
     "usageStats": {
       "inputTokens": "Àwọn ìpín ọ̀rọ̀ ìgbéwọlé",

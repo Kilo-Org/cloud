@@ -3771,7 +3771,9 @@
       "loadError": "Сұраныс журналдарын жүктеу мүмкін болмады.",
       "permissionDenied": "Сұраныс журналдарын тек ұйымның иесі, әкімшісі немесе төлем менеджері оқи алады. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} кіріс · {{output}} шығыс",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "detailsLabel": "Сұрау мәліметтерін көру",
+      "viewDetailsHint": "Сұраудың маршруттау және резервтік ауысу мәліметтерін браузеріңізде ашады."
     },
     "usageStats": {
       "inputTokens": "Кіріс токендері",

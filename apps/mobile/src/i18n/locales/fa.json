@@ -3771,7 +3771,9 @@
       "loadError": "بارگذاری گزارش‌های درخواست ناموفق بود.",
       "permissionDenied": "فقط مالک، مدیر یا مدیر صورتحساب سازمان می‌تواند گزارش‌های درخواست آن را ببیند. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} ورودی · {{output}} خروجی",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "detailsLabel": "مشاهده جزئیات درخواست",
+      "viewDetailsHint": "جزئیات مسیریابی و جابه‌جایی خودکار درخواست را در مرورگر شما باز می‌کند."
     },
     "usageStats": {
       "inputTokens": "توکن‌های ورودی",

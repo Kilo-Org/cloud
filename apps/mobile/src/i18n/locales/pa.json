@@ -3771,7 +3771,9 @@
       "loadError": "ਬੇਨਤੀ ਲੌਗ ਲੋਡ ਨਹੀਂ ਹੋ ਸਕੇ।",
       "permissionDenied": "ਸੰਸਥਾ ਦੇ ਬੇਨਤੀ ਲੌਗ ਸਿਰਫ਼ ਉਸਦਾ ਮਾਲਕ, ਐਡਮਿਨ ਜਾਂ ਬਿਲਿੰਗ ਮੈਨੇਜਰ ਹੀ ਪੜ੍ਹ ਸਕਦਾ ਹੈ। $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} ਇਨਪੁੱਟ · {{output}} ਆਉਟਪੁੱਟ",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "detailsLabel": "ਬੇਨਤੀ ਦੇ ਵੇਰਵੇ ਵੇਖੋ",
+      "viewDetailsHint": "ਤੁਹਾਡੇ ਬ੍ਰਾਊਜ਼ਰ ਵਿੱਚ ਬੇਨਤੀ ਦੇ ਰੂਟਿੰਗ ਅਤੇ ਫੇਲਓਵਰ ਵੇਰਵੇ ਖੋਲ੍ਹਦਾ ਹੈ।"
     },
     "usageStats": {
       "inputTokens": "ਇਨਪੁੱਟ ਟੋਕਨ",

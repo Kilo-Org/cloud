@@ -3775,7 +3775,9 @@
       "loadError": "Kan verzoeklogboeken niet laden.",
       "permissionDenied": "Alleen een eigenaar, beheerder of factuurbeheerder van de organisatie kan de verzoeklogboeken bekijken. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} in · {{output}} uit",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "detailsLabel": "Verzoekdetails bekijken",
+      "viewDetailsHint": "Opent de routerings- en failoverdetails van het verzoek in je browser."
     },
     "usageStats": {
       "inputTokens": "Invoertokens",

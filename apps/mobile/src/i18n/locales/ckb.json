@@ -3771,7 +3771,9 @@
       "loadError": "نەتوانرا تۆمارەکانی داواکاری بار بکرێن.",
       "permissionDenied": "تەنها خاوەن، بەڕێوەبەر یان بەڕێوەبەری پارەدانی ڕێکخراوەیەک دەتوانێت تۆمارەکانی داواکارییەکەی بخوێنێتەوە. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} داخڵ · {{output}} دەرچوو",
-      "byok": "BYOK"
+      "byok": "BYOK",
+      "detailsLabel": "بینینی وردەکارییەکانی داواکاری",
+      "viewDetailsHint": "وردەکارییەکانی ڕێکردن و پاشەکشەی داواکاری لە وێبگەڕەکەتدا دەکاتەوە."
     },
     "usageStats": {
       "inputTokens": "تۆکنەکانی تێدراو",

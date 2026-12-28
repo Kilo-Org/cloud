@@ -26,6 +26,7 @@ export function isAppShellPlatform(value: string): value is AppShellPlatform {
 }
 
 const organizationIdSchema = z.uuid();
+const usageIdSchema = z.uuid();
 const platformSchema = z.enum(APP_SHELL_PLATFORMS);
 
 /**
@@ -49,6 +50,11 @@ export const appShellTargetSchema = z.discriminatedUnion('page', [
     organizationId: organizationIdSchema,
   }),
   z.object({ page: z.literal('organization-auto-routing'), organizationId: organizationIdSchema }),
+  z.object({
+    page: z.literal('organization-request-log-details'),
+    organizationId: organizationIdSchema,
+    usageId: usageIdSchema,
+  }),
 ]);
 
 export type AppShellTarget = z.infer<typeof appShellTargetSchema>;
@@ -61,6 +67,9 @@ export function appShellHandoffTargetQuery(target: AppShellTarget): string {
   }
   if ('organizationId' in target && target.organizationId) {
     params.set('organizationId', target.organizationId);
+  }
+  if ('usageId' in target) {
+    params.set('usageId', target.usageId);
   }
   return params.toString();
 }

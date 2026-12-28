@@ -61,6 +61,13 @@ export function classifyCallbackError(
 /** One delivery's outcome. `retryable` marks a refusal that redelivery can fix whatever its status. */
 export type TargetResult = { ok: boolean; status?: number; error?: string; retryable?: boolean };
 
+const ERROR_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
+
+function callbackErrorName(error: unknown): string {
+  if (!(error instanceof Error)) return 'unknown';
+  return ERROR_NAME_PATTERN.test(error.name) ? error.name : 'Error';
+}
+
 function ignoreBodyCancellation(): void {}
 
 function cancelUnreadBody(response: Response): void {
@@ -140,15 +147,16 @@ async function deliverToTarget(
       ? { ok: false, status: response.status, retryable: true }
       : { ok: false, status: response.status };
   } catch (err) {
+    const errorName = callbackErrorName(err);
     logger
       .withFields({
         cloudAgentSessionId: payload.cloudAgentSessionId,
         kiloSessionId: payload.kiloSessionId,
         messageId: payload.messageId,
-        error: err instanceof Error ? err.message : 'Unknown error',
+        errorName,
       })
       .error('Callback delivery failed');
-    return { ok: false, error: err instanceof Error ? err.message : 'Unknown error' };
+    return { ok: false, error: errorName };
   }
 }
 

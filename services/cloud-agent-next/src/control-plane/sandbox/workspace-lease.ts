@@ -443,7 +443,22 @@ export async function workspaceComputeAdmission(
   const currentBillingGeneration =
     evaluated.currentBillingGeneration ?? (await readCurrentBillingGeneration(owners, deadlineAt));
   if (currentBillingGeneration.kind === 'generation') {
-    const current = await owners.allocation.read();
+    let current: AllocationState;
+    try {
+      current = await withAdmissionDeadline(
+        owners.allocation.read(),
+        deadlineAt,
+        'Allocation read timed out'
+      );
+    } catch (error) {
+      if (!(error instanceof AdmissionCallTimeoutError)) throw error;
+      logControlDiagnostic(
+        'sandbox_v1_compute_refused',
+        { sandboxId: platform.sandboxId, reason: 'entitlement_check_unavailable' },
+        'warn'
+      );
+      return { ok: false, reason: 'entitlement_check_unavailable', retryable: true };
+    }
     if (current.allocationId === allocationId) {
       owners.lease.recordBillingAdmission({
         allocationId,

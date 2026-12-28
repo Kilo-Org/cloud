@@ -310,6 +310,218 @@ describe('workspace compute admission deadlines', () => {
     );
   });
 
+  it('bounds a stalled allocation read by the remaining shared deadline without recording admission', async () => {
+    const f = await sqliteFixture();
+    seedWorkspace(f.db);
+    const stalled = deferred<AllocationState>();
+    const admitGate = deferred<{
+      ok: true;
+      freshAdmission: { policy: 'charged'; admitted: true };
+    }>();
+    const admitDelay = Math.floor(CALLER_TIMEOUT_MS / 2);
+    const owners = {
+      lease: {
+        readBillingAdmission: vi.fn(() => undefined),
+        recordBillingAdmission: vi.fn(),
+        admit: vi.fn(() => admitGate.promise),
+      },
+      allocation: { read: vi.fn(() => stalled.promise) },
+      provider: {
+        adapter: () => ({
+          getBillingProjection: async () => ({
+            sandboxClassName: 'SandboxContainersStandard3' as const,
+            blocked: false,
+            admittedGeneration: 'generation-1',
+          }),
+        }),
+      },
+    };
+    vi.useFakeTimers();
+    try {
+      const started = Date.now();
+      const callerDeadlineAt = started + CALLER_TIMEOUT_MS;
+      const admission = workspaceComputeAdmission(
+        admissionPlatform(),
+        f.db,
+        owners as never,
+        ALLOCATION_ID,
+        callerDeadlineAt
+      );
+      let settled = false;
+      void admission.then(
+        () => {
+          settled = true;
+        },
+        () => {
+          settled = true;
+        }
+      );
+
+      await vi.advanceTimersByTimeAsync(admitDelay);
+      admitGate.resolve({
+        ok: true,
+        freshAdmission: { policy: 'charged', admitted: true },
+      });
+      await flushMicrotasks();
+      expect(owners.allocation.read).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(CALLER_TIMEOUT_MS - admitDelay - 1);
+      await flushMicrotasks();
+      expect(settled).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(1);
+      await flushMicrotasks();
+      expect(settled).toBe(true);
+      await expect(admission).resolves.toEqual({
+        ok: false,
+        reason: 'entitlement_check_unavailable',
+        retryable: true,
+      });
+      expect(Date.now()).toBe(callerDeadlineAt);
+      expect(owners.lease.recordBillingAdmission).not.toHaveBeenCalled();
+      expect(diagnosticsLog).toHaveBeenCalledWith(
+        'sandbox_v1_compute_refused',
+        expect.objectContaining({ reason: 'entitlement_check_unavailable' }),
+        'warn'
+      );
+
+      stalled.resolve(connectedState());
+      await flushMicrotasks();
+      expect(owners.lease.recordBillingAdmission).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('caps a stalled allocation read at the factory admission bound when the caller deadline is later', async () => {
+    const f = await sqliteFixture();
+    seedWorkspace(f.db, { factoryGrantId: '00000000-0000-4000-8000-000000000002' });
+    const stalled = deferred<AllocationState>();
+    const owners = {
+      lease: {
+        readBillingAdmission: vi.fn(() => undefined),
+        recordBillingAdmission: vi.fn(),
+        admit: vi.fn(async () => ({
+          ok: true as const,
+          freshAdmission: { policy: 'charged' as const, admitted: true as const },
+        })),
+      },
+      allocation: { read: vi.fn(() => stalled.promise) },
+      provider: {
+        adapter: () => ({
+          getBillingProjection: async () => ({
+            sandboxClassName: 'SandboxContainersStandard3' as const,
+            blocked: false,
+            admittedGeneration: 'generation-1',
+          }),
+        }),
+      },
+    };
+    vi.useFakeTimers();
+    try {
+      const started = Date.now();
+      const admission = workspaceComputeAdmission(
+        admissionPlatform(),
+        f.db,
+        owners as never,
+        ALLOCATION_ID,
+        started + 60_000
+      );
+      let settled = false;
+      void admission.then(
+        () => {
+          settled = true;
+        },
+        () => {
+          settled = true;
+        }
+      );
+
+      await vi.advanceTimersByTimeAsync(FACTORY_DELIVERY_ADMISSION_TIMEOUT_MS - 1);
+      await flushMicrotasks();
+      expect(settled).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(1);
+      await flushMicrotasks();
+      expect(settled).toBe(true);
+      await expect(admission).resolves.toEqual({
+        ok: false,
+        reason: 'entitlement_check_unavailable',
+        retryable: true,
+      });
+      expect(Date.now()).toBe(started + FACTORY_DELIVERY_ADMISSION_TIMEOUT_MS);
+      expect(owners.lease.recordBillingAdmission).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('absorbs a late rejection from a timed-out allocation read', async () => {
+    const f = await sqliteFixture();
+    seedWorkspace(f.db);
+    const stalled = deferred<AllocationState>();
+    const owners = {
+      lease: {
+        readBillingAdmission: vi.fn(() => undefined),
+        recordBillingAdmission: vi.fn(),
+        admit: vi.fn(async () => ({
+          ok: true as const,
+          freshAdmission: { policy: 'charged' as const, admitted: true as const },
+        })),
+      },
+      allocation: { read: vi.fn(() => stalled.promise) },
+      provider: {
+        adapter: () => ({
+          getBillingProjection: async () => ({
+            sandboxClassName: 'SandboxContainersStandard3' as const,
+            blocked: false,
+            admittedGeneration: 'generation-1',
+          }),
+        }),
+      },
+    };
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+    vi.useFakeTimers();
+    try {
+      const admission = workspaceComputeAdmission(
+        admissionPlatform(),
+        f.db,
+        owners as never,
+        ALLOCATION_ID,
+        Date.now() + CALLER_TIMEOUT_MS
+      );
+      let settled = false;
+      void admission.then(
+        () => {
+          settled = true;
+        },
+        () => {
+          settled = true;
+        }
+      );
+      await vi.advanceTimersByTimeAsync(CALLER_TIMEOUT_MS);
+      await flushMicrotasks();
+      expect(settled).toBe(true);
+      await expect(admission).resolves.toEqual({
+        ok: false,
+        reason: 'entitlement_check_unavailable',
+        retryable: true,
+      });
+      stalled.reject(new Error('late allocation failure'));
+      await vi.advanceTimersByTimeAsync(0);
+      await flushMicrotasks();
+      expect(unhandled).toEqual([]);
+      expect(owners.lease.recordBillingAdmission).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
   it('shares one caller deadline across the projection read and admission', async () => {
     const f = await sqliteFixture();
     seedWorkspace(f.db);

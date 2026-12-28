@@ -84,6 +84,7 @@ import { callWithDeadline, deadlineFailureReason, type DeadlineOutcome } from '.
 import { defaultMintAuthority, serveMint, type MintAuthority } from './tokens/mint';
 import type { TokenJwk } from './tokens/key-ring';
 import { handleSecretCrudRequest, isSecretCrudPath } from './secret-crud/http';
+import { parseTraceContext, runWithTraceContext } from './trace';
 import type { BodyReadResult } from './types';
 
 const decoder = new TextDecoder();
@@ -1079,6 +1080,17 @@ export async function handleRequest(
   env: Env,
   ctx: ExecutionContext,
   authority: MintAuthority = defaultMintAuthority
+): Promise<Response> {
+  return await runWithTraceContext(parseTraceContext(request.headers), () =>
+    handleRequestInContext(request, env, ctx, authority)
+  );
+}
+
+async function handleRequestInContext(
+  request: Request,
+  env: Env,
+  ctx: ExecutionContext,
+  authority: MintAuthority
 ): Promise<Response> {
   const config = readConfig(env);
   const { pathname } = new URL(request.url);

@@ -8,6 +8,7 @@ import {
 } from './delivery.js';
 import { logger } from '../logger.js';
 import type { CallbackTarget, ExecutionCallbackPayload } from './types.js';
+import { createCallbackQueueConsumer } from './queue-consumer.js';
 
 const mockPayload: ExecutionCallbackPayload = {
   sessionId: 'test-session',
@@ -18,6 +19,15 @@ const mockPayload: ExecutionCallbackPayload = {
 
 /** These targets are no listed callback route, so every switch keeps their stored headers. */
 const SENDER = { env: {} };
+
+const TRACEPARENT = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
+const TRACESTATE = 'rojo=00f067aa0ba902b7,congo=t61rcWkgMzE';
+const VALID_TRACE_CONTEXT = {
+  traceparent: TRACEPARENT,
+  tracestate: TRACESTATE,
+  traceId: TRACE_ID,
+};
 
 describe('classifyCallbackError', () => {
   it('fails a parent authority denial without retrying', () => {
@@ -360,6 +370,250 @@ describe('deliverCallbackJob', () => {
           }) as unknown,
         })
       );
+    });
+
+    it('propagates validated W3C trace headers on outbound HTTP callbacks', async () => {
+      const mockFetch = vi.fn().mockResolvedValue(new Response('', { status: 200 }));
+      globalThis.fetch = mockFetch;
+      const target: CallbackTarget = {
+        url: 'https://example.com/callback',
+        headers: { Authorization: 'Bearer token123' },
+      };
+      const withFields = vi.spyOn(logger, 'withFields');
+
+      await deliverCallbackJob(target, mockPayload, 2, {
+        ...SENDER,
+        traceContext: VALID_TRACE_CONTEXT,
+      });
+
+      const init = mockFetch.mock.calls[0]![1] as RequestInit;
+      const headers = init.headers as Record<string, string>;
+      expect(headers).toMatchObject({
+        Authorization: 'Bearer token123',
+        traceparent: TRACEPARENT,
+        tracestate: TRACESTATE,
+        'x-kilo-callback-delivery-attempt': '2',
+        'x-kilo-callback-delivery-attempt-limit': '5',
+      });
+      expect(init.redirect).toBe('manual');
+      expect(withFields.mock.calls.map(([logged]) => logged)).toContainEqual(
+        expect.objectContaining({ traceId: TRACE_ID, status: 200 })
+      );
+      withFields.mockRestore();
+    });
+
+    it('propagates traceparent without tracestate when only traceparent is provided', async () => {
+      const mockFetch = vi.fn().mockResolvedValue(new Response('', { status: 200 }));
+      globalThis.fetch = mockFetch;
+      const target: CallbackTarget = { url: 'https://example.com/callback' };
+
+      await deliverCallbackJob(target, mockPayload, 1, {
+        ...SENDER,
+        traceContext: {
+          traceparent: TRACEPARENT,
+          traceId: TRACE_ID,
+        },
+      });
+
+      const headers = (mockFetch.mock.calls[0]![1] as RequestInit).headers as Record<
+        string,
+        string
+      >;
+      expect(headers.traceparent).toBe(TRACEPARENT);
+      expect(headers.tracestate).toBeUndefined();
+    });
+
+    it('replaces case-variant stored trace headers instead of duplicating them', async () => {
+      const mockFetch = vi.fn().mockResolvedValue(new Response('', { status: 200 }));
+      globalThis.fetch = mockFetch;
+      const target: CallbackTarget = {
+        url: 'https://example.com/callback',
+        headers: {
+          TraceParent: '00-11111111111111111111111111111111-2222222222222222-01',
+          TRACESTATE: 'stale=1',
+          Authorization: 'Bearer token123',
+        },
+      };
+
+      await deliverCallbackJob(target, mockPayload, 1, {
+        ...SENDER,
+        traceContext: VALID_TRACE_CONTEXT,
+      });
+
+      const headers = (mockFetch.mock.calls[0]![1] as RequestInit).headers as Record<
+        string,
+        string
+      >;
+      expect(headers.TraceParent).toBeUndefined();
+      expect(headers.TRACESTATE).toBeUndefined();
+      expect(headers.Authorization).toBe('Bearer token123');
+      expect(headers.traceparent).toBe(TRACEPARENT);
+      expect(headers.tracestate).toBe(TRACESTATE);
+      expect(Object.keys(headers).filter(key => key.toLowerCase() === 'traceparent')).toEqual([
+        'traceparent',
+      ]);
+      expect(Object.keys(headers).filter(key => key.toLowerCase() === 'tracestate')).toEqual([
+        'tracestate',
+      ]);
+    });
+
+    it('leaves stored headers unchanged when the job is untraced', async () => {
+      const mockFetch = vi.fn().mockResolvedValue(new Response('', { status: 200 }));
+      globalThis.fetch = mockFetch;
+      const target: CallbackTarget = {
+        url: 'https://example.com/callback',
+        headers: { TraceParent: 'stored-value', Authorization: 'Bearer token123' },
+      };
+
+      await deliverCallbackJob(target, mockPayload, 1, SENDER);
+
+      const headers = (mockFetch.mock.calls[0]![1] as RequestInit).headers as Record<
+        string,
+        string
+      >;
+      expect(headers.TraceParent).toBe('stored-value');
+      expect(headers.traceparent).toBeUndefined();
+    });
+
+    it.each([
+      ['malformed traceparent', { traceparent: 'not-a-traceparent', traceId: TRACE_ID }],
+      [
+        'version ff traceparent',
+        {
+          traceparent: 'ff-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01',
+          traceId: TRACE_ID,
+        },
+      ],
+      [
+        'zero trace id',
+        {
+          traceparent: `00-${'0'.repeat(32)}-00f067aa0ba902b7-01`,
+          traceId: '0'.repeat(32),
+        },
+      ],
+      [
+        'zero parent id',
+        {
+          traceparent: `00-${TRACE_ID}-${'0'.repeat(16)}-01`,
+          traceId: TRACE_ID,
+        },
+      ],
+      [
+        'CR/LF traceparent',
+        {
+          traceparent: `${TRACEPARENT}\r\nX-Injected: 1`,
+          traceId: TRACE_ID,
+        },
+      ],
+    ] as const)('drops a directly supplied %s before sending', async (_label, traceContext) => {
+      const mockFetch = vi.fn().mockResolvedValue(new Response('', { status: 200 }));
+      globalThis.fetch = mockFetch;
+      const target: CallbackTarget = { url: 'https://example.com/callback' };
+
+      await deliverCallbackJob(target, mockPayload, 1, {
+        ...SENDER,
+        traceContext: { ...traceContext, tracestate: 'stale=1' },
+      });
+
+      const headers = (mockFetch.mock.calls[0]![1] as RequestInit).headers as Record<
+        string,
+        string
+      >;
+      expect(headers.traceparent).toBeUndefined();
+      expect(headers.tracestate).toBeUndefined();
+    });
+
+    it('drops malformed or oversized tracestate while preserving a valid traceparent', async () => {
+      for (const tracestate of ['bad\r\ntrace', 'x'.repeat(513)]) {
+        const mockFetch = vi.fn().mockResolvedValue(new Response('', { status: 200 }));
+        globalThis.fetch = mockFetch;
+        const target: CallbackTarget = { url: 'https://example.com/callback' };
+
+        await deliverCallbackJob(target, mockPayload, 1, {
+          ...SENDER,
+          traceContext: { traceparent: TRACEPARENT, tracestate, traceId: TRACE_ID },
+        });
+
+        const headers = (mockFetch.mock.calls[0]![1] as RequestInit).headers as Record<
+          string,
+          string
+        >;
+        expect(headers.traceparent).toBe(TRACEPARENT);
+        expect(headers.tracestate).toBeUndefined();
+      }
+    });
+
+    it('omits traceId from structured logs for untraced deliveries', async () => {
+      globalThis.fetch = vi.fn().mockResolvedValue(new Response('', { status: 500 }));
+      const target: CallbackTarget = { url: 'https://example.com/callback' };
+      const withFields = vi.spyOn(logger, 'withFields');
+
+      await deliverCallbackJob(target, mockPayload, 1, SENDER);
+
+      const fields = withFields.mock.calls.map(([logged]) => logged);
+      expect(fields.length).toBeGreaterThan(0);
+      expect(fields.some(logged => 'traceId' in logged)).toBe(false);
+      withFields.mockRestore();
+    });
+  });
+
+  describe('trace context propagation through the callback queue', () => {
+    it('forwards queued trace_context through the consumer to the outbound fetch', async () => {
+      const mockFetch = vi.fn().mockResolvedValue(new Response('', { status: 200 }));
+      globalThis.fetch = mockFetch;
+      const ack = vi.fn();
+      const retry = vi.fn();
+      const job = {
+        target: { url: 'https://example.com/queued' },
+        payload: mockPayload,
+        trace_context: { traceparent: TRACEPARENT, tracestate: TRACESTATE },
+      };
+      const consumer = createCallbackQueueConsumer(
+        {} as Parameters<typeof createCallbackQueueConsumer>[0],
+        {} as Parameters<typeof createCallbackQueueConsumer>[1]
+      );
+
+      await consumer({
+        messages: [{ body: job, attempts: 1, ack, retry }],
+      } as unknown as MessageBatch<unknown>);
+
+      expect(ack).toHaveBeenCalledTimes(1);
+      expect(retry).not.toHaveBeenCalled();
+      const headers = (mockFetch.mock.calls[0]![1] as RequestInit).headers as Record<
+        string,
+        string
+      >;
+      expect(headers.traceparent).toBe(TRACEPARENT);
+      expect(headers.tracestate).toBe(TRACESTATE);
+    });
+
+    it('delivers a job with malformed trace_context without trace headers or dead-lettering', async () => {
+      const mockFetch = vi.fn().mockResolvedValue(new Response('', { status: 200 }));
+      globalThis.fetch = mockFetch;
+      const ack = vi.fn();
+      const retry = vi.fn();
+      const job = {
+        target: { url: 'https://example.com/queued' },
+        payload: mockPayload,
+        trace_context: { traceparent: `ff-${TRACE_ID}-00f067aa0ba902b7-01` },
+      };
+      const consumer = createCallbackQueueConsumer(
+        {} as Parameters<typeof createCallbackQueueConsumer>[0],
+        {} as Parameters<typeof createCallbackQueueConsumer>[1]
+      );
+
+      await consumer({
+        messages: [{ body: job, attempts: 1, ack, retry }],
+      } as unknown as MessageBatch<unknown>);
+
+      expect(ack).toHaveBeenCalledTimes(1);
+      expect(retry).not.toHaveBeenCalled();
+      const headers = (mockFetch.mock.calls[0]![1] as RequestInit).headers as Record<
+        string,
+        string
+      >;
+      expect(headers.traceparent).toBeUndefined();
+      expect(headers.tracestate).toBeUndefined();
     });
   });
 

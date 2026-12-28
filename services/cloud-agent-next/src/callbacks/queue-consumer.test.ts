@@ -1,9 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Env } from '../types.js';
 import { signQueueMessage } from '../do-capability.js';
-import { CALLBACK_PROVENANCE_QUEUE, type CallbackJob } from './types.js';
+import { CALLBACK_PROVENANCE_QUEUE, CallbackJobSchema, type CallbackJob } from './types.js';
 import { CALLBACK_BATCH_CONCURRENCY, createCallbackQueueConsumer } from './queue-consumer.js';
 import type { DeliveryResult } from './delivery.js';
+import { logger } from '../logger.js';
+
+const TRACEPARENT = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
+const TRACESTATE = 'rojo=00f067aa0ba902b7';
 
 const { deliverCallbackJob } = vi.hoisted(() => ({ deliverCallbackJob: vi.fn() }));
 vi.mock('./delivery.js', () => ({ deliverCallbackJob }));
@@ -266,5 +271,125 @@ describe('createCallbackQueueConsumer', () => {
     const consumer = createCallbackQueueConsumer(env, ctx);
     await expect(consumer(makeBatch(messages))).rejects.toBeInstanceOf(AggregateError);
     expect(messages[1].ack).toHaveBeenCalledTimes(1);
+  });
+
+  it('forwards validated queued trace context and correlates retry logs with traceId', async () => {
+    const message = makeMessage('traced');
+    message.body = {
+      ...(message.body as CallbackJob),
+      trace_context: { traceparent: TRACEPARENT, tracestate: TRACESTATE },
+    };
+    deliverCallbackJob.mockResolvedValue({ type: 'retry', delaySeconds: 60 });
+    const withFields = vi.spyOn(logger, 'withFields');
+
+    await createCallbackQueueConsumer(env, ctx)(makeBatch([message]));
+
+    expect(deliverCallbackJob).toHaveBeenCalledWith(
+      expect.objectContaining({ url: 'https://callback.test/traced' }),
+      expect.objectContaining({ messageId: 'traced' }),
+      1,
+      expect.objectContaining({
+        traceContext: {
+          traceparent: TRACEPARENT,
+          tracestate: TRACESTATE,
+          traceId: TRACE_ID,
+        },
+      })
+    );
+    const fields = withFields.mock.calls.map(([logged]) => logged);
+    expect(fields).toContainEqual(
+      expect.objectContaining({ traceId: TRACE_ID, delaySeconds: 60, attempts: 1 })
+    );
+    withFields.mockRestore();
+  });
+
+  it('drops malformed queued trace context without dead-lettering or adding traceId logs', async () => {
+    const message = makeMessage('malformed-trace');
+    message.body = {
+      ...(message.body as CallbackJob),
+      trace_context: { traceparent: `ff-${TRACE_ID}-00f067aa0ba902b7-01` },
+    };
+    deliverCallbackJob.mockResolvedValue({ type: 'retry', delaySeconds: 60 });
+    const withFields = vi.spyOn(logger, 'withFields');
+
+    await createCallbackQueueConsumer(env, ctx)(makeBatch([message]));
+
+    expect(message.ack).not.toHaveBeenCalled();
+    expect(message.retry).toHaveBeenCalledWith({ delaySeconds: 60 });
+    expect(deliverCallbackJob).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      1,
+      expect.objectContaining({ traceContext: undefined })
+    );
+    const fields = withFields.mock.calls.map(([logged]) => logged);
+    expect(fields.some(logged => 'traceId' in logged)).toBe(false);
+    withFields.mockRestore();
+  });
+
+  it('verifies provenance over the raw job including trace_context', async () => {
+    const keyed = { CLOUD_AGENT_DO_CAPABILITY_KEY: 'k'.repeat(32) } as Env;
+    const job = {
+      ...makeJob('traced-signed'),
+      trace_context: { traceparent: TRACEPARENT },
+    };
+    const provenance = signQueueMessage(keyed, CALLBACK_PROVENANCE_QUEUE, job);
+    const accepted = { ...makeMessage('traced-signed'), body: { ...job, provenance } };
+    const tampered = {
+      ...makeMessage('traced-signed'),
+      body: { ...job, trace_context: { traceparent: TRACEPARENT + 'tampered' }, provenance },
+    };
+    deliverCallbackJob.mockResolvedValue({ type: 'success' } satisfies DeliveryResult);
+
+    await createCallbackQueueConsumer(keyed, ctx)(makeBatch([accepted, tampered]));
+
+    expect(accepted.ack).toHaveBeenCalledTimes(1);
+    expect(tampered.ack).not.toHaveBeenCalled();
+    expect(tampered.retry).toHaveBeenCalledTimes(1);
+    expect(deliverCallbackJob).toHaveBeenCalledTimes(1);
+    expect(deliverCallbackJob).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      1,
+      expect.objectContaining({
+        traceContext: { traceparent: TRACEPARENT, traceId: TRACE_ID },
+      })
+    );
+  });
+});
+
+describe('CallbackJobSchema trace_context', () => {
+  const base = makeJob('schema');
+
+  it('preserves valid trace_context fields', () => {
+    const parsed = CallbackJobSchema.parse({
+      ...base,
+      trace_context: { traceparent: TRACEPARENT, tracestate: TRACESTATE },
+    });
+    expect(parsed.trace_context).toEqual({ traceparent: TRACEPARENT, tracestate: TRACESTATE });
+  });
+
+  it('drops malformed traceparent without rejecting the job', () => {
+    const parsed = CallbackJobSchema.safeParse({
+      ...base,
+      trace_context: { traceparent: 'malformed', tracestate: TRACESTATE },
+    });
+    expect(parsed.success).toBe(true);
+    if (parsed.success) expect(parsed.data.trace_context).toBeUndefined();
+  });
+
+  it('drops malformed or oversized tracestate while preserving a valid traceparent', () => {
+    for (const tracestate of ['bad\r\ntrace', 'x'.repeat(513)]) {
+      const parsed = CallbackJobSchema.parse({
+        ...base,
+        trace_context: { traceparent: TRACEPARENT, tracestate },
+      });
+      expect(parsed.trace_context).toEqual({ traceparent: TRACEPARENT });
+    }
+  });
+
+  it('omits trace_context for untraced jobs', () => {
+    const parsed = CallbackJobSchema.parse(base);
+    expect(parsed).not.toHaveProperty('trace_context');
   });
 });

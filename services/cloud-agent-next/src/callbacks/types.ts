@@ -12,6 +12,11 @@ import {
   type SecurityCallbackAttempt,
 } from '@kilocode/worker-utils/security-callback-binding';
 import { z } from 'zod';
+import {
+  parseQueueTraceContext,
+  toQueueTraceCarrier,
+  type QueueTraceCarrier,
+} from '../../../../packages/ai-gateway-secure-proxy-contracts/src/trace';
 import { isCanonicalMessageId } from '../shared/message-id.js';
 
 export {
@@ -51,6 +56,8 @@ export type CallbackJob = {
   webhookAuth?: 'sts' | 'legacy';
   /** Server-owned routing context. Persisted once so queue retries reuse the same parent turn. */
   parentSession?: { userId: string; messageId: string };
+  /** Validated W3C trace carrier propagated across the callback queue hop. */
+  trace_context?: QueueTraceCarrier['trace_context'];
 };
 
 export const CallbackJobSchema: z.ZodType<CallbackJob> = z
@@ -65,6 +72,10 @@ export const CallbackJobSchema: z.ZodType<CallbackJob> = z
         messageId: z.string().refine(isCanonicalMessageId),
       })
       .passthrough()
+      .optional(),
+    trace_context: z
+      .unknown()
+      .transform(raw => toQueueTraceCarrier(parseQueueTraceContext(raw)).trace_context)
       .optional(),
   })
   .refine(job => !isWorkspaceCallbackTargetUrl(job.target.url) || job.parentSession !== undefined, {

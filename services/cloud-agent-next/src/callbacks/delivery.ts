@@ -19,6 +19,12 @@ import type {
 } from './types.js';
 import { logger } from '../logger.js';
 import { callbackAuth, type CallbackSenderAuthEnv } from './callback-auth.js';
+import {
+  parseQueueTraceContext,
+  traceHeaders,
+  traceLogFields,
+  type TraceContext,
+} from '../../../../packages/ai-gateway-secure-proxy-contracts/src/trace';
 
 /** Initial callback delivery plus configured Queue redeliveries. Keep wrangler consumer max_retries in sync. */
 export const CALLBACK_DELIVERY_MAX_ATTEMPTS = 5;
@@ -91,13 +97,22 @@ async function deliverToTarget(
   target: CallbackTarget,
   payload: ExecutionCallbackPayload,
   headers: Record<string, string>,
-  attempts: number
+  attempts: number,
+  traceContext?: TraceContext
 ): Promise<TargetResult> {
   try {
+    const requestHeaders: Record<string, string> = { ...headers };
+    if (traceContext) {
+      for (const key of Object.keys(requestHeaders)) {
+        const name = key.toLowerCase();
+        if (name === 'traceparent' || name === 'tracestate') delete requestHeaders[key];
+      }
+      Object.assign(requestHeaders, traceHeaders(traceContext));
+    }
     const requestInit: RequestInit = {
       method: 'POST',
       headers: {
-        ...headers,
+        ...requestHeaders,
         // The receiver cannot know the queue's retry policy, so every delivery
         // says which attempt it is and how many the sender allows. A refusal
         // the receiver can retry is then distinguishable from the last one.
@@ -129,6 +144,7 @@ async function deliverToTarget(
         status: response.status,
         ok: response.ok,
         ...(movedTo === undefined ? {} : { redirectOrigin: movedTo }),
+        ...traceLogFields(traceContext),
       })
       .info('Callback HTTP response received');
 
@@ -146,6 +162,7 @@ async function deliverToTarget(
         kiloSessionId: payload.kiloSessionId,
         messageId: payload.messageId,
         error: err instanceof Error ? err.message : 'Unknown error',
+        ...traceLogFields(traceContext),
       })
       .error('Callback delivery failed');
     return { ok: false, error: err instanceof Error ? err.message : 'Unknown error' };
@@ -155,7 +172,8 @@ async function deliverToTarget(
 async function deliverSecurityCallback(
   target: CallbackTarget,
   payload: ExecutionCallbackPayload,
-  env: CallbackSenderAuthEnv
+  env: CallbackSenderAuthEnv,
+  traceContext?: TraceContext
 ): Promise<TargetResult> {
   if (target.url !== SECURITY_CALLBACK_BINDING_TARGET || target.headers !== undefined) {
     return { ok: false, status: 400, error: 'Invalid security callback binding target' };
@@ -172,7 +190,7 @@ async function deliverSecurityCallback(
     const response = await env.SECURITY_AUTO_ANALYSIS.fetch(
       new Request(`https://security-auto-analysis${SECURITY_CALLBACK_BINDING_PATH}`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...traceHeaders(traceContext) },
         body: JSON.stringify(body),
         redirect: 'manual',
         signal: AbortSignal.timeout(DELIVERY_TIMEOUT_MS),
@@ -190,6 +208,7 @@ async function deliverSecurityCallback(
         status,
         callbackKind: attempt.data.kind,
         outcome,
+        ...traceLogFields(traceContext),
       })
       .info('Security callback binding response received');
     return { ok: status === 202 || status === 409, status };
@@ -201,6 +220,7 @@ async function deliverSecurityCallback(
         messageId: payload.messageId,
         callbackKind: attempt.data.kind,
         errorName: err instanceof Error ? err.name : 'unknown',
+        ...traceLogFields(traceContext),
       })
       .error('Security callback binding failed');
     return { ok: false, error: 'Security callback binding failed' };
@@ -220,11 +240,13 @@ export async function deliverCallbackJob(
     env: CallbackSenderAuthEnv;
     ctx?: ServiceTokensExecutionContext;
     webhookAuth?: CallbackJob['webhookAuth'];
+    traceContext?: TraceContext;
   }
 ): Promise<DeliveryResult> {
+  const traceContext = parseQueueTraceContext(sender.traceContext);
   if (target.url === SECURITY_CALLBACK_BINDING_TARGET || target.securityCallback !== undefined) {
-    const result = await deliverSecurityCallback(target, payload, sender.env);
-    return classifyCallbackDelivery(result, payload, attempts);
+    const result = await deliverSecurityCallback(target, payload, sender.env, traceContext);
+    return classifyCallbackDelivery(result, payload, attempts, traceContext);
   }
   const auth = await callbackAuth(sender.env, target, sender.ctx, sender.webhookAuth);
   if (auth.kind === 'unavailable') {
@@ -235,6 +257,7 @@ export async function deliverCallbackJob(
         messageId: payload.messageId,
         credentialReason: auth.reason,
         ...(auth.deniedReason === undefined ? {} : { deniedReason: auth.deniedReason }),
+        ...traceLogFields(traceContext),
       })
       .error('Callback delivery has no credential');
     if (auth.terminal === true) {
@@ -243,21 +266,23 @@ export async function deliverCallbackJob(
     return classifyCallbackDelivery(
       { ok: false, error: `callback credential unavailable: ${auth.reason}` },
       payload,
-      attempts
+      attempts,
+      traceContext
     );
   }
   if (auth.kind === 'headers' && auth.legacyWebhook) {
     console.log('webhook_execution_callback_legacy_send');
   }
-  const result = await deliverToTarget(target, payload, auth.headers, attempts);
+  const result = await deliverToTarget(target, payload, auth.headers, attempts, traceContext);
 
-  return classifyCallbackDelivery(result, payload, attempts);
+  return classifyCallbackDelivery(result, payload, attempts, traceContext);
 }
 
 export function classifyCallbackDelivery(
   result: TargetResult,
   payload: CallbackDeliveryIdentity,
-  attempts: number
+  attempts: number,
+  traceContext?: TraceContext
 ): DeliveryResult {
   if (result.ok) {
     return { type: 'success' };
@@ -276,6 +301,7 @@ export function classifyCallbackDelivery(
         resultType: 'retry',
         status: result.status,
         delaySeconds,
+        ...traceLogFields(traceContext),
       })
       .warn('Callback delivery classified');
     return { type: 'retry', delaySeconds };
@@ -290,6 +316,7 @@ export function classifyCallbackDelivery(
       attempts,
       resultType: retryable ? 'dead_letter' : 'failed',
       status: result.status,
+      ...traceLogFields(traceContext),
     })
     .error('Callback delivery classified');
   return {

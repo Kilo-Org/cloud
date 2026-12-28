@@ -10,6 +10,9 @@ import type { ExecutionCallbackPayload } from './types.js';
 
 const PROOF = '0b7e4c1a-2d3f-4a5b-8c6d-7e8f9a0b1c2d';
 const ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+const TRACEPARENT = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
+const TRACESTATE = 'rojo=00f067aa0ba902b7';
 const payload: ExecutionCallbackPayload = {
   sessionId: 'session-1',
   cloudAgentSessionId: 'session-1',
@@ -194,6 +197,65 @@ describe.each(['analysis', 'remediation'] as const)('%s callback transport', kin
       expect(JSON.stringify(withFields.mock.calls)).not.toContain(PROOF);
     }
   );
+
+  it('propagates validated trace headers and traceId on binding requests without leaking the proof', async () => {
+    const fetch = vi.fn();
+    vi.stubGlobal('fetch', fetch);
+    const log = vi.spyOn(logger, 'withFields');
+    const bindingFetch = vi.fn(async (_request: Request) => new Response(null, { status: 202 }));
+    const prepared = CallbackTargetSchema.parse(JSON.parse(JSON.stringify(target)));
+
+    const result = await deliverCallbackJob(
+      prepared,
+      { ...payload, messageId: 'msg-security-trace' },
+      1,
+      {
+        env: { SECURITY_AUTO_ANALYSIS: { fetch: bindingFetch } },
+        traceContext: {
+          traceparent: TRACEPARENT,
+          tracestate: TRACESTATE,
+          traceId: TRACE_ID,
+        },
+      }
+    );
+
+    expect(result).toEqual({ type: 'success' });
+    expect(bindingFetch).toHaveBeenCalledOnce();
+    const request = bindingFetch.mock.calls[0]![0];
+    expect(request.headers.get('traceparent')).toBe(TRACEPARENT);
+    expect(request.headers.get('tracestate')).toBe(TRACESTATE);
+    expect(request.headers.get('content-type')).toBe('application/json');
+    expect(request.redirect).toBe('manual');
+    expect(JSON.stringify([...request.headers])).not.toContain(PROOF);
+    expect(log.mock.calls.map(([logged]) => logged)).toContainEqual(
+      expect.objectContaining({
+        traceId: TRACE_ID,
+        messageId: 'msg-security-trace',
+        status: 202,
+        outcome: 'accepted',
+      })
+    );
+    expect(JSON.stringify(log.mock.calls)).not.toContain(PROOF);
+  });
+
+  it('drops malformed direct trace context on binding requests', async () => {
+    vi.stubGlobal('fetch', vi.fn());
+    const bindingFetch = vi.fn(async (_request: Request) => new Response(null, { status: 202 }));
+    const prepared = CallbackTargetSchema.parse(JSON.parse(JSON.stringify(target)));
+
+    await deliverCallbackJob(prepared, payload, 1, {
+      env: { SECURITY_AUTO_ANALYSIS: { fetch: bindingFetch } },
+      traceContext: {
+        traceparent: `ff-${TRACE_ID}-00f067aa0ba902b7-01`,
+        tracestate: 'bad\r\ntrace',
+        traceId: TRACE_ID,
+      },
+    });
+
+    const request = bindingFetch.mock.calls[0]![0];
+    expect(request.headers.has('traceparent')).toBe(false);
+    expect(request.headers.has('tracestate')).toBe(false);
+  });
 
   it('does not send a typed target when the service binding is missing', async () => {
     const fetch = vi.fn();

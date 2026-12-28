@@ -6,6 +6,10 @@ import {
   type CallbackQueueJob,
 } from './types.js';
 import { deliverCallbackJob } from './delivery.js';
+import {
+  parseQueueTraceContext,
+  traceLogFields,
+} from '../../../../packages/ai-gateway-secure-proxy-contracts/src/trace';
 import { verifyQueueMessage } from '../do-capability.js';
 import { logger } from '../logger.js';
 import {
@@ -80,6 +84,7 @@ async function processMessage(
     return;
   }
   const interaction = 'type' in job;
+  const traceContext = interaction ? undefined : parseQueueTraceContext(job.trace_context);
   const identity = interaction
     ? { cloudAgentSessionId: job.payload.cloudAgentSessionId, questionId: job.payload.question.id }
     : {
@@ -99,6 +104,7 @@ async function processMessage(
               env,
               ctx,
               webhookAuth: job.webhookAuth,
+              traceContext,
             });
 
   switch (result.type) {
@@ -113,6 +119,7 @@ async function processMessage(
           ...identity,
           attempts: message.attempts,
           delaySeconds: result.delaySeconds,
+          ...traceLogFields(traceContext),
         })
         .warn('Callback queue message scheduled for retry');
       break;
@@ -124,6 +131,7 @@ async function processMessage(
             ...identity,
             attempts: message.attempts,
             deadLetter: true,
+            ...traceLogFields(traceContext),
           })
           .error(`Callback delivery exhausted retries: ${result.error}`);
         message.retry();
@@ -133,6 +141,7 @@ async function processMessage(
         .withFields({
           ...identity,
           attempts: message.attempts,
+          ...traceLogFields(traceContext),
         })
         .error(`Callback delivery failed permanently: ${result.error}`);
       message.ack();

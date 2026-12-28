@@ -7007,6 +7007,47 @@ test('the detector steps select exactly the full inventory in the full mode', ()
   }
 });
 
+const PENDING_MODULES = [{ path: 'scripts/ci/full-verdict.mjs', pr: 24853 }];
+
+test('local reusable workflow references use the ./.github/workflows form', () => {
+  const directory = new URL('../.github/workflows/', import.meta.url);
+  for (const file of readdirSync(directory).filter(entry => /\.ya?ml$/.test(entry))) {
+    const text = readFileSync(new URL(file, directory), 'utf8');
+    assert.doesNotMatch(text, /uses:\s*\$\/\.github\/workflows\//, file);
+    const doc = loadWorkflow(text);
+    for (const [name, job] of Object.entries(doc.jobs ?? {})) {
+      if (typeof job.uses !== 'string') continue;
+      if (job.uses.includes('.github/workflows/') && !job.uses.includes('@')) {
+        assert.ok(
+          job.uses.startsWith('./.github/workflows/'),
+          `${file}:${name} uses ${job.uses}`
+        );
+      }
+    }
+  }
+});
+
+test('modules a job runs exist, or are pending with their pull request', () => {
+  for (const { path, pr } of PENDING_MODULES) {
+    assert.equal(
+      existsSync(new URL(`../${path}`, import.meta.url)),
+      false,
+      `${path} has landed (PR #${pr}); empty PENDING_MODULES`
+    );
+  }
+  const pending = new Set(PENDING_MODULES.map(entry => entry.path));
+  for (const [name, job] of Object.entries(ciJobs)) {
+    for (const step of job.steps ?? []) {
+      for (const match of (step.run ?? '').matchAll(/node (scripts\/[a-z0-9/._-]+\.mjs)/g)) {
+        assert.ok(
+          pending.has(match[1]) || existsSync(new URL(`../${match[1]}`, import.meta.url)),
+          `${name} runs ${match[1]}, which is neither present nor pending`
+        );
+      }
+    }
+  }
+});
+
 const isInfraStep = step =>
   step.name === 'Fast warm checkout' ||
   (step.uses ?? '').includes('checkout@') ||

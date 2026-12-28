@@ -38,6 +38,17 @@ test('the --full command line keeps the real base and its validity', () => {
   assert.equal(invalid.full, true);
   assert.equal(invalid.base, '0'.repeat(40));
   assert.equal(invalid.base_valid, false);
+  const afterBase = JSON.parse(
+    execFileSync(process.execPath, [script, head, '--full'], { encoding: 'utf8' })
+  );
+  assert.equal(afterBase.full, true, '--full is accepted after the base argument');
+  assert.equal(afterBase.base, head);
+  assert.equal(afterBase.base_valid, true);
+  const mutable = JSON.parse(
+    execFileSync(process.execPath, [script, '--full', 'HEAD'], { encoding: 'utf8' })
+  );
+  assert.equal(mutable.base, 'HEAD');
+  assert.equal(mutable.base_valid, false, 'a non-SHA revision is never a valid pinned base');
 });
 
 test('fullSelection selects every workspace and keeps the real base', () => {

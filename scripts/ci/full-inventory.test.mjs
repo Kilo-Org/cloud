@@ -73,6 +73,11 @@ test('deploy gate parser treats OFF as off and rejects SHADOW', () => {
   assert.throws(() => resolveDeployGateMode('SHADOW'), /is invalid/);
 });
 
+test('deploy gate parser rejects an untrimmed value the workflow would not match', () => {
+  assert.throws(() => resolveDeployGateMode(' enforce '), /is invalid/);
+  assert.throws(() => resolveDeployGateMode('shadow '), /is invalid/);
+});
+
 test('off produces no record', () => {
   const writes = [];
   const result = runFullInventory({

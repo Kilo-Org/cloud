@@ -14,7 +14,13 @@ import { FULL_WEB_SHARDS, evaluateFilters, loadFilters } from './match-path-filt
 export const DEPLOY_GATE_VALUES = ['off', 'shadow', 'enforce', 'hold'];
 
 export function resolveDeployGateMode(value) {
-  const mode = (value ?? '').trim();
+  const raw = value ?? '';
+  const mode = raw.trim();
+  if (raw !== mode) {
+    throw new Error(
+      `CI_DEPLOY_GATE=${JSON.stringify(raw)} is invalid; expected one of ${DEPLOY_GATE_VALUES.join(', ')}`
+    );
+  }
   if (mode === '' || mode.toLowerCase() === 'off') return 'off';
   if (DEPLOY_GATE_VALUES.includes(mode)) return mode;
   throw new Error(

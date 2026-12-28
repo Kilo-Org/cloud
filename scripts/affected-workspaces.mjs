@@ -1857,10 +1857,10 @@ function printPackageGroup() {
 
 if (import.meta.main) {
   const args = process.argv.slice(2);
-  if (args[0] === '--full') {
-    const base = args[1] ?? '';
+  if (args[0] !== '--groups' && args[0] !== '--package-group' && args.includes('--full')) {
+    const base = args.filter(arg => arg !== '--full' && arg !== '--worktree')[0] ?? '';
     let baseValid = false;
-    if (base) {
+    if (/^[0-9a-f]{40}$/.test(base)) {
       try {
         execFileSync('git', ['cat-file', '-e', `${base}^{commit}`], { stdio: 'ignore' });
         baseValid = true;

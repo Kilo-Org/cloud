@@ -85,7 +85,8 @@ let unstableReadConfig;
 try {
   const require = createRequire(join(repoRoot, 'services/usage-ingest/package.json'));
   unstableReadConfig = require('wrangler').unstable_readConfig;
-} catch {
+} catch (error) {
+  if (!['MODULE_NOT_FOUND', 'ERR_MODULE_NOT_FOUND'].includes(error.code)) throw error;
   unstableReadConfig = undefined;
 }
 test('effective hosts match Wrangler parser once', { skip: !unstableReadConfig }, () => {
@@ -100,6 +101,7 @@ test('effective hosts match Wrangler parser once', { skip: !unstableReadConfig }
         { config: join(repoRoot, file), env: environment },
         { hideWarnings: true }
       );
+      assert.equal(parsed.targetEnvironment, environment);
       for (const entry of effectiveRoutes(parsed)) {
         const pattern = typeof entry === 'string' ? entry : entry.pattern;
         const host = normalizeHost(pattern);

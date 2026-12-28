@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Fail when two Workers claim the same or overlapping host in services/*/wrangler.jsonc.
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { effectiveRoutes } from '../deploy-bundle.mjs';
 import { jsoncToJson } from '../jsonc.mjs';
@@ -18,11 +18,10 @@ const overlaps = (left, right) =>
   left === right ||
   new RegExp(`^${escapeHost(left)}$`).test(right) ||
   new RegExp(`^${escapeHost(right)}$`).test(left);
-const routesFor = (config, environment) => {
+const routesFor = (config, block, environment) => {
   if (!environment) return effectiveRoutes(config);
-  const block = config.env?.[environment] ?? {};
-  const route = block.route ?? config.route;
-  const routes = block.routes ?? config.routes;
+  const route = block?.route ?? config.route;
+  const routes = block?.routes ?? config.routes;
   return effectiveRoutes({ route, routes });
 };
 export function checkWorkerRouting(repoRoot = REPO_ROOT) {
@@ -34,12 +33,11 @@ export function checkWorkerRouting(repoRoot = REPO_ROOT) {
   const claims = [];
   for (const file of files) {
     const config = JSON.parse(jsoncToJson(readFileSync(join(repoRoot, file), 'utf8')));
-    for (const environment of [undefined, ...Object.keys(config.env ?? {}).sort()]) {
-      const routes = routesFor(config, environment);
+    const envs = Object.entries(config.env ?? {});
+    for (const [environment, block] of [[undefined, config], ...envs]) {
+      const routes = routesFor(config, block, environment);
       if (routes.length === 0) continue;
-      const worker = environment
-        ? (config.env?.[environment]?.name ?? `${config.name}-${environment}`)
-        : config.name;
+      const worker = environment ? (block?.name ?? `${config.name}-${environment}`) : config.name;
       for (const entry of routes) {
         const host = normalizeHost(typeof entry === 'string' ? entry : entry?.pattern);
         if (!host) continue;
@@ -63,7 +61,10 @@ export function checkWorkerRouting(repoRoot = REPO_ROOT) {
   }
   return claims;
 }
-if (import.meta.main) {
+const isMain =
+  Boolean(process.argv[1]) &&
+  realpathSync(fileURLToPath(import.meta.url)) === realpathSync(resolve(process.argv[1]));
+if (isMain) {
   try {
     checkWorkerRouting();
     process.stdout.write('Worker routing hosts are unambiguous.\n');

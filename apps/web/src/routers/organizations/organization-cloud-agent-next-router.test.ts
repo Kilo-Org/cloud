@@ -5106,3 +5106,19 @@ describe('organizationCloudAgentNextRouter hosted workspace procedures', () => {
     );
   });
 });
+
+describe('organizationCloudAgentNextRouter cloud agent session id validation', () => {
+  const user = { id: 'oauth/org-session-id-validation', is_admin: false } as User;
+
+  it.each(['getAgentBoard', 'getBackgroundActivity'] as const)(
+    'rejects a malformed workspace session id on %s',
+    async procedure => {
+      await expect(
+        createCaller({ user })[procedure]({
+          organizationId: ORGANIZATION_ID,
+          cloudAgentSessionId: 'workspace_not-a-uuid',
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    }
+  );
+});

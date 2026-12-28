@@ -3196,6 +3196,16 @@ describe('cli-sessions-v2-router', () => {
       ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
     });
 
+    it('getByCloudAgentSessionId accepts a stored cloud_agent_session_id of 256 characters', async () => {
+      const caller = await createCallerForUser(regularUser.id);
+
+      await expect(
+        caller.cliSessionsV2.getByCloudAgentSessionId({
+          cloud_agent_session_id: 'a'.repeat(256),
+        })
+      ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    });
+
     it('getSessionMessages rejects an organization session before fetching messages after its creator loses membership', async () => {
       const fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValue(
         new Response(JSON.stringify({ info: {}, messages: [] }), {

@@ -7,6 +7,7 @@ import { TRPCError } from '@trpc/server';
 import { isValidGitUrl, sanitizeGitUrl } from '@kilocode/worker-utils/git-url';
 import {
   DEFAULT_SESSION_SORT,
+  storedCloudAgentSessionIdSchema,
   timestampSessionSortBySchema,
 } from '@kilocode/session-ingest-contracts';
 import {
@@ -111,7 +112,7 @@ const organizationIdField = z.uuid().nullable().optional();
 
 const sessionIdField = z.uuid();
 
-const cloudAgentSessionIdField = z.string().min(1).max(255);
+const cloudAgentSessionIdField = storedCloudAgentSessionIdSchema;
 
 // Portable flag-free patterns shared verbatim by Zod and the generated MCP JSON Schema:
 // valid Gregorian UTC ISO 8601 datetime excluding year 0000 (which PostgreSQL rejects on

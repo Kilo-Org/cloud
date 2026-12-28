@@ -4157,3 +4157,16 @@ describe('cloudAgentNextRouter hosted workspace procedures', () => {
     expect(mod.cloudAgentNextRouter._def.procedures).toHaveProperty('getHostedTurnResult');
   });
 });
+
+describe('cloudAgentNextRouter cloud agent session id validation', () => {
+  const user = { id: 'user-session-id-validation', is_admin: false } as User;
+
+  it.each(['getAgentBoard', 'getBackgroundActivity'] as const)(
+    'rejects a malformed workspace session id on %s',
+    async procedure => {
+      await expect(
+        createCaller({ user })[procedure]({ cloudAgentSessionId: 'workspace_not-a-uuid' })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    }
+  );
+});

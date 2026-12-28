@@ -3600,6 +3600,16 @@ describe('cli-sessions-router', () => {
       ).rejects.toThrow('No kilo session found for this cloud-agent session');
     });
 
+    it('accepts a stored cloud_agent_session_id of 256 characters', async () => {
+      const caller = await createCallerForUser(regularUser.id);
+
+      await expect(
+        caller.cliSessions.getByCloudAgentSessionId({
+          cloud_agent_session_id: 'a'.repeat(256),
+        })
+      ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    });
+
     it('should return NOT_FOUND when session with cloud_agent_session_id belongs to a different user', async () => {
       const caller = await createCallerForUser(otherUser.id);
 

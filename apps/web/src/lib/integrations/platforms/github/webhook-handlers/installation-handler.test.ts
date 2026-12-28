@@ -394,6 +394,45 @@ describe('handleInstallationCreated', () => {
     expect(mockBindCanonical).not.toHaveBeenCalled();
   });
 
+  it('does not complete a pending request when a different user approved the installation', async () => {
+    selectResults = [
+      [],
+      [
+        {
+          ...orgIntegration,
+          id: 'pi_pending',
+          metadata: {},
+          platform_account_id: '11',
+          platform_requester_account_id: '22',
+        },
+      ],
+      [],
+    ];
+
+    const response = await handleInstallationCreated(
+      {
+        action: 'created',
+        installation: {
+          id: 98765,
+          account: { id: 11, login: 'acme' },
+          repository_selection: 'all',
+          events: [],
+          created_at: '2026-09-07T00:00:00Z',
+          permissions: {},
+        },
+        requester: { id: 22, login: 'requester' },
+        sender: { id: 33, login: 'admin' },
+      },
+      'standard'
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ message: 'Installation recorded' });
+    expect(mockAutoCompleteInstallation).not.toHaveBeenCalled();
+    expect(mockBindCanonical).not.toHaveBeenCalled();
+    expect(mockFetchGitHubRepositories).not.toHaveBeenCalled();
+  });
+
   it('leaves the pending request pending when the delivery carries no GitHub identity', async () => {
     selectResults = [[]];
 

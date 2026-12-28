@@ -5264,7 +5264,9 @@
       "largeSandbox": "Velik peskovnik",
       "earlierActivity": "Prejšnja dejavnost",
       "now": "zdaj",
-      "loadFailed": "Stroškov računskih virov ni bilo mogoče naložiti."
+      "loadFailed": "Stroškov računskih virov ni bilo mogoče naložiti.",
+      "noCharge": "Brez stroškov",
+      "additionalUncharged": "Dodatni računski viri so se izvajali brezplačno."
     },
     "preview": {
       "title": "Odpri predogled",

@@ -5170,7 +5170,9 @@
       "largeSandbox": "Sandbox grande",
       "earlierActivity": "Actividad anterior",
       "now": "ahora",
-      "loadFailed": "No se pudieron cargar los cargos por cómputo."
+      "loadFailed": "No se pudieron cargar los cargos por cómputo.",
+      "noCharge": "Sin cargo",
+      "additionalUncharged": "El cómputo adicional se ejecutó sin cargo."
     },
     "preview": {
       "title": "Abrir vista previa",

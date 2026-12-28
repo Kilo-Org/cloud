@@ -5076,7 +5076,9 @@
       "largeSandbox": "Sandbox i madh",
       "earlierActivity": "Aktiviteti i mëparshëm",
       "now": "tani",
-      "loadFailed": "Kostot e Compute nuk mund të ngarkoheshin."
+      "loadFailed": "Kostot e Compute nuk mund të ngarkoheshin.",
+      "noCharge": "Pa tarifë",
+      "additionalUncharged": "Compute shtesë u ekzekutua pa tarifë."
     },
     "preview": {
       "title": "Hap pamjen paraprake",

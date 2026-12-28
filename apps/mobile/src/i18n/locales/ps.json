@@ -5076,7 +5076,9 @@
       "largeSandbox": "لوی سینډ بکس",
       "earlierActivity": "پخوانی فعالیت",
       "now": "اوس",
-      "loadFailed": "د کمپیوټ لګښتونه بار نه شول."
+      "loadFailed": "د کمپیوټ لګښتونه بار نه شول.",
+      "noCharge": "هیڅ لګښت نشته",
+      "additionalUncharged": "اضافي کمپیوټ بې لګښت وچلېده."
     },
     "preview": {
       "title": "مخکتنه پرانیزئ",

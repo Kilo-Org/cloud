@@ -5076,7 +5076,9 @@
       "largeSandbox": "Stor sandlåda",
       "earlierActivity": "Tidigare aktivitet",
       "now": "nu",
-      "loadFailed": "Compute-avgifterna kunde inte läsas in."
+      "loadFailed": "Compute-avgifterna kunde inte läsas in.",
+      "noCharge": "Ingen kostnad",
+      "additionalUncharged": "Ytterligare Compute kördes utan kostnad."
     },
     "preview": {
       "title": "Öppna förhandsvisning",

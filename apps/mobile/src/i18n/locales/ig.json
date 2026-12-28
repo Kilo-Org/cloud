@@ -4994,7 +4994,9 @@
       "largeSandbox": "Sandbox buru ibu",
       "earlierActivity": "Ihe omume gara aga",
       "now": "ugbu a",
-      "loadFailed": "Enweghị ike ibudata ụgwọ Compute."
+      "loadFailed": "Enweghị ike ibudata ụgwọ Compute.",
+      "noCharge": "Enweghị ụgwọ",
+      "additionalUncharged": "Compute agbakwunyere gbara n'enweghị ụgwọ."
     },
     "preview": {
       "title": "Mepee nlele mbụ",

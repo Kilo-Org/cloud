@@ -5076,7 +5076,9 @@
       "largeSandbox": "Голем sandbox",
       "earlierActivity": "Претходна активност",
       "now": "сега",
-      "loadFailed": "Трошоците за Compute не можеа да се вчитаат."
+      "loadFailed": "Трошоците за Compute не можеа да се вчитаат.",
+      "noCharge": "Без наплата",
+      "additionalUncharged": "Дополнителниот Compute се изврши без наплата."
     },
     "preview": {
       "title": "Отвори преглед",

@@ -5264,7 +5264,9 @@
       "largeSandbox": "Sandbox grande",
       "earlierActivity": "Atividade anterior",
       "now": "agora",
-      "loadFailed": "Não foi possível carregar os custos de computação."
+      "loadFailed": "Não foi possível carregar os custos de computação.",
+      "noCharge": "Sem custos",
+      "additionalUncharged": "Computação adicional executada sem custos."
     },
     "preview": {
       "title": "Abrir pré-visualização",

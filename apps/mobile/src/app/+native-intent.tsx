@@ -322,6 +322,12 @@ export function redirectSystemPath({
       }
       return `/(auth)/compute-charges-fixture${query ? `?${query}` : ''}`;
     }
+    // Dev-only session compute states (`kiloapp:///dev/session-compute-fixture?state=no-usage`,
+    // plus `no-charge`, `charged`, `charged-with-uncharged` and `error`): the
+    // fixture renders each fixed state without a backend.
+    const sessionCompute = /(?:^|\/)dev\/session-compute-fixture(\?.*)?$/.exec(path);
+    // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
+    if (sessionCompute) return `/(auth)/session-compute-fixture${sessionCompute[1] ?? ''}`;
     // Dev-only subagent callback card states
     // (`kiloapp:///dev/child-session-callback-fixture/<state>`): the fixture
     // renders the completed, failed, or interrupted card without a backend.

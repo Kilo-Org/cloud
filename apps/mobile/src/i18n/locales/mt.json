@@ -5358,7 +5358,9 @@
       "largeSandbox": "Sandbox kbir",
       "earlierActivity": "Attività preċedenti",
       "now": "issa",
-      "loadFailed": "L-ispejjeż tal-Compute ma setgħux jitgħabbew."
+      "loadFailed": "L-ispejjeż tal-Compute ma setgħux jitgħabbew.",
+      "noCharge": "L-ebda ħlas",
+      "additionalUncharged": "Compute addizzjonali ġie esegwit mingħajr ħlas."
     },
     "preview": {
       "title": "Iftaħ il-preview",

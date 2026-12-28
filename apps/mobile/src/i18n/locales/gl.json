@@ -5076,7 +5076,9 @@
       "largeSandbox": "Sandbox grande",
       "earlierActivity": "Actividade anterior",
       "now": "agora",
-      "loadFailed": "Non se puideron cargar os cargos de Compute."
+      "loadFailed": "Non se puideron cargar os cargos de Compute.",
+      "noCharge": "Sen cargo",
+      "additionalUncharged": "A computación adicional executouse sen cargo."
     },
     "preview": {
       "title": "Abrir vista previa",

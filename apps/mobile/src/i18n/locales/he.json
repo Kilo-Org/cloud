@@ -5170,7 +5170,9 @@
       "largeSandbox": "ארגז חול גדול",
       "earlierActivity": "פעילות קודמת",
       "now": "עכשיו",
-      "loadFailed": "לא ניתן היה לטעון את חיובי המחשוב."
+      "loadFailed": "לא ניתן היה לטעון את חיובי המחשוב.",
+      "noCharge": "ללא חיוב",
+      "additionalUncharged": "מחשוב נוסף הופעל ללא חיוב."
     },
     "preview": {
       "title": "פתיחת תצוגה מקדימה",

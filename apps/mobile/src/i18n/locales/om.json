@@ -5076,7 +5076,9 @@
       "largeSandbox": "Saandiboksii guddaa",
       "earlierActivity": "Sochii duraanii",
       "now": "amma",
-      "loadFailed": "Kaffaltiiwwan Compute fe'amuu hin dandeenye."
+      "loadFailed": "Kaffaltiiwwan Compute fe'amuu hin dandeenye.",
+      "noCharge": "Kaffaltiin hin jiru",
+      "additionalUncharged": "Compute dabalataa kaffaltii malee hojjete."
     },
     "preview": {
       "title": "Agarsiisa dursaa bani",

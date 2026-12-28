@@ -5264,7 +5264,9 @@
       "largeSandbox": "Sandbox grande",
       "earlierActivity": "Atividade anterior",
       "now": "agora",
-      "loadFailed": "Não foi possível carregar as cobranças de Compute."
+      "loadFailed": "Não foi possível carregar as cobranças de Compute.",
+      "noCharge": "Sem cobrança",
+      "additionalUncharged": "Compute adicional executado sem cobrança."
     },
     "preview": {
       "title": "Abrir pré-visualização",

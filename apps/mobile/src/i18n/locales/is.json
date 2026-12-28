@@ -5076,7 +5076,9 @@
       "largeSandbox": "Stór sandkassi",
       "earlierActivity": "Fyrri virkni",
       "now": "núna",
-      "loadFailed": "Ekki tókst að hlaða gjöldum fyrir reikniafl."
+      "loadFailed": "Ekki tókst að hlaða gjöldum fyrir reikniafl.",
+      "noCharge": "Engin gjöld",
+      "additionalUncharged": "Viðbótarreikniafl keyrði án gjalda."
     },
     "preview": {
       "title": "Opna forskoðun",

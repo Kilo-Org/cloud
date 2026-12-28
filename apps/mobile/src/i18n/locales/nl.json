@@ -5076,7 +5076,9 @@
       "largeSandbox": "Grote sandbox",
       "earlierActivity": "Eerdere activiteit",
       "now": "nu",
-      "loadFailed": "Compute-kosten konden niet worden geladen."
+      "loadFailed": "Compute-kosten konden niet worden geladen.",
+      "noCharge": "Geen kosten",
+      "additionalUncharged": "Aanvullende compute is zonder kosten uitgevoerd."
     },
     "preview": {
       "title": "Preview openen",

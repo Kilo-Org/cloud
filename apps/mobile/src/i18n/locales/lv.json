@@ -5170,7 +5170,9 @@
       "largeSandbox": "Liela smilškaste",
       "earlierActivity": "Iepriekšējās darbības",
       "now": "tagad",
-      "loadFailed": "Neizdevās ielādēt maksu par skaitļošanas resursiem."
+      "loadFailed": "Neizdevās ielādēt maksu par skaitļošanas resursiem.",
+      "noCharge": "Bez maksas",
+      "additionalUncharged": "Papildu skaitļošana darbojās bez maksas."
     },
     "preview": {
       "title": "Atvērt priekšskatījumu",

@@ -5076,7 +5076,9 @@
       "largeSandbox": "Stor sandkasse",
       "earlierActivity": "Tidligere aktivitet",
       "now": "nå",
-      "loadFailed": "Kunne ikke laste inn Compute-kostnader."
+      "loadFailed": "Kunne ikke laste inn Compute-kostnader.",
+      "noCharge": "Ingen kostnad",
+      "additionalUncharged": "Ekstra Compute ble kjørt uten kostnad."
     },
     "preview": {
       "title": "Åpne forhåndsvisning",

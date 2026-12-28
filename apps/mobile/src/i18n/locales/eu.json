@@ -5076,7 +5076,9 @@
       "largeSandbox": "Sandbox handia",
       "earlierActivity": "Lehenagoko jarduera",
       "now": "orain",
-      "loadFailed": "Ezin izan dira Compute-kobrantzak kargatu."
+      "loadFailed": "Ezin izan dira Compute-kobrantzak kargatu.",
+      "noCharge": "Kobrantzarik ez",
+      "additionalUncharged": "Konputazio gehigarria kobrantzarik gabe exekutatu da."
     },
     "preview": {
       "title": "Ireki aurrebista",

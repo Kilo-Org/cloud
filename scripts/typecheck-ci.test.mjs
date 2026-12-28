@@ -7689,6 +7689,8 @@ test('Blacksmith executes the base step order for every job on hit and miss', ()
         'Restore compiler plugins',
         'Restore or build tRPC declarations',
         'Typecheck and lint (trpc)',
+        'tRPC typecheck verified',
+        'tRPC lint verified',
         'Write typecheck check cache marker',
         'Save typecheck check cache',
         'Write lint check cache marker',

@@ -20,7 +20,7 @@ describe('AvatarFallback', () => {
     const fallback = html.match(/<span[^>]*>U<\/span>/)?.[0];
     expect(fallback).toContain('bg-surface-overlay');
     expect(fallback).toContain('border-border');
-    expect(fallback).toContain('border');
+    expect(fallback).toMatch(/(?:^|\s)border(?=\s|")/);
     expect(fallback).toContain('text-foreground');
     expect(fallback).toContain('rounded-full');
     expect(fallback).toContain('font-medium');

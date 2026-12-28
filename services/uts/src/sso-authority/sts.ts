@@ -68,9 +68,9 @@ function logAuthorityFailed(
 const DEFAULT_AUTHORITY_RESPONSE_MAX_BYTES = 256 * 1024;
 
 /**
- * The organizations list schema allows 500 organizations with 255-character names and 100 service
- * accounts each, so its valid JSON answer can exceed 256 KiB. Keep a bounded cap far above the
- * schema's worst case instead of rejecting valid directory answers as invalid JSON.
+ * The organizations list response can exceed 256 KiB. Web caps it at 500 organizations and 500
+ * service-account rows total across all organizations, so 16 MiB is far above any answer the
+ * production endpoint can produce while still bounding what a faulty answer may buffer.
  */
 export const ORGS_LIST_RESPONSE_MAX_BYTES = 16 * 1024 * 1024;
 

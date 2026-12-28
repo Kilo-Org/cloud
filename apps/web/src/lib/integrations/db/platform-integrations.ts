@@ -975,15 +975,17 @@ export type AutoCompleteInstallationOutcome =
 /**
  * Auto-complete a pending installation.
  *
- * Completion is gated on the delivery's GitHub identities, not just on the
- * installation account: the pending row records the GitHub identity that
+ * Completion is gated on the delivery's installing GitHub actor, not just on
+ * the installation account: the pending row records the GitHub identity that
  * requested the connection (`platform_requester_account_id`), and only a
- * delivery attributed to that identity may activate it. A row whose recorded
- * target account is set must also target the account this installation
- * belongs to. An organization request further needs its Kilo requester to
- * still manage the organization, and the organization to have a free
- * installation slot. Anything else leaves the row pending for the verified
- * connect flow, which proves installation administration through OAuth.
+ * delivery by that identity as the installing actor (`sender.id`) may
+ * activate it—never a distinct `requester.id` recorded on the installation.
+ * A row whose recorded target account is set must also target the account
+ * this installation belongs to. An organization request further needs its
+ * Kilo requester to still manage the organization, and the organization to
+ * have a free installation slot. Anything else leaves the row pending for the
+ * verified connect flow, which proves installation administration through
+ * OAuth.
  */
 export async function autoCompleteInstallation(
   {
@@ -1003,8 +1005,8 @@ export async function autoCompleteInstallation(
       created_at: string;
     };
     existingMetadata: Record<string, unknown>;
-    /** GitHub identities attributed to the installation delivery (the
-     *  delivery's requester and the actor that triggered it). */
+    /** GitHub identities attributed to the installation delivery: only the
+     *  installing actor (`sender.id`), never a distinct `requester.id`. */
     authorizedRequesterAccountIds: readonly string[];
   },
   /** Run the completion inside a caller-owned transaction (for example

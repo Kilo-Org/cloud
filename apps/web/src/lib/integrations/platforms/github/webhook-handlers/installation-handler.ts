@@ -83,19 +83,17 @@ export async function handleInstallationCreated(
   payload: InstallationCreatedPayload,
   appType: GitHubAppType
 ) {
-  const { installation, requester } = payload;
+  const { installation, requester, sender } = payload;
   const requesterId = requester?.id?.toString();
-  // The delivery's GitHub identities, as attributed by GitHub: the requester
-  // recorded on the installation, and the actor that triggered the delivery.
-  // A pending request may only be completed by a delivery attributed to the
-  // GitHub identity that recorded it.
-  const installerAccountIds = [
-    ...new Set(
-      [requester?.id, payload.sender?.id]
-        .filter((value): value is number => typeof value === 'number')
-        .map(value => value.toString())
-    ),
-  ];
+  const senderId = typeof sender?.id === 'number' ? sender.id : undefined;
+  // Only the actor that actually installed the App (the delivery's sender)
+  // proves installation administration. When GitHub records a distinct
+  // requester (a non-admin who requested installation and was later approved
+  // by an admin), that requester must not authorize completing a pending row.
+  const installerAccountIds =
+    senderId !== undefined && (requester?.id === undefined || requester.id === senderId)
+      ? [senderId.toString()]
+      : [];
 
   // Build installation data using helper function
   const installationData = buildInstallationData(installation);

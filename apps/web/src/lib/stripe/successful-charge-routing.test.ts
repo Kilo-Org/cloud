@@ -23,8 +23,13 @@ import {
   organizations,
   kilocode_users,
   auto_top_up_configs,
+  stripe_dispute_cases,
   stripe_service_fee_assessments,
 } from '@kilocode/db/schema';
+import {
+  StripeDisputeCaseStatus,
+  StripeDisputeOwnerClassification,
+} from '@kilocode/db/schema-types';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { eq, and, count, sql } from 'drizzle-orm';
@@ -1291,6 +1296,119 @@ describe('handleSuccessfulChargeWithPayment (org/user routing & side-effects)', 
         .from(credit_transactions)
         .where(eq(credit_transactions.stripe_payment_id, paymentIntentId));
       expect(transactions[0]?.count).toBe(1);
+    } finally {
+      retrieveSpy.mockRestore();
+    }
+  });
+
+  test('org-auto-topup-setup preserves an accepted-dispute lock and keeps auto-top-up disabled', async () => {
+    await cleanupDbForTest();
+    const user = await insertTestUser();
+    const org = await createOrganization('Org Auto Topup Dispute Lock', user.id);
+    const paymentMethodId = `pm_org_dispute_preserve_${crypto.randomUUID()}`;
+    const retrieveSpy = jest.spyOn(client.paymentMethods, 'retrieve').mockResolvedValue({
+      ...sampleStripePaymentMethod(),
+      id: paymentMethodId,
+      customer: user.stripe_customer_id,
+    } as unknown as Stripe.Response<Stripe.PaymentMethod>);
+    await db.insert(auto_top_up_configs).values({
+      owned_by_organization_id: org.id,
+      created_by_user_id: user.id,
+      stripe_payment_method_id: 'pm_org_dispute_old',
+      amount_cents: 2000,
+      disabled_reason: 'stripe_dispute_accepted:dp_org_setup_lock',
+    });
+    await db
+      .update(organizations)
+      .set({ auto_top_up_enabled: false })
+      .where(eq(organizations.id, org.id));
+
+    const charge = makeCharge({
+      id: `ch_org_dispute_lock_${crypto.randomUUID()}`,
+      amount: 2000,
+      customer: user.stripe_customer_id,
+    });
+    const paymentIntent = {
+      ...makePaymentIntent({
+        id: `pi_org_dispute_lock_${crypto.randomUUID()}`,
+        metadata: withTopUpPrincipalMetadata(
+          {
+            type: 'org-auto-topup-setup',
+            kiloUserId: user.id,
+            organizationId: org.id,
+          } as StripeTopupMetadata,
+          2000
+        ),
+      }),
+      payment_method: paymentMethodId,
+    } as unknown as Stripe.PaymentIntent;
+
+    try {
+      await handleSuccessfulChargeWithPayment(charge, paymentIntent);
+
+      const config = await db.query.auto_top_up_configs.findFirst({
+        where: eq(auto_top_up_configs.owned_by_organization_id, org.id),
+      });
+      expect(config?.stripe_payment_method_id).toBe(paymentMethodId);
+      expect(config?.disabled_reason).toBe('stripe_dispute_accepted:dp_org_setup_lock');
+      const orgAfter = await db.query.organizations.findFirst({
+        where: eq(organizations.id, org.id),
+      });
+      expect(orgAfter?.auto_top_up_enabled).toBe(false);
+    } finally {
+      retrieveSpy.mockRestore();
+    }
+  });
+
+  test('org-auto-topup-setup keeps auto-top-up disabled when an accepted dispute case has no config row', async () => {
+    await cleanupDbForTest();
+    const user = await insertTestUser();
+    const org = await createOrganization('Org Auto Topup Dispute Case Lock', user.id);
+    const paymentMethodId = `pm_org_dispute_case_${crypto.randomUUID()}`;
+    const retrieveSpy = jest.spyOn(client.paymentMethods, 'retrieve').mockResolvedValue({
+      ...sampleStripePaymentMethod(),
+      id: paymentMethodId,
+      customer: user.stripe_customer_id,
+    } as unknown as Stripe.Response<Stripe.PaymentMethod>);
+    await db.insert(stripe_dispute_cases).values({
+      stripe_dispute_id: 'dp_org_setup_case_lock',
+      stripe_event_id: `evt_org_setup_case_lock_${crypto.randomUUID()}`,
+      owner_classification: StripeDisputeOwnerClassification.Organization,
+      organization_id: org.id,
+      status: StripeDisputeCaseStatus.Accepted,
+    });
+
+    const charge = makeCharge({
+      id: `ch_org_dispute_case_${crypto.randomUUID()}`,
+      amount: 2000,
+      customer: user.stripe_customer_id,
+    });
+    const paymentIntent = {
+      ...makePaymentIntent({
+        id: `pi_org_dispute_case_${crypto.randomUUID()}`,
+        metadata: withTopUpPrincipalMetadata(
+          {
+            type: 'org-auto-topup-setup',
+            kiloUserId: user.id,
+            organizationId: org.id,
+          } as StripeTopupMetadata,
+          2000
+        ),
+      }),
+      payment_method: paymentMethodId,
+    } as unknown as Stripe.PaymentIntent;
+
+    try {
+      await handleSuccessfulChargeWithPayment(charge, paymentIntent);
+
+      const config = await db.query.auto_top_up_configs.findFirst({
+        where: eq(auto_top_up_configs.owned_by_organization_id, org.id),
+      });
+      expect(config?.disabled_reason).toBe('stripe_dispute_accepted:dp_org_setup_case_lock');
+      const orgAfter = await db.query.organizations.findFirst({
+        where: eq(organizations.id, org.id),
+      });
+      expect(orgAfter?.auto_top_up_enabled).toBe(false);
     } finally {
       retrieveSpy.mockRestore();
     }

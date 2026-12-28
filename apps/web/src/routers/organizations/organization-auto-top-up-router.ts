@@ -23,6 +23,7 @@ import {
 } from '@kilocode/web-shared/lib/autoTopUpConstants';
 import type { OrgAutoTopUpAmountCents } from '@kilocode/web-shared/lib/autoTopUpConstants';
 import { createOrgAutoTopUpSetupCheckoutSession } from '@/lib/organizations/organization-auto-top-up';
+import { findOrganizationAcceptedDisputeReason } from '@/lib/organizations/organization-auto-top-up-dispute';
 import { getOrganizationById } from '@kilocode/web-shared/lib/organizations/organizations';
 import { getOrCreateStripeCustomerIdForOrganization } from '@/lib/organizations/organization-billing';
 import {
@@ -145,7 +146,11 @@ export const organizationAutoTopUpRouter = createTRPCRouter({
           thresholdCents ?? parseOrgAutoTopUpThresholdCents(existingConfig?.threshold_cents);
         assertValidSettings(precheckAmount, precheckThreshold);
 
-        if (isAutoTopUpDisputeDisabled(existingConfig?.disabled_reason)) {
+        const existingDisabledReason = existingConfig?.disabled_reason;
+        const precheckDisputeReason = isAutoTopUpDisputeDisabled(existingDisabledReason)
+          ? existingDisabledReason
+          : await findOrganizationAcceptedDisputeReason(organizationId);
+        if (precheckDisputeReason) {
           throw new TRPCError({
             code: 'FORBIDDEN',
             message: AUTO_TOP_UP_DISPUTE_DISABLED_MESSAGE,
@@ -180,7 +185,11 @@ export const organizationAutoTopUpRouter = createTRPCRouter({
             .limit(1);
 
           // Re-check under the lock so a concurrent accepted dispute cannot be cleared.
-          if (isAutoTopUpDisputeDisabled(config?.disabled_reason)) {
+          const lockedDisabledReason = config?.disabled_reason;
+          const lockedDisputeReason = isAutoTopUpDisputeDisabled(lockedDisabledReason)
+            ? lockedDisabledReason
+            : await findOrganizationAcceptedDisputeReason(organizationId, tx);
+          if (lockedDisputeReason) {
             throw new TRPCError({
               code: 'FORBIDDEN',
               message: AUTO_TOP_UP_DISPUTE_DISABLED_MESSAGE,
@@ -274,6 +283,17 @@ export const organizationAutoTopUpRouter = createTRPCRouter({
         thresholdCents ?? parseOrgAutoTopUpThresholdCents(config?.threshold_cents);
       assertValidSettings(selectedAmount, selectedThreshold);
 
+      const existingDisabledReason = config?.disabled_reason;
+      const disputeReason = isAutoTopUpDisputeDisabled(existingDisabledReason)
+        ? existingDisabledReason
+        : await findOrganizationAcceptedDisputeReason(organizationId);
+      if (disputeReason) {
+        throw new TRPCError({
+          code: 'FORBIDDEN',
+          message: AUTO_TOP_UP_DISPUTE_DISABLED_MESSAGE,
+        });
+      }
+
       const stripeCustomerId = await getOrCreateStripeCustomerIdForOrganization(organizationId);
 
       await assertChargeAllowed({
@@ -362,22 +382,51 @@ export const organizationAutoTopUpRouter = createTRPCRouter({
   removePaymentMethod: organizationBillingMemberMutationProcedure.mutation(async ({ input }) => {
     const { organizationId } = input;
 
-    const config = await db.query.auto_top_up_configs.findFirst({
-      columns: { stripe_payment_method_id: true },
-      where: eq(auto_top_up_configs.owned_by_organization_id, organizationId),
+    // Lock the owner before the config row, matching the toggle, setup and dispute writers, so a
+    // concurrent dispute acceptance cannot be raced by deleting the config row first.
+    const paymentMethodId = await db.transaction(async tx => {
+      await tx
+        .select({ id: organizations.id })
+        .from(organizations)
+        .where(eq(organizations.id, organizationId))
+        .for('no key update')
+        .limit(1);
+
+      const [config] = await tx
+        .select({
+          stripe_payment_method_id: auto_top_up_configs.stripe_payment_method_id,
+          disabled_reason: auto_top_up_configs.disabled_reason,
+        })
+        .from(auto_top_up_configs)
+        .where(eq(auto_top_up_configs.owned_by_organization_id, organizationId))
+        .for('update')
+        .limit(1);
+
+      const existingDisabledReason = config?.disabled_reason;
+      const disputeReason = isAutoTopUpDisputeDisabled(existingDisabledReason)
+        ? existingDisabledReason
+        : await findOrganizationAcceptedDisputeReason(organizationId, tx);
+      if (disputeReason) {
+        throw new TRPCError({
+          code: 'FORBIDDEN',
+          message: AUTO_TOP_UP_DISPUTE_DISABLED_MESSAGE,
+        });
+      }
+
+      await tx
+        .delete(auto_top_up_configs)
+        .where(eq(auto_top_up_configs.owned_by_organization_id, organizationId));
+
+      await tx
+        .update(organizations)
+        .set({ auto_top_up_enabled: false })
+        .where(eq(organizations.id, organizationId));
+
+      return config?.stripe_payment_method_id ?? null;
     });
 
-    await db
-      .delete(auto_top_up_configs)
-      .where(eq(auto_top_up_configs.owned_by_organization_id, organizationId));
-
-    await db
-      .update(organizations)
-      .set({ auto_top_up_enabled: false })
-      .where(eq(organizations.id, organizationId));
-
-    if (config?.stripe_payment_method_id) {
-      invalidatePaymentMethodInfoCache(config.stripe_payment_method_id);
+    if (paymentMethodId) {
+      invalidatePaymentMethodInfoCache(paymentMethodId);
     }
 
     return successResult();

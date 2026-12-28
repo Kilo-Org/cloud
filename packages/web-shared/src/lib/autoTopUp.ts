@@ -21,7 +21,10 @@ import {
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import { randomUUID } from 'crypto';
 import { reportChargeAttempted } from '@kilocode/web-shared/lib/bouncer/credit-events';
-import { findOrganizationPayerFamily } from '@kilocode/worker-utils/account-access';
+import {
+  findOrganizationPayerFamily,
+  type OrganizationPayerFamily,
+} from '@kilocode/worker-utils/account-access';
 import { sendAutoTopUpFailedEmail } from '@kilocode/web-shared/lib/email';
 import { getKiloPassStateForUser } from '@kilocode/web-shared/lib/kilo-pass/state';
 import { isStripeSubscriptionEnded } from '@kilocode/web-shared/lib/kilo-pass/stripe-subscription-status';
@@ -368,13 +371,25 @@ async function performAutoTopUpForEntity(
         ? entity.user.id
         : (config.created_by_user_id ?? SYSTEM_AUTO_TOP_UP_USER_ID);
     const bouncerOrgId = entity.type === 'organization' ? entity.organization.id : undefined;
-    // The off-session invoice is the most frequent organization charge, so its metadata and charge
-    // gate share one payer-family read. A failed read leaves the field out rather than failing the
-    // top-up.
-    const payerFamily =
-      entity.type === 'organization'
-        ? await findOrganizationPayerFamily(db, entity.organization.id).catch(() => null)
-        : undefined;
+    // The off-session invoice is the most frequent organization charge, so its metadata, charge
+    // gate and charge attempt share one payer-family read. On a failed read, leave the family
+    // unresolved so the charge gate performs its own lookup instead of treating the failure as a
+    // known no-family result.
+    let payerFamily: OrganizationPayerFamily | null | undefined;
+    if (entity.type === 'organization') {
+      try {
+        payerFamily = await findOrganizationPayerFamily(db, entity.organization.id);
+      } catch (error) {
+        captureException(error, {
+          tags: { source: 'auto_top_up_payer_family' },
+          extra: {
+            organization_id: entity.organization.id,
+            trace_id: traceId,
+          },
+        });
+        payerFamily = undefined;
+      }
+    }
     const rootOrganizationId =
       entity.type === 'organization'
         ? (payerFamily?.payerRootOrganizationId ?? entity.organization.id)
@@ -390,10 +405,15 @@ async function performAutoTopUpForEntity(
       payerFamily,
     });
     if (chargeVerdict?.enforced) {
-      await disableAutoTopUpForEntity(entity, 'charge_gate_blocked', {
-        preserveDisputeDisabledReason: true,
-      });
+      await disableAutoTopUpForEntity(entity, 'charge_gate_blocked');
       return failureResult('charge_gate_blocked');
+    }
+
+    // A dispute accepted while the balance, payer-family, Stripe client and gate were awaited
+    // must stop the charge before an invoice is created.
+    const postGateFailure = await recheckAutoTopUpBeforeCharge(entity);
+    if (postGateFailure) {
+      return failureResult(postGateFailure);
     }
 
     try {
@@ -469,7 +489,13 @@ async function performAutoTopUpForEntity(
         amountCents,
         accountCreatedAt,
         accountUsedMicrodollars,
+        payerFamily,
       });
+      // A dispute accepted while the invoice was prepared and reported must stop payment.
+      const beforePayFailure = await recheckAutoTopUpBeforeCharge(entity);
+      if (beforePayFailure) {
+        return failureResult(beforePayFailure);
+      }
       const paidInvoice = await client.invoices.pay(invoice.id, {
         payment_method: config.stripe_payment_method_id,
         off_session: true,
@@ -571,6 +597,68 @@ async function getEntityBalanceAndStripeCustomer(entity: AutoTopUpEntity): Promi
   }
 }
 
+async function readAutoTopUpChargeGuardState(entity: AutoTopUpEntity): Promise<{
+  hasConfig: boolean;
+  disabledReason: string | null;
+  autoTopUpEnabled: boolean;
+}> {
+  if (entity.type === 'user') {
+    const [row] = await db
+      .select({
+        autoTopUpEnabled: kilocode_users.auto_top_up_enabled,
+        configId: auto_top_up_configs.id,
+        disabledReason: auto_top_up_configs.disabled_reason,
+      })
+      .from(kilocode_users)
+      .leftJoin(auto_top_up_configs, eq(auto_top_up_configs.owned_by_user_id, kilocode_users.id))
+      .where(eq(kilocode_users.id, entity.user.id))
+      .limit(1);
+    return {
+      hasConfig: row?.configId != null,
+      disabledReason: row?.disabledReason ?? null,
+      autoTopUpEnabled: row?.autoTopUpEnabled ?? false,
+    };
+  }
+
+  const [row] = await db
+    .select({
+      autoTopUpEnabled: organizations.auto_top_up_enabled,
+      configId: auto_top_up_configs.id,
+      disabledReason: auto_top_up_configs.disabled_reason,
+    })
+    .from(organizations)
+    .leftJoin(
+      auto_top_up_configs,
+      eq(auto_top_up_configs.owned_by_organization_id, organizations.id)
+    )
+    .where(eq(organizations.id, entity.organization.id))
+    .limit(1);
+  return {
+    hasConfig: row?.configId != null,
+    disabledReason: row?.disabledReason ?? null,
+    autoTopUpEnabled: row?.autoTopUpEnabled ?? false,
+  };
+}
+
+/**
+ * Re-reads the owner/config state after an await and returns a failure reason when the charge must
+ * not continue. An accepted dispute always disables the account and returns the dispute reason.
+ */
+async function recheckAutoTopUpBeforeCharge(entity: AutoTopUpEntity): Promise<string | null> {
+  const state = await readAutoTopUpChargeGuardState(entity);
+  if (isAutoTopUpDisputeDisabled(state.disabledReason)) {
+    await disableAutoTopUpAccountForEntity(entity);
+    return state.disabledReason;
+  }
+  if (!state.autoTopUpEnabled) {
+    return 'auto_top_up_disabled';
+  }
+  if (!state.hasConfig) {
+    return 'no_payment_method_saved';
+  }
+  return null;
+}
+
 /**
  * Human-readable messages for known failure reasons.
  * See https://stripe.com/docs/declines/codes for Stripe decline codes.
@@ -628,11 +716,7 @@ async function disableAutoTopUpAccountForEntity(entity: AutoTopUpEntity): Promis
 /**
  * Disable auto-top-up for an entity (user or organization).
  */
-async function disableAutoTopUpForEntity(
-  entity: AutoTopUpEntity,
-  reason: string,
-  options?: { preserveDisputeDisabledReason?: boolean }
-): Promise<void> {
+async function disableAutoTopUpForEntity(entity: AutoTopUpEntity, reason: string): Promise<void> {
   const { message, isUnmappedCode } = resolveFailureReason(reason);
   const { ownerColumn, ownerId, label: entityLabel } = entityIdentity(entity);
 
@@ -640,17 +724,16 @@ async function disableAutoTopUpForEntity(
     ...(isUnmappedCode && { unmapped_code: reason }),
   });
 
-  // Update auto_top_up_configs (shared for both entity types)
+  // Update auto_top_up_configs (shared for both entity types), never overwriting an existing
+  // accepted-dispute lock with a later decline or internal failure reason.
   await db
     .update(auto_top_up_configs)
     .set({ disabled_reason: reason })
     .where(
-      options?.preserveDisputeDisabledReason
-        ? and(
-            eq(ownerColumn, ownerId),
-            sql`(${auto_top_up_configs.disabled_reason} IS NULL OR (${auto_top_up_configs.disabled_reason} <> ${AUTO_TOP_UP_DISPUTE_REASON} AND ${auto_top_up_configs.disabled_reason} NOT LIKE ${`${AUTO_TOP_UP_DISPUTE_DISABLED_REASON_PREFIX}%`}))`
-          )
-        : eq(ownerColumn, ownerId)
+      and(
+        eq(ownerColumn, ownerId),
+        sql`(${auto_top_up_configs.disabled_reason} IS NULL OR (${auto_top_up_configs.disabled_reason} <> ${AUTO_TOP_UP_DISPUTE_REASON} AND ${auto_top_up_configs.disabled_reason} NOT LIKE ${`${AUTO_TOP_UP_DISPUTE_DISABLED_REASON_PREFIX}%`}))`
+      )
     );
 
   await disableAutoTopUpAccountForEntity(entity);

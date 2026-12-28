@@ -4,6 +4,11 @@ import { NextRequest } from 'next/server';
 import { CONTROL_PLANE_UPSTREAM_BUDGET_MS } from '@/lib/bounded-service-fetch';
 import type * as routeModule from './route';
 
+const mockCaptureException = jest.fn<(error: unknown, context?: unknown) => void>();
+
+jest.mock('@sentry/nextjs', () => ({
+  captureException: mockCaptureException,
+}));
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   SECURITY_AUTO_ANALYSIS_WORKER_URL: 'https://security-auto-analysis.test',
 }));
@@ -19,6 +24,7 @@ beforeAll(async () => {
 
 const findingId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 const attemptToken = 'attempt-token-123';
+const callbackRoute = '/api/internal/security-analysis-callback/[findingId]';
 const mockFetch = jest.fn<typeof fetch>();
 global.fetch = mockFetch;
 
@@ -57,6 +63,7 @@ async function callbackRequest(
 
 beforeEach(() => {
   mockFetch.mockReset();
+  mockCaptureException.mockReset();
 });
 
 describe('security analysis callback rollback ingress', () => {
@@ -170,6 +177,7 @@ describe('security analysis callback rollback ingress', () => {
 
   it('answers 504 when the Worker never responds, instead of holding the request open', async () => {
     const request = await callbackRequest();
+    const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
     jest.useFakeTimers();
     try {
       let fetchStarted!: () => void;
@@ -191,8 +199,156 @@ describe('security analysis callback rollback ingress', () => {
       await expect(response.json()).resolves.toEqual({
         error: 'Security analysis Worker did not respond in time',
       });
+
+      expect(consoleError).toHaveBeenCalledTimes(1);
+      const record = JSON.parse(consoleError.mock.calls[0]?.[0] as string);
+      expect(record).toMatchObject({
+        event: 'security_analysis_callback_failed',
+        route: callbackRoute,
+        stage: 'worker_forward',
+        status: 504,
+        errorKind: 'service_fetch_timeout',
+        error_kind: 'service_fetch_timeout',
+        timeoutStage: 'worker_forward',
+        timeout_stage: 'worker_forward',
+      });
+      expect(mockCaptureException).toHaveBeenCalledTimes(1);
+      expect(mockCaptureException.mock.calls[0]?.[1]).toEqual({
+        level: 'warning',
+        tags: {
+          source: 'security-analysis-callback-api',
+          route: callbackRoute,
+          stage: 'worker_forward',
+          status: '504',
+          errorKind: 'service_fetch_timeout',
+          error_kind: 'service_fetch_timeout',
+          timeoutStage: 'worker_forward',
+          timeout_stage: 'worker_forward',
+        },
+      });
+      const telemetry = JSON.stringify({
+        console: consoleError.mock.calls,
+        sentry: mockCaptureException.mock.calls,
+      });
+      expect(telemetry).not.toContain(findingId);
+      expect(telemetry).not.toContain(attemptToken);
     } finally {
+      consoleError.mockRestore();
       jest.useRealTimers();
+    }
+  });
+
+  it('logs and captures a Worker forwarding failure with secrets redacted', async () => {
+    const derivedToken = await callbackToken();
+    const failure = new Error(
+      `worker rejected finding ${findingId} attempt ${attemptToken} token ${derivedToken} secret test-callback-token-secret`
+    );
+    mockFetch.mockRejectedValue(failure);
+    const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const response = await POST(await callbackRequest(), {
+        params: Promise.resolve({ findingId }),
+      });
+
+      expect(response.status).toBe(500);
+      await expect(response.json()).resolves.toEqual({
+        error: 'Failed to admit callback',
+        message: failure.message,
+      });
+
+      expect(consoleError).toHaveBeenCalledTimes(1);
+      const record = JSON.parse(consoleError.mock.calls[0]?.[0] as string);
+      expect(record).toMatchObject({
+        event: 'security_analysis_callback_failed',
+        route: callbackRoute,
+        stage: 'worker_forward',
+        status: 500,
+        errorKind: 'error',
+        error_kind: 'error',
+      });
+      expect(record.error).toContain('[redacted]');
+      expect(record).not.toHaveProperty('timeoutStage');
+      expect(record).not.toHaveProperty('timeout_stage');
+      expect(mockCaptureException).toHaveBeenCalledTimes(1);
+      const captured = mockCaptureException.mock.calls[0]?.[0] as Error;
+      expect(captured.message).toContain('[redacted]');
+      expect(mockCaptureException.mock.calls[0]?.[1]).toEqual({
+        level: 'error',
+        tags: {
+          source: 'security-analysis-callback-api',
+          route: callbackRoute,
+          stage: 'worker_forward',
+          status: '500',
+          errorKind: 'error',
+          error_kind: 'error',
+        },
+      });
+
+      const telemetry = JSON.stringify({
+        console: consoleError.mock.calls,
+        sentry: mockCaptureException.mock.calls,
+      });
+      expect(telemetry).not.toContain(findingId);
+      expect(telemetry).not.toContain(attemptToken);
+      expect(telemetry).not.toContain(derivedToken);
+      expect(telemetry).not.toContain('test-callback-token-secret');
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
+
+  it('attributes a Worker response parse failure to worker_response_parse', async () => {
+    mockFetch.mockResolvedValue(
+      new Response('{not-json', {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    );
+    const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const response = await POST(await callbackRequest(), {
+        params: Promise.resolve({ findingId }),
+      });
+
+      expect(response.status).toBe(500);
+      await expect(response.json()).resolves.toMatchObject({
+        error: 'Failed to admit callback',
+      });
+
+      expect(consoleError).toHaveBeenCalledTimes(1);
+      const record = JSON.parse(consoleError.mock.calls[0]?.[0] as string);
+      expect(record).toMatchObject({
+        event: 'security_analysis_callback_failed',
+        route: callbackRoute,
+        stage: 'worker_response_parse',
+        status: 500,
+        errorKind: 'syntax_error',
+        error_kind: 'syntax_error',
+        errorName: 'SyntaxError',
+      });
+      expect(mockCaptureException).toHaveBeenCalledTimes(1);
+      expect(mockCaptureException.mock.calls[0]?.[0]).toEqual(
+        expect.objectContaining({ name: 'SyntaxError' })
+      );
+      expect(mockCaptureException.mock.calls[0]?.[1]).toEqual({
+        level: 'error',
+        tags: {
+          source: 'security-analysis-callback-api',
+          route: callbackRoute,
+          stage: 'worker_response_parse',
+          status: '500',
+          errorKind: 'syntax_error',
+          error_kind: 'syntax_error',
+        },
+      });
+      const telemetry = JSON.stringify({
+        console: consoleError.mock.calls,
+        sentry: mockCaptureException.mock.calls,
+      });
+      expect(telemetry).not.toContain(findingId);
+      expect(telemetry).not.toContain(attemptToken);
+    } finally {
+      consoleError.mockRestore();
     }
   });
 });

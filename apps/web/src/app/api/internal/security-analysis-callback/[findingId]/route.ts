@@ -1,5 +1,7 @@
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
+import { captureException } from '@sentry/nextjs';
+import { sanitizeErrorForTelemetry } from '@/lib/sanitize-error-for-telemetry';
 import { SECURITY_AUTO_ANALYSIS_WORKER_URL } from '@kilocode/web-shared/lib/config.server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { ServiceFetchTimeoutError, fetchWithinBudget } from '@/lib/bounded-service-fetch';
@@ -21,19 +23,68 @@ import {
   securityCallbackResourceParts,
 } from '@kilocode/worker-utils/security-callback-binding';
 
+const CALLBACK_ROUTE = '/api/internal/security-analysis-callback/[findingId]';
+
+type CallbackStage =
+  | 'params'
+  | 'authorization'
+  | 'payload_parse'
+  | 'attempt_lookup'
+  | 'worker_forward'
+  | 'worker_response_parse';
+
+type CallbackErrorKind = 'service_fetch_timeout' | 'syntax_error' | 'error' | 'unknown';
+
+function normalizeTelemetryError(error: unknown): unknown {
+  if (error instanceof Error) return error;
+  if (typeof error !== 'object' || error === null) return error;
+  const candidate = error as { name?: unknown; message?: unknown; stack?: unknown };
+  if (typeof candidate.name !== 'string' && typeof candidate.message !== 'string') return error;
+  const normalized = new Error(
+    typeof candidate.message === 'string' ? candidate.message : 'Unknown error'
+  );
+  if (typeof candidate.name === 'string') normalized.name = candidate.name;
+  if (typeof candidate.stack === 'string') normalized.stack = candidate.stack;
+  return normalized;
+}
+
+function classifyErrorKind(error: unknown): CallbackErrorKind {
+  if (error instanceof ServiceFetchTimeoutError) return 'service_fetch_timeout';
+  if (error instanceof SyntaxError || (error instanceof Error && error.name === 'SyntaxError')) {
+    return 'syntax_error';
+  }
+  if (error instanceof Error) return 'error';
+  return 'unknown';
+}
+
 export async function POST(
   req: NextRequest,
   { params }: { params: Promise<{ findingId: string }> }
 ) {
+  let stage: CallbackStage = 'params';
+  let findingId: string | undefined;
+  let attemptToken: string | null | undefined;
+  let callbackToken: string | null | undefined;
+  let presentedCallbackToken: string | null | undefined;
+  let callbackSecret: string | undefined;
+  // Legacy admission loads its secret inside the authorize callback. Keep it
+  // only for redaction so `callbackSecret` remains the STS-only DB guard.
+  let legacyCallbackSecret: string | undefined;
+  let attemptProof: string | null | undefined;
+  let authorizationHeader: string | null | undefined;
+
   try {
-    const { findingId } = await params;
-    const attemptToken = req.nextUrl.searchParams.get(SECURITY_CALLBACK_ATTEMPT_QUERY_PARAM);
+    ({ findingId } = await params);
+    stage = 'authorization';
+    attemptToken = req.nextUrl.searchParams.get(SECURITY_CALLBACK_ATTEMPT_QUERY_PARAM);
     if (!attemptToken) {
       return NextResponse.json({ error: 'Missing callback attempt token' }, { status: 400 });
     }
 
+    authorizationHeader = req.headers.get('authorization');
     const resourceParts = securityCallbackResourceParts(findingId, attemptToken);
-    let callbackToken = req.headers.get(SECURITY_CALLBACK_TOKEN_HEADER);
+    presentedCallbackToken = req.headers.get(SECURITY_CALLBACK_TOKEN_HEADER);
+    callbackToken = presentedCallbackToken;
     const admission = await authorizeInternalServiceRequest(
       req,
       'security_analysis_callback',
@@ -42,6 +93,7 @@ export async function POST(
         const secret = callbackToken
           ? await readServerSecret('CALLBACK_TOKEN_SECRET').catch(() => '')
           : '';
+        legacyCallbackSecret = secret;
         const valid =
           !!secret &&
           (await verifyCallbackToken({
@@ -56,10 +108,9 @@ export async function POST(
     );
     if (admission instanceof NextResponse) return admission;
 
-    let callbackSecret: string | undefined;
     if (admission.credential === 'sts') {
-      const proof = req.headers.get(SECURITY_ANALYSIS_ATTEMPT_PROOF_HEADER);
-      if (!proof || !z.uuid().safeParse(findingId).success) {
+      attemptProof = req.headers.get(SECURITY_ANALYSIS_ATTEMPT_PROOF_HEADER);
+      if (!attemptProof || !z.uuid().safeParse(findingId).success) {
         return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
       }
       callbackSecret = await readServerSecret('CALLBACK_TOKEN_SECRET').catch(() => '');
@@ -68,7 +119,7 @@ export async function POST(
       }
       if (
         !(await verifyCallbackToken({
-          token: proof,
+          token: attemptProof,
           secret: callbackSecret,
           scope: SECURITY_ANALYSIS_ATTEMPT_PROOF_SCOPE,
           resourceParts,
@@ -85,12 +136,14 @@ export async function POST(
       );
     }
 
+    stage = 'payload_parse';
     const rawPayload: unknown = await req.json().catch(() => null);
     const parsedPayload = ExecutionCallbackPayloadSchema.safeParse(rawPayload);
     if (!parsedPayload.success) {
       return NextResponse.json({ error: 'Invalid callback payload' }, { status: 400 });
     }
 
+    stage = 'attempt_lookup';
     if (callbackSecret) {
       const [finding] = await db
         .select({
@@ -142,6 +195,7 @@ export async function POST(
 
     // Bounded: a Worker that never answers aborts inside the budget instead of
     // holding the callback ingress open until the platform timeout.
+    stage = 'worker_forward';
     const workerResponse = await fetchWithinBudget(
       buildSecurityAnalysisCallbackUrl(SECURITY_AUTO_ANALYSIS_WORKER_URL, findingId, attemptToken),
       {
@@ -153,10 +207,52 @@ export async function POST(
         body: JSON.stringify(parsedPayload.data),
       }
     );
+    stage = 'worker_response_parse';
     const workerBody: unknown = await workerResponse.json();
     return NextResponse.json(workerBody, { status: workerResponse.status });
   } catch (error) {
-    if (error instanceof ServiceFetchTimeoutError) {
+    const isTimeout = error instanceof ServiceFetchTimeoutError;
+    const status = isTimeout ? 504 : 500;
+    const failedStage = stage;
+    const telemetryError = normalizeTelemetryError(error);
+    const errorKind = classifyErrorKind(telemetryError);
+    const secrets = [
+      findingId,
+      attemptToken,
+      callbackToken,
+      presentedCallbackToken,
+      callbackSecret,
+      legacyCallbackSecret,
+      attemptProof,
+      authorizationHeader,
+    ].filter((value): value is string => typeof value === 'string' && value.length > 0);
+    const sanitizedError = sanitizeErrorForTelemetry(telemetryError, secrets);
+    const record = {
+      event: 'security_analysis_callback_failed',
+      route: CALLBACK_ROUTE,
+      stage: failedStage,
+      status,
+      errorKind,
+      error_kind: errorKind,
+      errorName: sanitizedError.name,
+      error: sanitizedError.message,
+      ...(isTimeout ? { timeoutStage: failedStage, timeout_stage: failedStage } : {}),
+    };
+    console.error(JSON.stringify(record));
+    captureException(sanitizedError, {
+      level: isTimeout ? 'warning' : 'error',
+      tags: {
+        source: 'security-analysis-callback-api',
+        route: CALLBACK_ROUTE,
+        stage: failedStage,
+        status: String(status),
+        errorKind,
+        error_kind: errorKind,
+        ...(isTimeout ? { timeoutStage: failedStage, timeout_stage: failedStage } : {}),
+      },
+    });
+
+    if (isTimeout) {
       // The callback was never admitted, so the caller must retry; a 504 says
       // so without echoing an upstream body.
       return NextResponse.json(

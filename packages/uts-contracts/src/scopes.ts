@@ -1114,7 +1114,7 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     delegatesTo: [],
     consentText: null,
   },
-  [KILO_API_AUTO_ROUTING_READ_SCOPE]: firstPartyScope(KILO_API_AUDIENCE, [CLI, BFF], {
+  [KILO_API_AUTO_ROUTING_READ_SCOPE]: firstPartyScope(KILO_API_AUDIENCE, [CLI, BFF, MOBILE], {
     requiresSession: false,
     browserSessionMint: true,
     browserSessionCoalescable: true,
@@ -1134,7 +1134,7 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     requiresSession: true,
     browserSessionMint: true,
   }),
-  [KILO_API_AUTO_ROUTING_WRITE_SCOPE]: firstPartyScope(KILO_API_AUDIENCE, [CLI, BFF], {
+  [KILO_API_AUTO_ROUTING_WRITE_SCOPE]: firstPartyScope(KILO_API_AUDIENCE, [CLI, BFF, MOBILE], {
     requiresSession: true,
     browserSessionMint: true,
   }),

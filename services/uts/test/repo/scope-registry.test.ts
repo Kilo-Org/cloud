@@ -1,4 +1,5 @@
 import {
+  AUTO_ROUTING_UTS_SCOPES,
   BFF_ATTRIBUTION_RESOURCE_SCOPES,
   BFF_ORG_RESOURCE_SCOPES,
   BFF_PERSONAL_RESOURCE_SCOPES,
@@ -661,7 +662,9 @@ describe('the UTS scope registry', () => {
         allowedClients:
           scope === 'kilo-api:organizations.read'
             ? ['kilo-cli', 'kilo-mobile', 'kilo-extension', 'kilo-web']
-            : scope === 'kilo-api:organizations.write'
+            : scope === 'kilo-api:organizations.write' ||
+                scope === 'kilo-api:auto-routing.read' ||
+                scope === 'kilo-api:auto-routing.write'
               ? ['kilo-cli', 'kilo-web', 'kilo-mobile']
               : scope === 'kilo-api:permission-policy.read'
                 ? ['kilo-cli']
@@ -682,6 +685,15 @@ describe('the UTS scope registry', () => {
       expect(credentialScopeCheck(scope, null)).toEqual({ status: 'not_pat_eligible' });
     }
   );
+
+  it('admits mobile to kilo-api auto-routing but keeps the Worker scopes CLI-only', () => {
+    for (const scope of ['kilo-api:auto-routing.read', 'kilo-api:auto-routing.write'] as const) {
+      expect(utsScopeEntry(scope)?.allowedClients).toContain('kilo-mobile');
+    }
+    for (const scope of Object.values(AUTO_ROUTING_UTS_SCOPES)) {
+      expect(utsScopeEntry(scope)?.allowedClients).toEqual(['kilo-cli']);
+    }
+  });
 
   it('issues delivery management only to a live mobile grant', () => {
     const scope = 'kilo-api:delivery.manage';

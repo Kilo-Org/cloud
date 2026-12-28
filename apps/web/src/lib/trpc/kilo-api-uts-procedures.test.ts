@@ -61,6 +61,39 @@ describe('kiloApiUtsProcedurePolicy', () => {
     });
   });
 
+  test('mobile takes the auto-routing read scope for custom routers and blocked models', () => {
+    const organizationId = 'abcdefab-0000-4000-8000-000000000001';
+    expect(
+      kiloApiUtsProcedurePolicy(
+        calls('query', 'autoRouting.listCustomRouters', 'customRouterBenchmarks.blockedModels'),
+        null,
+        organizationId
+      )
+    ).toEqual({
+      scope: KILO_API_UTS_SCOPES.autoRoutingRead,
+      allowedClients: ['kilo-cli', 'kilo-web', 'kilo-mobile'],
+      organizationId,
+    });
+    expect(KILO_API_UTS_PROCEDURE_SCOPES['customRouterBenchmarks.blockedModels']).toBe(
+      KILO_API_UTS_SCOPES.autoRoutingRead
+    );
+    // Sibling benchmark procedures stay off the UTS transport: no policy is offered for them.
+    expect(
+      kiloApiUtsProcedurePolicy(calls('query', 'customRouterBenchmarks.quote'))
+    ).toBeUndefined();
+    expect(
+      kiloApiUtsProcedurePolicy(calls('mutation', 'customRouterBenchmarks.start'))
+    ).toBeUndefined();
+  });
+
+  test('mobile takes the session-bound auto-routing write scope for custom router edits', () => {
+    expect(kiloApiUtsProcedurePolicy(calls('mutation', 'autoRouting.deleteCustomRouter'))).toEqual({
+      scope: KILO_API_UTS_SCOPES.autoRoutingWrite,
+      allowedClients: ['kilo-cli', 'kilo-web', 'kilo-mobile'],
+      requiresSession: true,
+    });
+  });
+
   test('an approved batch under one scope takes that scope', () => {
     expect(kiloApiUtsProcedurePolicy(calls('query', 'user.getMe', 'user.getBalance'))).toEqual({
       scope: KILO_API_UTS_SCOPES.profileRead,

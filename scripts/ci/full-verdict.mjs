@@ -12,6 +12,7 @@ import {
   EXECUTION_RECORD_TRAILER_SCHEMA,
 } from './execution-record.mjs';
 import {
+  DEDICATED_RULES,
   EXTENSION_JOB_EXCLUSIONS,
   fullInventory,
   JOB_EXCLUSIONS,
@@ -130,7 +131,10 @@ function isMigrationJobName(rawName, ciQualifier) {
   );
 }
 
+const TRPC_TYPECHECK_STEP = 'tRPC typecheck verified';
+const TRPC_LINT_STEP = 'tRPC lint verified';
 const DEDICATED_STEPS = {
+  'trpc-checks': [TRPC_TYPECHECK_STEP, TRPC_LINT_STEP],
   'format-check': ['Format check'],
   'repo-guards': ['Run plugin and inventory guards'],
   'browser-acl': ['Check browser table privileges'],
@@ -150,9 +154,17 @@ const DEDICATED_STEPS = {
   'dependency-cycle-check': ['Dependency cycle check'],
   'build-ai-gateway': ['Check ai-gateway Vercel config', 'Build ai-gateway'],
   'drizzle-check': ['Drizzle check'],
+  'session-sync-postgres': [
+    'Run session-sync account database tests',
+    'Run auto-routing manual request label tests',
+  ],
 };
-const TRPC_TYPECHECK_STEP = 'tRPC typecheck verified';
-const TRPC_LINT_STEP = 'tRPC lint verified';
+
+function dedicatedSteps(identity, rules) {
+  const rule = rules.find(({ check, legs }) => (legs ?? [check]).includes(identity));
+  if (rule?.steps) return rule.steps;
+  return Object.hasOwn(DEDICATED_STEPS, identity) ? DEDICATED_STEPS[identity] : [];
+}
 
 const DB_STEPS = {
   'container-usage': 'Run container usage Postgres tests',
@@ -220,6 +232,7 @@ export function expectedJobs(
     mobileQualifier = null,
     extensionQualifier = null,
     firewallConfigured = true,
+    dedicatedRules = DEDICATED_RULES,
   } = {}
 ) {
   const families = inventory.families ?? {};
@@ -234,25 +247,12 @@ export function expectedJobs(
     expectations.push({ family, identity, jobName, qualifier: qualifierFor(family), ...evidence });
   for (const identity of families.dedicated ?? []) {
     if (identity === 'vercel-firewall-rules' && firewallConfigured === false) continue;
-    if (identity === 'trpc-checks') {
-      add('dedicated', identity, 'trpc-checks', {
-        kind: 'steps',
-        steps: [TRPC_TYPECHECK_STEP, TRPC_LINT_STEP],
-      });
-    } else if (identity === 'session-sync-postgres') {
-      add('dedicated', identity, identity, {
-        kind: 'steps',
-        steps: [
-          'Run session-sync account database tests',
-          'Run auto-routing manual request label tests',
-        ],
-      });
-    } else if (identity === 'vercel-firewall-rules') {
+    if (identity === 'vercel-firewall-rules') {
       add('dedicated', identity, 'vercel-firewall-rules / verify', { kind: 'job' });
     } else {
       add('dedicated', identity, identity, {
         kind: 'steps',
-        steps: DEDICATED_STEPS[identity] ?? [],
+        steps: dedicatedSteps(identity, dedicatedRules),
       });
     }
   }
@@ -688,7 +688,7 @@ function classifyLooseJob(job, globalProblems) {
   }
 }
 
-export function reconcileFullRun(rawObservation) {
+export function reconcileFullRun(rawObservation, { dedicatedRules = DEDICATED_RULES } = {}) {
   const parsed = observationSchema.safeParse(rawObservation);
   if (!parsed.success) {
     return finish({
@@ -713,6 +713,7 @@ export function reconcileFullRun(rawObservation) {
     mobileQualifier: obs.mobileQualifier,
     extensionQualifier: obs.extensionQualifier,
     firewallConfigured: obs.firewallConfigured ?? true,
+    dedicatedRules,
   };
   const expectations = expectedJobs(inventory, qualifiers);
   const notConfigured =
@@ -818,6 +819,10 @@ export function reconcileFullRun(rawObservation) {
   );
   if (extensionVerify && extensionWorkspace) ownership.push('duplicate-extension-owner');
   const inventoryProblems = inventoryProblemsOf(obs);
+  for (const { family, identity, kind, steps } of expectations) {
+    if (family === 'dedicated' && kind === 'steps' && steps.length === 0)
+      inventoryProblems.push(`dedicated-steps-unknown:${identity}`);
+  }
   if (notConfigured.length > 0 && skippedFirewallCallers !== 1)
     inventoryProblems.push(`firewall-skipped-caller-count:${skippedFirewallCallers}`);
   if (candidatesByName.has(firewallChild) && skippedFirewallCallers > 0)

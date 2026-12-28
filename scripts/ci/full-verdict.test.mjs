@@ -20,6 +20,7 @@ import {
   verdictExitCode,
 } from './full-verdict.mjs';
 import {
+  DEDICATED_RULES,
   EXTENSION_JOB_EXCLUSIONS,
   fullInventory,
   JOB_EXCLUSIONS,
@@ -1533,6 +1534,73 @@ test('the firewall check proves only through its verify child job', () => {
     jobs: [job('vercel-firewall-rules / verify'), job('vercel-firewall-rules', 'skipped')],
   });
   assert.equal(contradiction.verdict, 'incomplete');
+});
+
+test('a dedicated identity without a step mapping is a hard inventory problem', () => {
+  nextJobId = 3740;
+  const verdict = observe({
+    inventory: miniInventory({ dedicated: ['format-check', 'new-check'] }),
+    jobs: [
+      job('format-check', 'success', [['Format check']]),
+      job('new-check', 'success', [['Run new check']]),
+    ],
+  });
+  assert.equal(verdict.verdict, 'incomplete');
+  assert.ok(verdict.inventoryProblems.includes('dedicated-steps-unknown:new-check'));
+  const known = observe({
+    inventory: miniInventory({
+      dedicated: DEDICATED_RULES.flatMap(rule => rule.legs ?? [rule.check]),
+    }),
+    jobs: [],
+  });
+  assert.deepEqual(known.inventoryProblems, []);
+});
+
+test('dedicated steps carried by the inventory rule are required', () => {
+  nextJobId = 3745;
+  const dedicatedRules = [
+    { check: 'format-check', steps: ['Rule step'] },
+    {
+      check: 'split-check',
+      legs: ['split-check (1/2)', 'split-check (2/2)'],
+      steps: ['Shared'],
+    },
+    { check: 'empty-check', steps: [] },
+  ];
+  const run = (dedicated, jobs) =>
+    reconcileFullRun(
+      {
+        candidate: CANDIDATE,
+        mode: 'replay',
+        missingObligations: [],
+        inventory: miniInventory({ dedicated }),
+        jobs,
+      },
+      { dedicatedRules }
+    );
+  const legs = ['split-check (1/2)', 'split-check (2/2)'];
+  const second = () => job(legs[1], 'success', [['Shared']]);
+  assert.equal(
+    run(
+      ['format-check', ...legs],
+      [
+        job('format-check', 'success', [['Rule step']]),
+        job(legs[0], 'success', [['Shared']]),
+        second(),
+      ]
+    ).verdict,
+    'complete-green'
+  );
+  assert.equal(
+    run(['format-check'], [job('format-check', 'success', [['Format check']])]).verdict,
+    'incomplete'
+  );
+  const partial = run(legs, [job(legs[0], 'success', [['Shared', 'skipped']]), second()]);
+  assert.equal(partial.verdict, 'incomplete');
+  assert.match(partial.samples.unproven.items.join(','), /step-not-run:Shared/);
+  const empty = run(['empty-check'], [job('empty-check')]);
+  assert.equal(empty.verdict, 'incomplete');
+  assert.ok(empty.inventoryProblems.includes('dedicated-steps-unknown:empty-check'));
 });
 
 test('only exact excluded names and nested migrations are excluded', () => {

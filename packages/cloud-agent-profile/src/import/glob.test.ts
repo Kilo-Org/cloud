@@ -190,6 +190,32 @@ describe('compileGlob', () => {
     // 34 tokens over a 4004-character path bound one match to 34 position passes.
     expect(glob.tokenCount).toBe(34);
     expect(glob.matches(path)).toBe(true);
+    // tokenCount alone cannot see work inside a token, so count the work a
+    // warm match does on the path itself: every branch reads the path through
+    // `charCodeAt` (one pass per token at most) and the segment-star branch
+    // finds segment ends with `indexOf` (once per segment per token). A star
+    // that rescans its segment from every reachable position multiplies the
+    // `indexOf` count quadratically. The counts ride on the string object,
+    // whose own methods shadow the prototype in any realm.
+    const counted = new String(path);
+    let charCodeAtCalls = 0;
+    let indexOfCalls = 0;
+    Object.defineProperty(counted, 'charCodeAt', {
+      value: (index: number) => {
+        charCodeAtCalls += 1;
+        return String.prototype.charCodeAt.call(counted, index);
+      },
+    });
+    Object.defineProperty(counted, 'indexOf', {
+      value: (search: string, position?: number) => {
+        indexOfCalls += 1;
+        return String.prototype.indexOf.call(counted, search, position);
+      },
+    });
+    expect(glob.matches(counted as unknown as string)).toBe(true);
+    const segments = path.split('/').length;
+    expect(charCodeAtCalls).toBeLessThanOrEqual(glob.tokenCount * path.length);
+    expect(indexOfCalls).toBeLessThanOrEqual(glob.tokenCount * segments);
   });
 
   test('reuses its matcher across paths of different lengths without crossing segments', () => {

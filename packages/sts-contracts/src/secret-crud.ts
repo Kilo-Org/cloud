@@ -99,6 +99,36 @@ export const SECRET_CRUD_ROUTE_TIMEOUT_MS = {
   executeDeletePreMutation: 23_000,
 } as const;
 
+/**
+ * STS stops waiting for one approval-ledger Durable Object RPC after this long; a wedged cached
+ * stub rejects instead of hanging the Worker or stretching a delete gate past its budget.
+ */
+export const SECRET_CRUD_LEDGER_DEADLINE_MS = 5_000;
+
+/** Bounded increasing backoff around settlement readback retries. */
+export const SECRET_CRUD_SETTLE_RETRY_DELAYS_MS = [100, 250] as const;
+
+/**
+ * Reserved tail of each mutating route's budget for settling an applied mutation. Covers one
+ * full ledger RPC timeout plus the bounded backoff and a retry/readback RPC, so an ambiguous
+ * commit can still be resolved inside the route budget. Pre-mutation work and the Infisical
+ * call are bounded by the route deadline minus this window.
+ */
+export const SECRET_CRUD_SETTLEMENT_RESERVE_MS =
+  SECRET_CRUD_LEDGER_DEADLINE_MS * 2 + SECRET_CRUD_SETTLE_RETRY_DELAYS_MS[1];
+
+/**
+ * Whole-route STS deadlines derived from the pre-mutation budgets plus the settlement reserve.
+ * Each stays strictly below the caller's matching allowance in `SECRET_CRUD_ROUTE_TIMEOUT_MS`.
+ */
+export const SECRET_CRUD_ROUTE_DEADLINE_MS = {
+  executeWrite:
+    SECRET_CRUD_ROUTE_TIMEOUT_MS.executeWritePreMutation + SECRET_CRUD_SETTLEMENT_RESERVE_MS,
+  executeDelete:
+    SECRET_CRUD_ROUTE_TIMEOUT_MS.executeDeletePreMutation + SECRET_CRUD_SETTLEMENT_RESERVE_MS,
+  listMetadata: SECRET_CRUD_ROUTE_TIMEOUT_MS.listMetadataDeadline,
+} as const;
+
 /** Carries the largest secret value (32 KiB UTF-8) at JSON's worst 6x escape expansion, plus fields. */
 export const SECRET_CRUD_MAX_BODY_BYTES = 256 * 1024;
 export const SECRET_VALUE_MAX_BYTES = 32 * 1024;

@@ -92,6 +92,11 @@ const pageInput = z.strictObject({
 });
 const blobInput = z.strictObject({ ...target, blob: blobRefSchema });
 const attemptInput = z.strictObject({ ...target, blob: blobRefSchema, attempt: z.uuid() });
+const uploadedBlobSchema = z.strictObject({
+  key: z.string(),
+  size: z.number().int().min(0),
+  sha256: hashSchema.optional(),
+});
 const locateInput = z.strictObject({ ...target, hash: hashSchema });
 const precreateInput = z.strictObject({
   sessionID: sessionIDSchema,
@@ -861,7 +866,11 @@ export class SessionSyncDO extends DurableObject<Env> {
     ) {
       begun.error.details = { ...begun.error.details, retryAt: this.purgeRetryAt };
     }
-    if (begun.ok || begun.error.code === 'upload_in_progress') {
+    if (begun.ok) {
+      if (begun.value.status === 'upload') {
+        this.ctx.waitUntil(this.scheduleSweep());
+      }
+    } else if (begun.error.code === 'upload_in_progress') {
       await this.scheduleSweep();
     }
     return begun;
@@ -888,7 +897,11 @@ export class SessionSyncDO extends DurableObject<Env> {
    * its epoch are checked again after R2 I/O, so a replacement transition fences
    * the commit and only this attempt's object is deleted.
    */
-  async commitBlob(input: unknown, producerInput?: unknown): Promise<Result<BlobAck>> {
+  async commitBlob(
+    input: unknown,
+    producerInput?: unknown,
+    uploadedInput?: unknown
+  ): Promise<Result<BlobAck>> {
     const parsed = parse(attemptInput, input);
     if (!parsed.ok) return parsed;
     const producer = parseProducer(producerInput);
@@ -910,11 +923,7 @@ export class SessionSyncDO extends DurableObject<Env> {
       };
     }
 
-    const started = performance.now();
-    const object = await bucket.head(key);
-    r2Ms += performance.now() - started;
-    const checksum = object?.checksums.sha256;
-    if (!object || object.size !== ref.bytes || (checksum && toHex(checksum) !== ref.hash)) {
+    const rejectMissing = async (): Promise<Result<BlobAck>> => {
       const aborted = this.tx(() =>
         blob.abort(this.db, principal, sessionID, ref.hash, attempt, producer.value)
       );
@@ -925,26 +934,61 @@ export class SessionSyncDO extends DurableObject<Env> {
         }),
         r2Ms,
       };
-    }
-    const committed = this.tx(() =>
-      blob.commit(this.db, principal, sessionID, ref, attempt, Date.now(), producer.value)
-    );
-    if (committed.ok) {
-      if (committed.value.created) {
-        await this.serial(async () => {
-          const meta = session.load(this.db);
-          if (meta && meta.deleted_at === null) {
-            await this.throttleActivitySummary(meta, session.readStatus(this.db));
-          }
-        });
+    };
+
+    let verifiedByPut = false;
+    if (uploadedInput !== undefined) {
+      const uploaded = parse(uploadedBlobSchema, uploadedInput);
+      if (!uploaded.ok) return { ...uploaded, r2Ms };
+      if (uploaded.value.key !== key) {
+        return {
+          ...fail('invalid_request', 'The uploaded object does not match this upload attempt'),
+          r2Ms,
+        };
       }
-      await this.scheduleSweep();
+      if (uploaded.value.sha256 !== undefined) {
+        if (uploaded.value.size !== ref.bytes || uploaded.value.sha256 !== ref.hash) {
+          return rejectMissing();
+        }
+        verifiedByPut = true;
+      }
+    }
+
+    if (!verifiedByPut) {
+      const started = performance.now();
+      const object = await bucket.head(key);
+      r2Ms += performance.now() - started;
+      const checksum = object?.checksums.sha256;
+      if (!object || object.size !== ref.bytes || (checksum && toHex(checksum) !== ref.hash)) {
+        return rejectMissing();
+      }
+    }
+    const committed = this.tx(() => {
+      const ack = blob.commit(
+        this.db,
+        principal,
+        sessionID,
+        ref,
+        attempt,
+        Date.now(),
+        producer.value
+      );
+      const meta = session.load(this.db);
+      const status = meta && meta.deleted_at === null ? session.readStatus(this.db) : null;
+      return { ack, meta, status };
+    });
+    if (committed.ok) {
+      const { ack, meta, status } = committed.value;
+      if (ack.created && meta && meta.deleted_at === null) {
+        this.ctx.waitUntil(this.throttleActivitySummary(meta, status));
+      }
+      this.ctx.waitUntil(this.scheduleSweep());
+      return { ...ok(ack), r2Ms };
     }
     if (
-      !committed.ok &&
-      (committed.error.code === 'session_deleted' ||
-        committed.error.code === 'upload_timeout' ||
-        committed.error.code === 'producer_fenced')
+      committed.error.code === 'session_deleted' ||
+      committed.error.code === 'upload_timeout' ||
+      committed.error.code === 'producer_fenced'
     ) {
       const started = performance.now();
       await bucket.delete(key);

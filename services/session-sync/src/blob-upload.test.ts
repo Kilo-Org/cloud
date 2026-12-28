@@ -21,7 +21,7 @@ type R2PutOptions = { sha256?: string };
 
 /** Emulates R2 native SHA-256 verification without hashing every chunk ourselves. */
 function fakeBucket(
-  behavior: (key: string, value: ReadableStream, options: R2PutOptions) => Promise<void>
+  behavior: (key: string, value: ReadableStream, options: R2PutOptions) => Promise<unknown>
 ): { bucket: R2Bucket; put: ReturnType<typeof vi.fn> } {
   const put = vi.fn((key: string, value: ReadableStream, options: R2PutOptions) =>
     behavior(key, value, options)
@@ -67,6 +67,79 @@ afterEach(() => {
 });
 
 describe('uploadBlob', () => {
+  it('returns the verified R2 put metadata with its native checksum', async () => {
+    const bytes = encoder.encode('verified metadata');
+    const hash = await sha256(bytes);
+    const key = 'blob/verified';
+    const stored = {
+      key,
+      size: bytes.byteLength,
+      checksums: { sha256: await crypto.subtle.digest('SHA-256', bytes) },
+    } as unknown as R2Object;
+    const { bucket } = fakeBucket(async (_key, value) => {
+      await consume(value);
+      return stored;
+    });
+
+    const result = await uploadBlob(
+      bucket,
+      { key, deadline: Date.now() + 60_000 },
+      streamOf(bytes),
+      hash,
+      bytes.byteLength
+    );
+
+    expect(result).toEqual({
+      ok: true,
+      value: { key, size: bytes.byteLength, sha256: hash },
+    });
+  });
+
+  it('returns put metadata without a checksum when R2 omits it', async () => {
+    const bytes = encoder.encode('no checksum metadata');
+    const hash = await sha256(bytes);
+    const key = 'blob/no-checksum';
+    const stored = {
+      key,
+      size: bytes.byteLength,
+      checksums: {},
+    } as unknown as R2Object;
+    const { bucket } = fakeBucket(async (_key, value) => {
+      await consume(value);
+      return stored;
+    });
+
+    const result = await uploadBlob(
+      bucket,
+      { key, deadline: Date.now() + 60_000 },
+      streamOf(bytes),
+      hash,
+      bytes.byteLength
+    );
+
+    expect(result).toEqual({ ok: true, value: { key, size: bytes.byteLength } });
+  });
+
+  it('returns null when R2 resolves put without object metadata', async () => {
+    const bytes = encoder.encode('missing metadata');
+    const hash = await sha256(bytes);
+    const key = 'blob/no-object';
+    const { bucket } = fakeBucket(async (_key, value) => {
+      await consume(value);
+      return null;
+    });
+
+    const result = await uploadBlob(
+      bucket,
+      { key, deadline: Date.now() + 60_000 },
+      streamOf(bytes),
+      hash,
+      bytes.byteLength
+    );
+
+    expect(result).toEqual({ ok: true, value: null });
+  });
+
   it('streams a valid body to R2 with its declared hash', async () => {
     const bytes = encoder.encode('valid payload');
     const hash = await sha256(bytes);

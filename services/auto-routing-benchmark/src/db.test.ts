@@ -1073,7 +1073,7 @@ describe('rowsToRoutingTable', () => {
 });
 
 describe('case adoption SQL prepares (production migrations and real SQLite)', () => {
-  it('runs both adoption statements against the real schema', async () => {
+  it('runs both adoption statements against the real schema and marks adopted rows', async () => {
     const sqlite = new DatabaseSync(':memory:');
     applyBenchmarkMigrations(sqlite);
     const db = sqliteD1(sqlite);
@@ -1092,6 +1092,42 @@ describe('case adoption SQL prepares (production migrations and real SQLite)', (
           minimumRevision: 1,
         })
       ).resolves.toBe('none');
+
+      sqlite
+        .prepare(
+          `INSERT INTO benchmark_runs (id, router, kind, status, started_at, min_accuracy,
+            switch_cost_factor, max_concurrency, repetitions, engine_identity)
+           VALUES ('run-source', 'efficient', 'decider', 'completed', '2026-01-01T00:00:00.000Z',
+            0.7, 3, 0, 1, 'engine-adopt-probe')`
+        )
+        .run();
+      sqlite
+        .prepare(
+          `INSERT INTO case_results (run_id, model, variant, case_id, score, latency_ms,
+            cost_usd, rep, timed_out, exit_code, prompt_revision)
+           VALUES ('run-source', 'vendor/model', '', 'case-a', 1, 10, 0.01, 0, 0, 0, 1)`
+        )
+        .run();
+
+      await expect(
+        adoptReusableCaseResult(db, {
+          runId: 'run-adopt-probe',
+          router: 'efficient',
+          engineIdentity: 'engine-adopt-probe',
+          model: 'vendor/model',
+          variant: '',
+          rep: 0,
+          caseId: 'case-a',
+          minimumRevision: 1,
+        })
+      ).resolves.toBe('graded');
+      expect(
+        sqlite
+          .prepare(
+            "SELECT copied_from_prior FROM case_results WHERE run_id = 'run-adopt-probe' AND case_id = 'case-a'"
+          )
+          .get()
+      ).toEqual({ copied_from_prior: 1 });
     } finally {
       sqlite.close();
     }

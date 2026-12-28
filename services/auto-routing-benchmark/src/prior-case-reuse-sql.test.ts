@@ -37,6 +37,7 @@ const SCHEMA_SQL = `
     output_prefix TEXT, event_count INTEGER, last_event_types TEXT,
     tool_calls INTEGER, tool_names TEXT, step_count INTEGER, final_finish_reason TEXT,
     rep INTEGER NOT NULL, timed_out INTEGER NOT NULL, prompt_revision INTEGER NOT NULL DEFAULT 1,
+    copied_from_prior INTEGER,
     PRIMARY KEY (run_id, model, variant, case_id, rep)
   );
   CREATE TABLE pending_decider_outputs (
@@ -224,6 +225,7 @@ const gradedCaseResult: CaseResultRow = {
   rep: 0,
   timed_out: 0,
   prompt_revision: 2,
+  copied_from_prior: 0,
 };
 
 function results(db: DatabaseSync, runId: string) {
@@ -299,6 +301,7 @@ describe('reuseDeciderCaseResults (real SQLite)', () => {
       cached_input_tokens: null,
       output_tokens: 50,
       reasoning_tokens: 25,
+      copied_from_prior: 0,
     });
     expect(results(sqlite, 'destination').map(row => row.score)).toEqual([0]);
     expect(pending(sqlite, 'destination')).toEqual(remaining);
@@ -381,7 +384,11 @@ describe('reuseDeciderCaseResults (real SQLite)', () => {
     expect(copied.find(row => row.case_id === 'shared' && row.rep === 0)).toEqual({
       ...results(sqlite, 'new-z')[0],
       run_id: 'destination',
+      copied_from_prior: 1,
     });
+    expect(
+      copied.filter(row => row.case_id !== 'owned').every(row => row.copied_from_prior === 1)
+    ).toBe(true);
     expect(copied.find(row => row.case_id === 'zero')?.cost_usd).toBeNull();
     expect(copied.find(row => row.case_id === 'zero')).toMatchObject({
       input_tokens: null,

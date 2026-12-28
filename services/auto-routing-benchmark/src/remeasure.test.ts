@@ -296,6 +296,13 @@ describe('prompt transport re-measure (real SQLite)', () => {
       entries: [entry],
       minimumRevisions,
     });
+    expect(
+      sqlite
+        .prepare(
+          "SELECT COUNT(*) AS n FROM case_results WHERE run_id = 'remeasure' AND copied_from_prior IS NOT 1"
+        )
+        .get()
+    ).toEqual({ n: 0 });
     const cases = deciderCasesForRouter('efficient', MEASUREMENT_REVISION);
     const rerun = cases.filter(c => c.id in minimumRevisions).map(c => c.id);
     expect(caseIds('remeasure')).toEqual(

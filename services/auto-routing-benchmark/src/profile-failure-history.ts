@@ -63,11 +63,13 @@ const CASE_RESULT_IDENTITY_COLUMNS = new Set<string>([
 /**
  * Every `case_results` column a prior result copy preserves: both reuse paths copy the
  * source row column for column and only replace `run_id`. Identity columns
- * (run_id/model/variant/case_id/rep) are compared separately, so two rows are the same
- * stored measurement exactly when these values are equal.
+ * (run_id/model/variant/case_id/rep) are compared separately, and the copy-provenance
+ * marker `copied_from_prior` is excluded so legacy equality checks compare only the
+ * measurement content. Two rows are the same stored measurement exactly when these
+ * values are equal.
  */
 export const COPIED_CASE_RESULT_COLUMNS = CASE_RESULT_COLUMNS.filter(
-  column => !CASE_RESULT_IDENTITY_COLUMNS.has(column)
+  column => !CASE_RESULT_IDENTITY_COLUMNS.has(column) && column !== 'copied_from_prior'
 );
 
 /** A case result that is a real measurement: a wrong answer (score 0) is still valid. */
@@ -90,30 +92,44 @@ const COPIED_COLUMNS_MATCH_SQL = COPIED_CASE_RESULT_COLUMNS.map(
 ).join('\n      AND ');
 
 /**
- * Distinct `(model, variant, case_id, rep)` valid slots of one run that match a stored
- * measurement in a strictly earlier decider run of the same router and engine.
+ * Distinct `(model, variant, case_id, rep)` valid slots of one run that were copied from
+ * a stored measurement in a strictly earlier decider run of the same router and engine.
  *
- * Join order is load-bearing: `run_pairs` derives the run's own pairs with the
- * `run_id` prefix of the `case_results` PK, `prev_run` seeks the partial covering
+ * Marked rows (`copied_from_prior = 1`) are read directly. Only legacy rows whose marker
+ * is null are compared against history: `run_pairs` derives those rows' pairs with the
+ * `run_id` prefix of the `case_results` PK and drives the join, so an empty `run_pairs`
+ * (a fully marked run) never seeks a historical run; `prev_run` seeks the partial covering
  * `IX_benchmark_runs_decider_settled_engine_started`, `prev` seeks `(run_id, model, variant)`
- * on the same PK, and `curr` probes the full five-column PK. Comparing the copied columns inside
- * SQLite avoids returning historical result bodies over the wire, and deriving the pairs
- * in SQL keeps the whole answer in one statement for a single-snapshot batch.
+ * on the same PK, and `curr` probes the full five-column PK. The `EXISTS (SELECT 1 FROM
+ * run_pairs)` guard makes the skip explicit, while comparing the copied columns inside
+ * SQLite avoids returning historical result bodies over the wire and keeps the whole
+ * answer in one statement for a single-snapshot batch.
  *
- * Binds, in order: the current `run_id` (pair source), `router`, `engine_identity`, the
- * current `run_id` (comparison anchor), the current `run_id` (current run's rows).
+ * Binds, in order: two current `run_id` values (marked rows and legacy pairs), `router`,
+ * `engine_identity`, the current `run_id` (comparison anchor), the current `run_id`
+ * (current run's rows).
  */
-export const COPIED_VALID_CASE_SLOTS_SQL = `WITH run_pairs(model, variant) AS MATERIALIZED (
+export const COPIED_VALID_CASE_SLOTS_SQL = `WITH marked(model, variant, case_id, rep) AS MATERIALIZED (
+    SELECT DISTINCT model, variant, case_id, rep
+    FROM case_results
+    WHERE case_results.run_id = ? AND ${usableGradedResultSql('case_results')}
+      AND case_results.copied_from_prior = 1
+  ),
+  run_pairs(model, variant) AS MATERIALIZED (
     SELECT DISTINCT model, variant
     FROM case_results
     WHERE case_results.run_id = ? AND ${usableGradedResultSql('case_results')}
+      AND case_results.copied_from_prior IS NULL
   )
+  SELECT model, variant, case_id, rep FROM marked
+  UNION
   SELECT DISTINCT curr.model, curr.variant, curr.case_id, curr.rep
-  FROM benchmark_runs AS prev_run
-  CROSS JOIN run_pairs AS pair
+  FROM run_pairs AS pair
+  CROSS JOIN benchmark_runs AS prev_run
   CROSS JOIN case_results AS prev
   CROSS JOIN case_results AS curr
-  WHERE ${deciderRunScopeSql({ runAlias: 'prev_run', routerSql: '?', engineIdentitySql: '?' })}
+  WHERE EXISTS (SELECT 1 FROM run_pairs)
+    AND ${deciderRunScopeSql({ runAlias: 'prev_run', routerSql: '?', engineIdentitySql: '?' })}
     AND (prev_run.started_at, prev_run.id) < (
       SELECT started_at, id FROM benchmark_runs WHERE id = ?
     )
@@ -126,6 +142,7 @@ export const COPIED_VALID_CASE_SLOTS_SQL = `WITH run_pairs(model, variant) AS MA
     AND curr.variant = prev.variant
     AND curr.case_id = prev.case_id
     AND curr.rep = prev.rep
+    AND curr.copied_from_prior IS NULL
     AND ${usableGradedResultSql('curr')}
     AND ${COPIED_COLUMNS_MATCH_SQL}`;
 
@@ -146,7 +163,7 @@ export function copiedValidCaseSlotsStatement(
 ): D1PreparedStatement {
   return db
     .prepare(COPIED_VALID_CASE_SLOTS_SQL)
-    .bind(input.runId, input.router, input.engineIdentity, input.runId, input.runId);
+    .bind(input.runId, input.runId, input.router, input.engineIdentity, input.runId, input.runId);
 }
 
 /** Set of {@link copiedCaseSlotKey} values from the slots statement's rows. */
@@ -492,11 +509,22 @@ export async function settleProfileRunAttempts(
   });
 
   // `getCaseResultsWithCopiedSlots` hands over slots read in the same D1 snapshot as
-  // `rows`; only a caller that passed nothing falls back to one read here, and a run with
-  // no valid row asks for none at all.
+  // `rows`; a caller that passed nothing can use the per-row provenance marker when every
+  // valid row carries one, and only legacy rows without a marker fall back to one history
+  // read here. A run with no valid row asks for none at all.
+  const validRows = attemptRows.flatMap(item => item.rows).filter(isValidNewCaseResult);
+  const markedCopiedSlots =
+    validRows.length > 0 && validRows.every(row => row.copied_from_prior !== null)
+      ? new Set(
+          validRows
+            .filter(row => row.copied_from_prior === 1)
+            .map(row => copiedCaseSlotKey(row.model, row.variant, row.case_id, row.rep))
+        )
+      : null;
   const copiedSlots =
     input.copiedSlots ??
-    (attemptRows.some(item => item.rows.some(isValidNewCaseResult))
+    markedCopiedSlots ??
+    (validRows.length > 0
       ? parseCopiedValidCaseSlots(
           (
             await copiedValidCaseSlotsStatement(db, {

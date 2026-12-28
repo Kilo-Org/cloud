@@ -701,7 +701,9 @@ export async function syncPlatformRegistry(
     config,
     PLATFORM_SUBSCRIPTION_OWNER,
     config.deciderModels.map(model => ({ model: model.id })),
-    { fetchImpl, ctx }
+    // syncPlatformRegistryRows performs the exact registry diff below; admitting every
+    // snapshot pair here would issue a duplicate write batch on every drain tick.
+    { fetchImpl, ctx, admit: false }
   );
   const desired = snapshotPairs(snapshot);
   await syncPlatformRegistryRows(env.BENCH_DB, currentProfileContextFromConfig(config), desired);
@@ -2646,6 +2648,7 @@ async function recordDeciderOutput(
         rep: key.rep,
         timed_out: result.timedOut ? 1 : 0,
         prompt_revision: output.promptRevision,
+        copied_from_prior: 0,
       },
       settlement
     );
@@ -3439,6 +3442,7 @@ export async function processJob(
             rep,
             timed_out: 0,
             prompt_revision: state.measurementRevision,
+            copied_from_prior: 0,
           });
         } catch (error) {
           await upsertCaseResult(
@@ -5029,6 +5033,7 @@ function failedRow(
     rep,
     timed_out: 0,
     prompt_revision: promptRevision,
+    copied_from_prior: 0,
   };
 }
 

@@ -1067,6 +1067,7 @@ describe('processJob — scheduler-owned execution', () => {
         cost_usd: null,
         exit_code: 0,
         output_prefix: successfulCliResult.text,
+        copied_from_prior: 0,
       }),
       expect.anything()
     );
@@ -4223,6 +4224,7 @@ describe('processJob — scheduler waits and paid-call safety', () => {
         cost_usd: 0.01,
         exit_code: 1,
         timed_out: 1,
+        copied_from_prior: 0,
       }),
       expect.anything()
     );
@@ -4285,6 +4287,7 @@ describe('processJob — canonical registry publication', () => {
         rep: 0,
         timed_out: 0,
         prompt_revision: MEASUREMENT_REVISION,
+        copied_from_prior: 0,
       })),
     });
     vi.mocked(getExistingCaseResultIds).mockResolvedValue(new Set([benchCase.id]));

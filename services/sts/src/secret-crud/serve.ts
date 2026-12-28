@@ -1252,6 +1252,7 @@ async function serveSecretCrudRoutes(
           const settled = await deps.ledger.releaseExecution({
             requestId: parsed.data.requestId,
             requesterSub: staff.sub,
+            attemptId,
             now: now(),
           });
           if (
@@ -1654,6 +1655,7 @@ async function releaseFailedFresh(
   settlement: {
     requestId: string;
     requesterSub: string;
+    attemptId: string;
     now: () => number;
   },
   result: SecretCrudResult
@@ -1668,6 +1670,7 @@ async function releaseFailedFresh(
       const settled = await auditCtx.ledger.releaseExecution({
         requestId: settlement.requestId,
         requesterSub: settlement.requesterSub,
+        attemptId: settlement.attemptId,
         now: settlement.now(),
       });
       if (!settled.ok && (settled.reason === 'not_staff' || settled.reason === 'not_configured')) {

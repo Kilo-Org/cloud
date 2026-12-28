@@ -769,6 +769,10 @@ export function blockInFeed(tx: UtsDb, subject: string, keepMinutes: number) {
   `);
 }
 
+export const unblockWaitSeconds = (blockedAt: SQLWrapper) =>
+  sql<number>`CASE WHEN ${blockedAt} > now() - interval '60 seconds'
+  THEN least(60, greatest(1, ceil(60 - extract(epoch FROM now() - ${blockedAt}))::integer)) ELSE 0 END`;
+
 async function applyUnheld(
   tx: UtsDb,
   input: OperationInput,
@@ -806,8 +810,7 @@ async function applyUnheld(
       status: a.status,
       version: a.statusVersion,
       importVersion: a.credentialImportVersion,
-      wait: sql<number>`CASE WHEN ${a.blockedAt} > now() - interval '60 seconds'
-      THEN least(60, greatest(1, ceil(60 - extract(epoch FROM now() - ${a.blockedAt}))::integer)) ELSE 0 END`,
+      wait: unblockWaitSeconds(a.blockedAt),
     })
     .from(a)
     .where(target)

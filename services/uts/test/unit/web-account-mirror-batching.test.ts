@@ -82,6 +82,7 @@ type Fixture = {
     verifiedEmail?: string | null;
   }[];
   deletedKeys?: Buffer[];
+  account?: Partial<ReturnType<typeof accountRow>>;
   fences?: FenceRow[];
   remaining?: { passkey: boolean; method: boolean; sso?: boolean; ssoRequired?: boolean };
 };
@@ -98,7 +99,7 @@ function accountRow(version: number) {
     statusVersion: previous,
     emailVersion: previous,
     credentialImportVersion: previous,
-    blockedAt: null,
+    unblockWait: 0,
     credentialRecoveryRequired: false,
     importedAt,
     email: EMAIL,
@@ -112,7 +113,7 @@ function fixture(options: Fixture) {
   const statements: string[] = [];
   const executed: string[] = [];
   const executedQueries: { text: string; params: unknown[] }[] = [];
-  const account = accountRow(options.version);
+  const account = { ...accountRow(options.version), ...options.account };
 
   const tableName = (table: unknown) => {
     if (table === accounts) return 'accounts';
@@ -612,6 +613,34 @@ describe('web account mirror batching', () => {
     ]);
     const operations = result.subjectOperations();
     expect(operations.map(operation => operation.recoveryRequired)).toEqual([false, true]);
+  });
+
+  it('defers an unblock while the database cooldown wait is positive', async () => {
+    const email = {
+      id: randomUUID(),
+      accountId: SUBJECT,
+      provider: 'email' as const,
+      providerSubject: EMAIL,
+      legacyCredentialRef: identityRef('email', EMAIL),
+      verifiedEmail: EMAIL,
+      workosConnectionId: null,
+    };
+    const result = fixture({
+      version: 100,
+      methods: [email],
+      account: { status: 'blocked', unblockWait: 30 },
+    });
+    const row = await reconcileWebAccount(
+      result.tx,
+      snapshot(100, [identity('email', EMAIL, EMAIL)]),
+      'development',
+      RP_ID,
+      AUTHORITY
+    );
+    expect(row).toEqual({ outcome: 'unavailable' });
+    expect(
+      result.statements.filter(statement => /^(insert|update|delete):/.test(statement))
+    ).toEqual([]);
   });
 
   it('refuses a snapshot carrying a legacy alias when the same-version fence names the canonical subject', async () => {

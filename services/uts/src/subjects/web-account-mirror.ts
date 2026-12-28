@@ -50,7 +50,11 @@ import {
 import { removeMirroredCredentials } from './credential-removal';
 import { rejectAuthorityEffect } from './held-effects';
 import { replayFeedEntries } from './operation-receipts';
-import { applySubjectOperation, revokeForMirrorNarrowing } from './revoke-store';
+import {
+  applySubjectOperation,
+  revokeForMirrorNarrowing,
+  unblockWaitSeconds,
+} from './revoke-store';
 
 export type MirrorImportRow =
   | { outcome: 'imported' | 'already_imported'; feedEntries: FeedEntry[] }
@@ -291,7 +295,7 @@ export async function reconcileWebAccount(
       statusVersion: a.statusVersion,
       emailVersion: a.emailVersion,
       credentialImportVersion: a.credentialImportVersion,
-      blockedAt: a.blockedAt,
+      unblockWait: unblockWaitSeconds(a.blockedAt),
       credentialRecoveryRequired: a.credentialRecoveryRequired,
       importedAt: a.importedAt,
     })
@@ -686,11 +690,7 @@ export async function reconcileWebAccount(
   // An unblock inside the 60-second wait after the block would only retry later; answer
   // that before any write, exactly as the early status change did, so no mirror receipt
   // or credential write from this snapshot is committed ahead of the unblock.
-  if (
-    unblockDeferred !== null &&
-    account?.blockedAt != null &&
-    Date.parse(account.blockedAt) > Date.now() - 60_000
-  )
+  if (unblockDeferred !== null && (account?.unblockWait ?? 0) > 0)
     return { outcome: 'unavailable' };
   if (account && account.status !== request.status && request.status === 'blocked') {
     const result = await applySubjectOperation(

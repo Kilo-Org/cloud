@@ -1,3 +1,4 @@
+import { TRPCError } from '@trpc/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const {
@@ -251,6 +252,16 @@ describe('authorizeBotExecution Session DO RPCs', () => {
   });
 });
 
+function deferred<T>() {
+  let resolve: (value: T) => void = () => {};
+  let reject: (reason?: unknown) => void = () => {};
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
 describe('initiateFromKilocodeSessionV2 metadata reuse', () => {
   it('reuses bot runtime metadata without fetchSessionMetadata or getMetadata RPCs', async () => {
     checkBotRuntimeMock.mockResolvedValue({ live: true, metadata: botMetadata });
@@ -317,6 +328,119 @@ describe('initiateFromKilocodeSessionV2 metadata reuse', () => {
       { cloudAgentSessionId },
       sharedAdmissionContext
     );
+  });
+
+  it('starts the non-bot metadata read while session access is still pending', async () => {
+    const access = deferred<Awaited<ReturnType<typeof requireCurrentSessionAccessMock>>>();
+    requireCurrentSessionAccessMock.mockReturnValue(access.promise);
+    const caller = appRouter.createCaller(context);
+
+    const initiation = caller.initiateFromKilocodeSessionV2({ cloudAgentSessionId });
+    await vi.waitFor(() => expect(requireCurrentSessionAccessMock).toHaveBeenCalledTimes(1));
+    expect(fetchSessionMetadataMock).toHaveBeenCalledTimes(1);
+    expect(replayPreparedInitialMessageIfAlreadyAdmittedMock).not.toHaveBeenCalled();
+
+    access.resolve({
+      kiloSessionId: 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa',
+      organizationId: null,
+    });
+    await expect(initiation).resolves.toMatchObject({ messageId, executionId: messageId });
+    expect(replayPreparedInitialMessageIfAlreadyAdmittedMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses unauthorized access without waiting for pending metadata or running later stages', async () => {
+    const metadataRead = deferred<SessionMetadata | null>();
+    fetchSessionMetadataMock.mockReturnValue(metadataRead.promise);
+    requireCurrentSessionAccessMock.mockRejectedValue(
+      new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' })
+    );
+    const caller = appRouter.createCaller(context);
+
+    await expect(
+      caller.initiateFromKilocodeSessionV2({ cloudAgentSessionId })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    expect(fetchSessionMetadataMock).toHaveBeenCalledTimes(1);
+    expect(replayPreparedInitialMessageIfAlreadyAdmittedMock).not.toHaveBeenCalled();
+    expect(preflightRuntimeAuthorizationRecoveryMock).not.toHaveBeenCalled();
+    expect(preflightPreparedInitialPromptModelMock).not.toHaveBeenCalled();
+    expect(admitPreparedInitialMessageMock).not.toHaveBeenCalled();
+    metadataRead.resolve(null);
+  });
+
+  it('denies a bot launch with nullish runtime metadata without a fallback metadata read', async () => {
+    checkBotRuntimeMock.mockResolvedValue({ live: true, metadata: null });
+    const caller = appRouter.createCaller({
+      ...context,
+      botWorkGrant: launchBotWorkGrant,
+    } as TRPCContext);
+
+    await expect(
+      caller.initiateFromKilocodeSessionV2({ cloudAgentSessionId })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    expect(checkBotRuntimeMock).toHaveBeenCalledTimes(1);
+    expect(fetchSessionMetadataMock).not.toHaveBeenCalled();
+    expect(replayPreparedInitialMessageIfAlreadyAdmittedMock).not.toHaveBeenCalled();
+    expect(preflightRuntimeAuthorizationRecoveryMock).not.toHaveBeenCalled();
+    expect(preflightPreparedInitialPromptModelMock).not.toHaveBeenCalled();
+    expect(admitPreparedInitialMessageMock).not.toHaveBeenCalled();
+  });
+
+  it('keeps the access refusal when metadata also fails', async () => {
+    const access = deferred<Awaited<ReturnType<typeof requireCurrentSessionAccessMock>>>();
+    const metadataRead = deferred<SessionMetadata | null>();
+    fetchSessionMetadataMock.mockReturnValue(metadataRead.promise);
+    requireCurrentSessionAccessMock.mockReturnValue(access.promise);
+    const caller = appRouter.createCaller(context);
+
+    const initiation = caller.initiateFromKilocodeSessionV2({ cloudAgentSessionId });
+    await vi.waitFor(() => expect(fetchSessionMetadataMock).toHaveBeenCalledTimes(1));
+    metadataRead.reject(new Error('metadata read failed'));
+    access.reject(new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' }));
+
+    await expect(initiation).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(replayPreparedInitialMessageIfAlreadyAdmittedMock).not.toHaveBeenCalled();
+    expect(preflightRuntimeAuthorizationRecoveryMock).not.toHaveBeenCalled();
+    expect(preflightPreparedInitialPromptModelMock).not.toHaveBeenCalled();
+    expect(admitPreparedInitialMessageMock).not.toHaveBeenCalled();
+  });
+
+  it('propagates a metadata read failure after access succeeds', async () => {
+    const metadataRead = deferred<SessionMetadata | null>();
+    fetchSessionMetadataMock.mockReturnValue(metadataRead.promise);
+    const caller = appRouter.createCaller(context);
+
+    const initiation = caller.initiateFromKilocodeSessionV2({ cloudAgentSessionId });
+    await vi.waitFor(() => expect(requireCurrentSessionAccessMock).toHaveBeenCalledTimes(1));
+    metadataRead.reject(new Error('metadata read failed'));
+
+    await expect(initiation).rejects.toThrow('metadata read failed');
+    expect(replayPreparedInitialMessageIfAlreadyAdmittedMock).not.toHaveBeenCalled();
+    expect(preflightRuntimeAuthorizationRecoveryMock).not.toHaveBeenCalled();
+    expect(preflightPreparedInitialPromptModelMock).not.toHaveBeenCalled();
+    expect(admitPreparedInitialMessageMock).not.toHaveBeenCalled();
+  });
+
+  it('returns a replay acknowledgment without running later preflight stages', async () => {
+    replayPreparedInitialMessageIfAlreadyAdmittedMock.mockResolvedValue({
+      cloudAgentSessionId,
+      status: 'started',
+      streamUrl: `/stream?cloudAgentSessionId=${cloudAgentSessionId}`,
+      messageId,
+      delivery: 'queued',
+    });
+    const caller = appRouter.createCaller(context);
+
+    await expect(
+      caller.initiateFromKilocodeSessionV2({ cloudAgentSessionId })
+    ).resolves.toMatchObject({ messageId, executionId: messageId });
+
+    expect(fetchSessionMetadataMock).toHaveBeenCalledTimes(1);
+    expect(replayPreparedInitialMessageIfAlreadyAdmittedMock).toHaveBeenCalledTimes(1);
+    expect(preflightRuntimeAuthorizationRecoveryMock).not.toHaveBeenCalled();
+    expect(preflightPreparedInitialPromptModelMock).not.toHaveBeenCalled();
+    expect(admitPreparedInitialMessageMock).not.toHaveBeenCalled();
   });
 });
 

@@ -46,6 +46,7 @@ import {
   botGrantDenied,
 } from '../../bot-work-grant.js';
 import { fetchSessionMetadata, parseFetchedSessionMetadata } from '../../session/metadata.js';
+import type { SessionMetadata } from '../../persistence/session-metadata.js';
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
 import { dispatchedKilocodeModelId } from '../../persistence/model-utils.js';
 import type { TRPCContext } from '../../types.js';
@@ -114,6 +115,13 @@ export function createSessionExecutionV2Handlers() {
           }
           logger.setTags({ userId: ctx.userId, sessionId, preparedSession: true });
           logger.info('Initiating V2 session from prepared session');
+          const replayBudget = createDOReplayBudget(signal);
+          const metadataRead = ctx.botWorkGrant
+            ? undefined
+            : fetchSessionMetadata(ctx.env, ctx.userId, sessionId, replayBudget).then(
+                metadata => ({ ok: true as const, metadata }),
+                (error: unknown) => ({ ok: false as const, error })
+              );
           await requireCurrentSessionAccess({
             env: ctx.env,
             kiloUserId: ctx.userId,
@@ -123,11 +131,17 @@ export function createSessionExecutionV2Handlers() {
               : expectedSessionOrganizationId(ctx),
             validatedSessionAccess: ctx.validatedSessionAccess,
           });
-          const replayBudget = createDOReplayBudget(signal);
-          const botMetadata = await authorizeBotExecution(ctx, sessionId, 'initiate');
-          const prefetchedMetadata =
-            botMetadata ??
-            (await fetchSessionMetadata(ctx.env, ctx.userId, sessionId, replayBudget));
+          let prefetchedMetadata: SessionMetadata | null;
+          if (metadataRead) {
+            const result = await metadataRead;
+            if (!result.ok) throw result.error;
+            prefetchedMetadata = result.metadata;
+          } else {
+            const botMetadata = await authorizeBotExecution(ctx, sessionId, 'initiate');
+            prefetchedMetadata =
+              botMetadata ??
+              (await fetchSessionMetadata(ctx.env, ctx.userId, sessionId, replayBudget));
+          }
           const admissionInput = { cloudAgentSessionId: input.cloudAgentSessionId };
           const admissionContext = {
             env: ctx.env,

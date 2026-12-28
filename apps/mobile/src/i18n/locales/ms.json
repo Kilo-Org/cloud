@@ -3812,6 +3812,27 @@
       "permissionDenied": "Hanya pemilik, pentadbir atau pengurus pengebilan organisasi boleh mengurus pasukan anak.",
       "roleInChildTeam": "{{role}} dalam pasukan anak",
       "title": "Pasukan anak"
+    },
+    "setup": {
+      "title": "Persediaan organisasi",
+      "permissionDenied": "Hanya pemilik, pentadbir atau pengurus pengebilan organisasi boleh menyediakan organisasi ini. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Tidak dapat memuatkan kemajuan persediaan",
+      "loadErrorMessage": "Sila semak sambungan anda dan cuba lagi.",
+      "emptyTitle": "Tiada langkah persediaan",
+      "emptyDescription": "Organisasi ini tidak mempunyai langkah persediaan buat masa ini.",
+      "progressLabel": "Kemajuan persediaan",
+      "progress": "{{completed}} daripada {{total}} selesai",
+      "checklistLabel": "Senarai semak persediaan",
+      "completeTitle": "Persediaan selesai",
+      "completeDescription": "Organisasi anda sedia untuk digunakan.",
+      "exit": "Kembali ke organisasi",
+      "step": {
+        "sourceControl": "Sambungkan kawalan sumber",
+        "codeReviewer": "Dayakan Code Reviewer",
+        "inviteTeam": "Jemput pasukan anda",
+        "done": "Selesai",
+        "notStarted": "Belum bermula"
+      }
     }
   },
   "authErrors": {

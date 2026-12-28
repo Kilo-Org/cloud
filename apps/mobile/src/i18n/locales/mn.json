@@ -3874,6 +3874,27 @@
       "permissionDenied": "Охин багуудыг зөвхөн байгууллагын эзэмшигч, админ эсвэл төлбөрийн менежер удирдах боломжтой.",
       "roleInChildTeam": "Охин баг дахь {{role}}",
       "title": "Охин багууд"
+    },
+    "setup": {
+      "title": "Байгууллага тохируулах",
+      "permissionDenied": "Зөвхөн байгууллагын эзэмшигч, админ эсвэл төлбөрийн менежер энэ байгууллагыг тохируулах боломжтой. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Тохиргооны явцыг ачаалж чадсангүй",
+      "loadErrorMessage": "Холболтоо шалгаад дахин оролдоно уу.",
+      "emptyTitle": "Тохиргооны алхам алга",
+      "emptyDescription": "Энэ байгууллагад одоогоор тохиргооны алхам байхгүй.",
+      "progressLabel": "Тохиргооны явц",
+      "progress": "{{completed}} / {{total}} дууссан",
+      "checklistLabel": "Тохиргооны шалгах жагсаалт",
+      "completeTitle": "Тохиргоо дууссан",
+      "completeDescription": "Танай байгууллага ашиглахад бэлэн боллоо.",
+      "exit": "Байгууллага руу буцах",
+      "step": {
+        "sourceControl": "Эх кодын удирдлага холбох",
+        "codeReviewer": "Code Reviewer идэвхжүүлэх",
+        "inviteTeam": "Багийг урих",
+        "done": "Дууссан",
+        "notStarted": "Одоогоор эхлээгүй"
+      }
     }
   },
   "authErrors": {

@@ -3874,6 +3874,27 @@
       "permissionDenied": "Еншілес топтарды тек ұйымның иесі, әкімшісі немесе төлем менеджері басқара алады.",
       "roleInChildTeam": "Еншілес топтағы {{role}}",
       "title": "Еншілес топтар"
+    },
+    "setup": {
+      "title": "Ұйымды баптау",
+      "permissionDenied": "Бұл ұйымды тек ұйымның иесі, әкімшісі немесе төлем менеджері баптай алады. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Баптау барысы жүктелмеді",
+      "loadErrorMessage": "Байланысыңызды тексеріп, қайталап көріңіз.",
+      "emptyTitle": "Баптау қадамдары жоқ",
+      "emptyDescription": "Бұл ұйымда қазір баптау қадамдары жоқ.",
+      "progressLabel": "Баптау барысы",
+      "progress": "{{completed}} / {{total}} аяқталды",
+      "checklistLabel": "Баптау тексеру тізімі",
+      "completeTitle": "Баптау аяқталды",
+      "completeDescription": "Ұйымыңыз пайдалануға дайын.",
+      "exit": "Ұйымға оралу",
+      "step": {
+        "sourceControl": "Бастапқы кодты басқаруды қосу",
+        "codeReviewer": "Code Reviewer мүмкіндігін қосу",
+        "inviteTeam": "Командаңызды шақырыңыз",
+        "done": "Аяқталды",
+        "notStarted": "Әлі басталмады"
+      }
     }
   },
   "authErrors": {

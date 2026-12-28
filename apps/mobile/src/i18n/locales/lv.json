@@ -3944,6 +3944,27 @@
       "permissionDenied": "Apakškomandas var pārvaldīt tikai organizācijas īpašnieks, administrators vai norēķinu pārvaldnieks.",
       "roleInChildTeam": "{{role}} apakškomandā",
       "title": "Apakškomandas"
+    },
+    "setup": {
+      "title": "Organizācijas iestatīšana",
+      "permissionDenied": "Tikai organizācijas īpašnieks, administrators vai norēķinu pārvaldnieks var iestatīt šo organizāciju. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Neizdevās ielādēt iestatīšanas gaitu",
+      "loadErrorMessage": "Lūdzu, pārbaudiet savienojumu un mēģiniet vēlreiz.",
+      "emptyTitle": "Nav iestatīšanas soļu",
+      "emptyDescription": "Šai organizācijai pašlaik nav iestatīšanas soļu.",
+      "progressLabel": "Iestatīšanas gaita",
+      "progress": "Pabeigti {{completed}} no {{total}}",
+      "checklistLabel": "Iestatīšanas kontrolsaraksts",
+      "completeTitle": "Iestatīšana pabeigta",
+      "completeDescription": "Jūsu organizācija ir gatava lietošanai.",
+      "exit": "Atpakaļ uz organizāciju",
+      "step": {
+        "sourceControl": "Pievienot avota koda kontroli",
+        "codeReviewer": "Iespējot Code Reviewer",
+        "inviteTeam": "Uzaicināt savu komandu",
+        "done": "Pabeigts",
+        "notStarted": "Vēl nav sākts"
+      }
     }
   },
   "authErrors": {

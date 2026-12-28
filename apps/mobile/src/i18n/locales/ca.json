@@ -3944,6 +3944,27 @@
       "permissionDenied": "Només un propietari, administrador o gestor de facturació d'una organització pot gestionar els equips filials.",
       "roleInChildTeam": "{{role}} a l'equip filial",
       "title": "Equips filials"
+    },
+    "setup": {
+      "title": "Configuració de l'organització",
+      "permissionDenied": "Només un propietari, administrador o gestor de facturació d'una organització pot configurar aquesta organització. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "No s'ha pogut carregar el progrés de la configuració",
+      "loadErrorMessage": "Comprova la connexió i torna-ho a provar.",
+      "emptyTitle": "No hi ha passos de configuració",
+      "emptyDescription": "Aquesta organització no té cap pas de configuració en aquest moment.",
+      "progressLabel": "Progrés de la configuració",
+      "progress": "{{completed}} de {{total}} completats",
+      "checklistLabel": "Llista de comprovació de la configuració",
+      "completeTitle": "Configuració completada",
+      "completeDescription": "La teva organització està a punt per utilitzar-se.",
+      "exit": "Torna a l'organització",
+      "step": {
+        "sourceControl": "Connecta el control de codi font",
+        "codeReviewer": "Activa Code Reviewer",
+        "inviteTeam": "Convida el teu equip",
+        "done": "Completat",
+        "notStarted": "Encara no iniciat"
+      }
     }
   },
   "authErrors": {

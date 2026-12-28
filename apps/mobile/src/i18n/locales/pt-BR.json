@@ -4006,6 +4006,27 @@
       "permissionDenied": "Somente proprietários, administradores ou gerentes de cobrança de uma organização podem gerenciar equipes filhas.",
       "roleInChildTeam": "{{role}} na equipe filha",
       "title": "Equipes filhas"
+    },
+    "setup": {
+      "title": "Configuração da organização",
+      "permissionDenied": "Somente um proprietário, administrador ou gerente de cobrança da organização pode configurar esta organização. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Não foi possível carregar o progresso da configuração",
+      "emptyTitle": "Nenhuma etapa de configuração",
+      "emptyDescription": "Esta organização não tem etapas de configuração no momento.",
+      "progressLabel": "Progresso da configuração",
+      "progress": "{{completed}} de {{total}} concluído",
+      "checklistLabel": "Lista de verificação de configuração",
+      "completeTitle": "Configuração concluída",
+      "completeDescription": "Sua organização está pronta para uso.",
+      "exit": "Voltar para a organização",
+      "step": {
+        "sourceControl": "Conectar controle de código-fonte",
+        "codeReviewer": "Ativar Code Reviewer",
+        "inviteTeam": "Convidar sua equipe",
+        "done": "Concluído",
+        "notStarted": "Ainda não iniciado"
+      },
+      "loadErrorMessage": "Verifique sua conexão e tente novamente."
     }
   },
   "feedback": {

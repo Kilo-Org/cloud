@@ -4084,6 +4084,27 @@
       "permissionDenied": "Ní féidir ach le húinéir, riarthóir nó bainisteoir billeála eagraíochta foirne linbh a bhainistiú.",
       "roleInChildTeam": "{{role}} i bhfoireann linbh",
       "title": "Foirne linbh"
+    },
+    "setup": {
+      "title": "Socrú eagraíochta",
+      "permissionDenied": "Ní féidir ach le húinéir, riarthóir nó bainisteoir billeála eagraíochta an eagraíocht seo a shocrú. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Níorbh fhéidir dul chun cinn an tsocraithe a lódáil",
+      "loadErrorMessage": "Seiceáil do cheangal agus bain triail eile as.",
+      "emptyTitle": "Níl aon chéimeanna socraithe",
+      "emptyDescription": "Níl aon chéimeanna socraithe ag an eagraíocht seo faoi láthair.",
+      "progressLabel": "Dul chun cinn an tsocraithe",
+      "progress": "{{completed}} de {{total}} críochnaithe",
+      "checklistLabel": "Seicliosta socraithe",
+      "completeTitle": "Socrú críochnaithe",
+      "completeDescription": "Tá d'eagraíocht réidh le húsáid.",
+      "exit": "Ar ais go dtí an eagraíocht",
+      "step": {
+        "sourceControl": "Ceangail rialú foinse",
+        "codeReviewer": "Cumasaigh Athbhreithneoir Cóid",
+        "inviteTeam": "Tabhair cuireadh do do fhoireann",
+        "done": "Críochnaithe",
+        "notStarted": "Níor tosaíodh fós"
+      }
     }
   },
   "authErrors": {

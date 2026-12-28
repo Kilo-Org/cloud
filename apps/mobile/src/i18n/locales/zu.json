@@ -3874,6 +3874,27 @@
       "permissionDenied": "Ngumnikazi wenhlangano, umlawuli noma umphathi wokukhokha kuphela ongaphatha amathimba angaphansi.",
       "roleInChildTeam": "{{role}} ethimbeni elingaphansi",
       "title": "Amathimba angaphansi"
+    },
+    "setup": {
+      "title": "Ukusethwa kwenhlangano",
+      "permissionDenied": "Ngumnikazi wenhlangano, umlawuli noma umphathi wokukhokha kuphela ongasetha le nhlangano. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Ayikwazanga ukulayisha inqubekela phambili yokusetha",
+      "emptyTitle": "Azikho izinyathelo zokusetha",
+      "emptyDescription": "Le nhlangano ayinazinyathelo zokusetha okwamanje.",
+      "progressLabel": "Inqubekela phambili yokusetha",
+      "progress": "{{completed}} kwezingu-{{total}} kuqediwe",
+      "checklistLabel": "Uhlu lokuhlola lokusetha",
+      "completeTitle": "Ukusetha kuqediwe",
+      "completeDescription": "Inhlangano yakho isilungele ukusetshenziswa.",
+      "exit": "Buyela enhlanganweni",
+      "step": {
+        "sourceControl": "Xhuma ukulawulwa komthombo",
+        "codeReviewer": "Vumela Isibuyekezi Sekhodi",
+        "inviteTeam": "Mema ithimba lakho",
+        "done": "Kuqediwe",
+        "notStarted": "Akukakaqali"
+      },
+      "loadErrorMessage": "Sicela uhlole ukuxhumana kwakho futhi uzame futhi."
     }
   },
   "authErrors": {

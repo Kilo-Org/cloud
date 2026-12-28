@@ -4014,6 +4014,27 @@
       "permissionDenied": "Só um proprietário, administrador ou gestor de faturação de uma organização pode gerir equipas subordinadas.",
       "roleInChildTeam": "{{role}} na equipa subordinada",
       "title": "Equipas subordinadas"
+    },
+    "setup": {
+      "title": "Configuração da organização",
+      "permissionDenied": "Só um proprietário, administrador ou gestor de faturação de uma organização pode configurar esta organização. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Não foi possível carregar o progresso da configuração",
+      "emptyTitle": "Sem passos de configuração",
+      "emptyDescription": "Esta organização não tem passos de configuração neste momento.",
+      "progressLabel": "Progresso da configuração",
+      "progress": "{{completed}} de {{total}} concluídos",
+      "checklistLabel": "Lista de verificação da configuração",
+      "completeTitle": "Configuração concluída",
+      "completeDescription": "A sua organização está pronta a utilizar.",
+      "exit": "Voltar à organização",
+      "step": {
+        "sourceControl": "Ligar o controlo de código-fonte",
+        "codeReviewer": "Ativar o Code Reviewer",
+        "inviteTeam": "Convidar a sua equipa",
+        "done": "Concluído",
+        "notStarted": "Ainda não iniciado"
+      },
+      "loadErrorMessage": "Verifique a sua ligação e tente novamente."
     }
   },
   "authErrors": {

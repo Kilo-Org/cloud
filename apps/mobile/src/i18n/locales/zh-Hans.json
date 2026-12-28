@@ -3802,6 +3802,27 @@
       "permissionDenied": "只有组织所有者、管理员或账单管理员才能管理子团队。",
       "roleInChildTeam": "子团队中的{{role}}",
       "title": "子团队"
+    },
+    "setup": {
+      "title": "组织初始设置",
+      "permissionDenied": "只有组织所有者、管理员或账单管理员才能设置此组织。 $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "无法加载初始设置进度",
+      "emptyTitle": "没有初始设置步骤",
+      "emptyDescription": "此组织当前没有初始设置步骤。",
+      "progressLabel": "初始设置进度",
+      "progress": "已完成 {{completed}}，共 {{total}} 项",
+      "checklistLabel": "初始设置清单",
+      "completeTitle": "初始设置完成",
+      "completeDescription": "你的组织已准备就绪。",
+      "exit": "返回组织",
+      "step": {
+        "sourceControl": "连接源代码管理",
+        "codeReviewer": "启用 Code Reviewer",
+        "inviteTeam": "邀请团队成员",
+        "done": "已完成",
+        "notStarted": "尚未开始"
+      },
+      "loadErrorMessage": "请检查您的连接并重试。"
     }
   },
   "feedback": {

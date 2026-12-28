@@ -3944,6 +3944,27 @@
       "permissionDenied": "Doar proprietarul, un administrator sau un manager de facturare al organizației poate gestiona echipele subordonate.",
       "roleInChildTeam": "{{role}} în echipa subordonată",
       "title": "Echipe subordonate"
+    },
+    "setup": {
+      "title": "Configurare organizație",
+      "permissionDenied": "Doar proprietarul, un administrator sau un manager de facturare al organizației poate configura această organizație. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Nu s-a putut încărca progresul configurării",
+      "emptyTitle": "Niciun pas de configurare",
+      "emptyDescription": "Această organizație nu are pași de configurare momentan.",
+      "progressLabel": "Progres configurare",
+      "progress": "{{completed}} din {{total}} finalizate",
+      "checklistLabel": "Listă de verificare configurare",
+      "completeTitle": "Configurare finalizată",
+      "completeDescription": "Organizația ta este gata de utilizare.",
+      "exit": "Înapoi la organizație",
+      "step": {
+        "sourceControl": "Conectează controlul sursă",
+        "codeReviewer": "Activează Code Reviewer",
+        "inviteTeam": "Invită-ți echipa",
+        "done": "Finalizat",
+        "notStarted": "Nu a început încă"
+      },
+      "loadErrorMessage": "Verifică-ți conexiunea și încearcă din nou."
     }
   },
   "authErrors": {

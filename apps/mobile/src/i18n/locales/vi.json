@@ -3866,6 +3866,27 @@
       "permissionDenied": "Chỉ chủ sở hữu tổ chức, quản trị viên hoặc người quản lý thanh toán mới có thể quản lý nhóm con.",
       "roleInChildTeam": "{{role}} trong nhóm con",
       "title": "Nhóm con"
+    },
+    "setup": {
+      "title": "Thiết lập tổ chức",
+      "permissionDenied": "Chỉ chủ sở hữu, quản trị viên hoặc người quản lý thanh toán của tổ chức mới có thể thiết lập tổ chức này. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Không thể tải tiến độ thiết lập",
+      "emptyTitle": "Không có bước thiết lập",
+      "emptyDescription": "Tổ chức này hiện không có bước thiết lập nào.",
+      "progressLabel": "Tiến độ thiết lập",
+      "progress": "Đã hoàn tất {{completed}}/{{total}}",
+      "checklistLabel": "Danh sách kiểm tra thiết lập",
+      "completeTitle": "Thiết lập hoàn tất",
+      "completeDescription": "Tổ chức của bạn đã sẵn sàng sử dụng.",
+      "exit": "Quay lại tổ chức",
+      "step": {
+        "sourceControl": "Kết nối quản lý mã nguồn",
+        "codeReviewer": "Bật Code Reviewer",
+        "inviteTeam": "Mời nhóm của bạn",
+        "done": "Hoàn tất",
+        "notStarted": "Chưa bắt đầu"
+      },
+      "loadErrorMessage": "Vui lòng kiểm tra kết nối của bạn và thử lại."
     }
   },
   "feedback": {

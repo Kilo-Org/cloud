@@ -3866,6 +3866,27 @@
       "permissionDenied": "सिर्फ़ संगठन का मालिक, एडमिन या बिलिंग प्रबंधक ही चाइल्ड टीमों को प्रबंधित कर सकता है।",
       "roleInChildTeam": "चाइल्ड टीम में {{role}}",
       "title": "चाइल्ड टीमें"
+    },
+    "setup": {
+      "title": "संगठन सेटअप",
+      "permissionDenied": "सिर्फ़ संगठन के मालिक, एडमिन या बिलिंग प्रबंधक ही इस संगठन को सेटअप कर सकते हैं। $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "सेटअप प्रगति लोड नहीं हो सकी",
+      "loadErrorMessage": "कृपया अपना कनेक्शन जाँचें और फिर से प्रयास करें।",
+      "emptyTitle": "कोई सेटअप चरण नहीं",
+      "emptyDescription": "इस संगठन में अभी कोई सेटअप चरण नहीं हैं।",
+      "progressLabel": "सेटअप प्रगति",
+      "progress": "{{total}} में से {{completed}} पूर्ण",
+      "checklistLabel": "सेटअप चेकलिस्ट",
+      "completeTitle": "सेटअप पूर्ण",
+      "completeDescription": "आपका संगठन उपयोग के लिए तैयार है।",
+      "exit": "संगठन पर वापस जाएँ",
+      "step": {
+        "sourceControl": "सोर्स कंट्रोल कनेक्ट करें",
+        "codeReviewer": "Code Reviewer सक्षम करें",
+        "inviteTeam": "अपनी टीम को आमंत्रित करें",
+        "done": "पूर्ण",
+        "notStarted": "अभी शुरू नहीं हुआ"
+      }
     }
   },
   "feedback": {

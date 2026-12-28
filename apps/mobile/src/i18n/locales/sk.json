@@ -4014,6 +4014,27 @@
       "permissionDenied": "Podriadené tímy môže spravovať iba vlastník, správca alebo správca fakturácie organizácie.",
       "roleInChildTeam": "{{role}} v podriadenom tíme",
       "title": "Podriadené tímy"
+    },
+    "setup": {
+      "title": "Nastavenie organizácie",
+      "permissionDenied": "Túto organizáciu môže nastaviť iba vlastník, správca alebo správca fakturácie organizácie. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Nepodarilo sa načítať priebeh nastavenia",
+      "emptyTitle": "Žiadne kroky nastavenia",
+      "emptyDescription": "Táto organizácia momentálne nemá žiadne kroky nastavenia.",
+      "progressLabel": "Priebeh nastavenia",
+      "progress": "{{completed}} z {{total}} dokončených",
+      "checklistLabel": "Kontrolný zoznam nastavenia",
+      "completeTitle": "Nastavenie dokončené",
+      "completeDescription": "Vaša organizácia je pripravená na používanie.",
+      "exit": "Späť na organizáciu",
+      "step": {
+        "sourceControl": "Pripojiť správu zdrojov",
+        "codeReviewer": "Povoliť Code Reviewer",
+        "inviteTeam": "Pozvať svoj tím",
+        "done": "Dokončené",
+        "notStarted": "Zatiaľ nezačaté"
+      },
+      "loadErrorMessage": "Skontrolujte pripojenie a skúste to znova."
     }
   },
   "authErrors": {

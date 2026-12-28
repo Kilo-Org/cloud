@@ -3874,6 +3874,27 @@
       "permissionDenied": "Alammeeskondi saavad hallata ainult organisatsiooni omanik, administraator või arveldushaldur.",
       "roleInChildTeam": "{{role}} alammeeskonnas",
       "title": "Alammeeskonnad"
+    },
+    "setup": {
+      "title": "Organisatsiooni seadistamine",
+      "permissionDenied": "Seda organisatsiooni saavad seadistada ainult organisatsiooni omanik, administraator või arveldushaldur. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Seadistamise edenemist ei õnnestunud laadida",
+      "loadErrorMessage": "Palun kontrollige ühendust ja proovige uuesti.",
+      "emptyTitle": "Seadistamisetappe pole",
+      "emptyDescription": "Sellel organisatsioonil pole praegu seadistamisetappe.",
+      "progressLabel": "Seadistamise edenemine",
+      "progress": "{{completed}}/{{total}} valmis",
+      "checklistLabel": "Seadistamise kontrollnimekiri",
+      "completeTitle": "Seadistamine lõpetatud",
+      "completeDescription": "Teie organisatsioon on kasutamiseks valmis.",
+      "exit": "Tagasi organisatsiooni juurde",
+      "step": {
+        "sourceControl": "Ühendage lähtekoodihaldus",
+        "codeReviewer": "Lubage Code Reviewer",
+        "inviteTeam": "Kutsuge oma meeskond",
+        "done": "Valmis",
+        "notStarted": "Pole veel alustatud"
+      }
     }
   },
   "authErrors": {

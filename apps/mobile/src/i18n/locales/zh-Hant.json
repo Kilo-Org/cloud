@@ -3803,6 +3803,27 @@
       "permissionDenied": "只有組織擁有者、管理員或帳單管理員可以管理子團隊。",
       "roleInChildTeam": "子團隊中的{{role}}",
       "title": "子團隊"
+    },
+    "setup": {
+      "title": "組織設定",
+      "permissionDenied": "只有組織擁有者、管理員或帳單管理員可以設定此組織。 $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "無法載入設定進度",
+      "emptyTitle": "沒有設定步驟",
+      "emptyDescription": "此組織目前沒有設定步驟。",
+      "progressLabel": "設定進度",
+      "progress": "已完成 {{completed}}，共 {{total}}",
+      "checklistLabel": "設定檢查清單",
+      "completeTitle": "設定完成",
+      "completeDescription": "你的組織已準備就緒。",
+      "exit": "返回組織",
+      "step": {
+        "sourceControl": "連接原始碼控制",
+        "codeReviewer": "啟用 Code Reviewer",
+        "inviteTeam": "邀請你的團隊",
+        "done": "已完成",
+        "notStarted": "尚未開始"
+      },
+      "loadErrorMessage": "請檢查您的連線並再試一次。"
     }
   },
   "feedback": {

@@ -4006,6 +4006,27 @@
       "permissionDenied": "Zespołami podrzędnymi może zarządzać tylko właściciel, administrator lub osoba zarządzająca rozliczeniami organizacji.",
       "roleInChildTeam": "{{role}} w zespole podrzędnym",
       "title": "Zespoły podrzędne"
+    },
+    "setup": {
+      "title": "Konfiguracja organizacji",
+      "permissionDenied": "Tylko właściciel, administrator lub osoba zarządzająca rozliczeniami organizacji może skonfigurować tę organizację. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Nie udało się wczytać postępu konfiguracji",
+      "emptyTitle": "Brak kroków konfiguracji",
+      "emptyDescription": "Ta organizacja nie ma teraz żadnych kroków konfiguracji.",
+      "progressLabel": "Postęp konfiguracji",
+      "progress": "Ukończono {{completed}} z {{total}}",
+      "checklistLabel": "Lista kontrolna konfiguracji",
+      "completeTitle": "Konfiguracja zakończona",
+      "completeDescription": "Twoja organizacja jest gotowa do użycia.",
+      "exit": "Powrót do organizacji",
+      "step": {
+        "sourceControl": "Połącz kontrolę wersji",
+        "codeReviewer": "Włącz Code Reviewer",
+        "inviteTeam": "Zaproś zespół",
+        "done": "Ukończono",
+        "notStarted": "Jeszcze nie rozpoczęto"
+      },
+      "loadErrorMessage": "Sprawdź połączenie i spróbuj ponownie."
     }
   },
   "feedback": {

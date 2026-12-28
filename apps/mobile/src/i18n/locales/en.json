@@ -3754,6 +3754,27 @@
       "createdNotListed": "Organization created. It will appear in the picker shortly.",
       "trialNote": "Your 14-day Enterprise trial starts when you create it. Plans are bought on the web."
     },
+    "setup": {
+      "title": "Organization setup",
+      "permissionDenied": "Only an organization owner, admin or billing manager can set up this organization. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Couldn't load setup progress",
+      "loadErrorMessage": "Please check your connection and try again.",
+      "emptyTitle": "No setup steps",
+      "emptyDescription": "This organization has no setup steps right now.",
+      "progressLabel": "Setup progress",
+      "progress": "{{completed}} of {{total}} complete",
+      "checklistLabel": "Setup checklist",
+      "completeTitle": "Setup complete",
+      "completeDescription": "Your organization is ready to use.",
+      "exit": "Back to organization",
+      "step": {
+        "sourceControl": "Connect source control",
+        "codeReviewer": "Enable Code Reviewer",
+        "inviteTeam": "Invite your team",
+        "done": "Complete",
+        "notStarted": "Not yet started"
+      }
+    },
     "creditActivity": {
       "emptyDescription": "Purchases, usage, and credit adjustments for this organization will appear here as they happen.",
       "emptyTitle": "No credit activity",

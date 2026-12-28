@@ -3866,6 +3866,27 @@
       "permissionDenied": "Alt ekipleri yalnızca bir kuruluş sahibi, yöneticisi veya faturalandırma yöneticisi yönetebilir.",
       "roleInChildTeam": "Alt ekipte {{role}}",
       "title": "Alt ekipler"
+    },
+    "setup": {
+      "title": "Kuruluş kurulumu",
+      "permissionDenied": "Bu kuruluşun kurulumunu yalnızca kuruluş sahibi, yöneticisi veya faturalandırma yöneticisi yapabilir. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Kurulum ilerlemesi yüklenemedi",
+      "emptyTitle": "Kurulum adımı yok",
+      "emptyDescription": "Bu kuruluşun şu anda kurulum adımı yok.",
+      "progressLabel": "Kurulum ilerlemesi",
+      "progress": "{{completed}} / {{total}} tamamlandı",
+      "checklistLabel": "Kurulum kontrol listesi",
+      "completeTitle": "Kurulum tamamlandı",
+      "completeDescription": "Kuruluşunuz kullanıma hazır.",
+      "exit": "Kuruluşa dön",
+      "step": {
+        "sourceControl": "Kaynak kontrol sistemini bağlayın",
+        "codeReviewer": "Code Reviewer'ı etkinleştirin",
+        "inviteTeam": "Ekibinizi davet edin",
+        "done": "Tamamlandı",
+        "notStarted": "Henüz başlamadı"
+      },
+      "loadErrorMessage": "Lütfen bağlantınızı kontrol edip tekrar deneyin."
     }
   },
   "feedback": {

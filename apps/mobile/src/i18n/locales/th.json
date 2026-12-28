@@ -3812,6 +3812,27 @@
       "permissionDenied": "เฉพาะเจ้าขององค์กร ผู้ดูแลระบบ หรือผู้ดูแลการเรียกเก็บเงินเท่านั้นที่จัดการทีมย่อยได้",
       "roleInChildTeam": "{{role}} ในทีมย่อย",
       "title": "ทีมย่อย"
+    },
+    "setup": {
+      "title": "การตั้งค่าองค์กร",
+      "permissionDenied": "เฉพาะเจ้าของ ผู้ดูแลระบบ หรือผู้ดูแลการเรียกเก็บเงินขององค์กรเท่านั้นที่ตั้งค่าองค์กรนี้ได้ $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "ไม่สามารถโหลดความคืบหน้าการตั้งค่าได้",
+      "emptyTitle": "ไม่มีขั้นตอนการตั้งค่า",
+      "emptyDescription": "องค์กรนี้ไม่มีขั้นตอนการตั้งค่าในขณะนี้",
+      "progressLabel": "ความคืบหน้าการตั้งค่า",
+      "progress": "เสร็จสิ้น {{completed}} จาก {{total}}",
+      "checklistLabel": "รายการตรวจสอบการตั้งค่า",
+      "completeTitle": "ตั้งค่าเสร็จสิ้น",
+      "completeDescription": "องค์กรของคุณพร้อมใช้งานแล้ว",
+      "exit": "กลับไปที่องค์กร",
+      "step": {
+        "sourceControl": "เชื่อมต่อระบบควบคุมซอร์สโค้ด",
+        "codeReviewer": "เปิดใช้งาน Code Reviewer",
+        "inviteTeam": "เชิญทีมของคุณ",
+        "done": "เสร็จสิ้น",
+        "notStarted": "ยังไม่เริ่ม"
+      },
+      "loadErrorMessage": "โปรดตรวจสอบการเชื่อมต่อของคุณแล้วลองอีกครั้ง"
     }
   },
   "authErrors": {

@@ -3874,6 +3874,27 @@
       "permissionDenied": "Sèlman yon pwopriyetè òganizasyon, yon administratè oswa yon responsab faktirasyon ki ka jere ekip pitit yo.",
       "roleInChildTeam": "{{role}} nan ekip pitit",
       "title": "Ekip pitit"
+    },
+    "setup": {
+      "title": "Konfigirasyon òganizasyon",
+      "permissionDenied": "Se sèlman yon pwopriyetè, yon administratè oswa yon responsab faktirasyon nan yon òganizasyon ki ka konfigire òganizasyon sa a. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Pa t ka chaje pwogrè konfigirasyon an",
+      "loadErrorMessage": "Tanpri verifye koneksyon ou epi eseye ankò.",
+      "emptyTitle": "Pa gen etap konfigirasyon",
+      "emptyDescription": "Òganizasyon sa a pa gen etap konfigirasyon kounye a.",
+      "progressLabel": "Pwogrè konfigirasyon",
+      "progress": "{{completed}} sou {{total}} fini",
+      "checklistLabel": "Lis verifikasyon konfigirasyon",
+      "completeTitle": "Konfigirasyon fini",
+      "completeDescription": "Òganizasyon ou a pare pou itilize.",
+      "exit": "Retounen nan òganizasyon an",
+      "step": {
+        "sourceControl": "Konekte kontwòl sous",
+        "codeReviewer": "Aktive Revizè Kòd",
+        "inviteTeam": "Envite ekip ou a",
+        "done": "Fini",
+        "notStarted": "Poko kòmanse"
+      }
     }
   },
   "authErrors": {

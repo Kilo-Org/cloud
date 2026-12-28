@@ -4146,6 +4146,27 @@
       "permissionDenied": "يمكن فقط لمالك المؤسسة أو مشرفها أو مدير الفوترة فيها إدارة الفرق التابعة.",
       "roleInChildTeam": "{{role}} في الفريق التابع",
       "title": "الفرق التابعة"
+    },
+    "setup": {
+      "title": "إعداد المؤسسة",
+      "permissionDenied": "يمكن فقط لمالك المؤسسة أو مشرفها أو مدير الفوترة فيها إعداد هذه المؤسسة. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "تعذر تحميل تقدم الإعداد",
+      "loadErrorMessage": "يرجى التحقق من اتصالك والمحاولة مرة أخرى.",
+      "emptyTitle": "لا توجد خطوات إعداد",
+      "emptyDescription": "لا تحتوي هذه المؤسسة على خطوات إعداد الآن.",
+      "progressLabel": "تقدم الإعداد",
+      "progress": "اكتمل {{completed}} من {{total}}",
+      "checklistLabel": "قائمة تحقق الإعداد",
+      "completeTitle": "اكتمل الإعداد",
+      "completeDescription": "مؤسستك جاهزة للاستخدام.",
+      "exit": "العودة إلى المؤسسة",
+      "step": {
+        "sourceControl": "ربط التحكم بالمصادر",
+        "codeReviewer": "تمكين Code Reviewer",
+        "inviteTeam": "دعوة فريقك",
+        "done": "مكتمل",
+        "notStarted": "لم يبدأ بعد"
+      }
     }
   },
   "feedback": {

@@ -3874,6 +3874,27 @@
       "permissionDenied": "Alt komandaları yalnız təşkilatın sahibi, inzibatçısı və ya ödəniş meneceri idarə edə bilər.",
       "roleInChildTeam": "alt komandada {{role}}",
       "title": "Alt komandalar"
+    },
+    "setup": {
+      "title": "Təşkilatın quraşdırılması",
+      "permissionDenied": "Bu təşkilatı yalnız təşkilatın sahibi, inzibatçısı və ya ödəniş meneceri quraşdıra bilər. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Quraşdırma gedişatı yüklənə bilmədi",
+      "loadErrorMessage": "Bağlantınızı yoxlayıb yenidən cəhd edin.",
+      "emptyTitle": "Quraşdırma addımı yoxdur",
+      "emptyDescription": "Bu təşkilatın hazırda quraşdırma addımları yoxdur.",
+      "progressLabel": "Quraşdırma gedişatı",
+      "progress": "{{completed}}/{{total}} tamamlandı",
+      "checklistLabel": "Quraşdırma yoxlama siyahısı",
+      "completeTitle": "Quraşdırma tamamlandı",
+      "completeDescription": "Təşkilatınız istifadəyə hazırdır.",
+      "exit": "Təşkilata qayıt",
+      "step": {
+        "sourceControl": "Mənbə nəzarətini qoş",
+        "codeReviewer": "Code Reviewer-i aktivləşdir",
+        "inviteTeam": "Komandanızı dəvət edin",
+        "done": "Tamamlandı",
+        "notStarted": "Hələ başlamayıb"
+      }
     }
   },
   "authErrors": {

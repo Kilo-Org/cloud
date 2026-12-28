@@ -3806,6 +3806,27 @@
       "permissionDenied": "Hanya pemilik, admin, atau manajer penagihan organisasi yang dapat mengelola tim anak.",
       "roleInChildTeam": "{{role}} di tim anak",
       "title": "Tim anak"
+    },
+    "setup": {
+      "title": "Penyiapan organisasi",
+      "permissionDenied": "Hanya pemilik, admin, atau manajer penagihan organisasi yang dapat menyiapkan organisasi ini. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Tidak dapat memuat kemajuan penyiapan",
+      "loadErrorMessage": "Periksa koneksi Anda dan coba lagi.",
+      "emptyTitle": "Tidak ada langkah penyiapan",
+      "emptyDescription": "Organisasi ini tidak memiliki langkah penyiapan saat ini.",
+      "progressLabel": "Kemajuan penyiapan",
+      "progress": "{{completed}} dari {{total}} selesai",
+      "checklistLabel": "Daftar periksa penyiapan",
+      "completeTitle": "Penyiapan selesai",
+      "completeDescription": "Organisasi Anda siap digunakan.",
+      "exit": "Kembali ke organisasi",
+      "step": {
+        "sourceControl": "Hubungkan kontrol sumber",
+        "codeReviewer": "Aktifkan Code Reviewer",
+        "inviteTeam": "Undang tim Anda",
+        "done": "Selesai",
+        "notStarted": "Belum dimulai"
+      }
     }
   },
   "feedback": {

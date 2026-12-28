@@ -38,6 +38,22 @@ export function useOrgSeats(organizationId: string | null) {
   );
 }
 
+export type OrgOnboardingChecklist = RouterOutputs['organizations']['getOnboardingChecklist'];
+
+/**
+ * The organization's guided setup checklist. Billing role only: the procedure
+ * refuses every other role rather than answering emptily.
+ */
+export function useOrgOnboardingChecklist(organizationId: string | null, enabled: boolean) {
+  const trpc = useTRPC();
+  return useQuery(
+    trpc.organizations.getOnboardingChecklist.queryOptions(
+      { organizationId: organizationId ?? '' },
+      { enabled: enabled && organizationId != null }
+    )
+  );
+}
+
 /** Auto top-up status and the two amounts it uses. Billing role only. */
 export function useOrgAutoTopUpConfig(organizationId: string | null, enabled: boolean) {
   const trpc = useTRPC();

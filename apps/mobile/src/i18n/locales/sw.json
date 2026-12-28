@@ -3874,6 +3874,27 @@
       "permissionDenied": "Ni mmiliki, msimamizi, au msimamizi wa bili wa shirika pekee anayeweza kusimamia timu ndogo.",
       "roleInChildTeam": "{{role}} katika timu ndogo",
       "title": "Timu ndogo"
+    },
+    "setup": {
+      "title": "Usanidi wa shirika",
+      "permissionDenied": "Ni mmiliki, msimamizi au msimamizi wa bili wa shirika pekee anayeweza kusanidi shirika hili. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Imeshindikana kupakia maendeleo ya usanidi",
+      "emptyTitle": "Hakuna hatua za usanidi",
+      "emptyDescription": "Shirika hili halina hatua za usanidi kwa sasa.",
+      "progressLabel": "Maendeleo ya usanidi",
+      "progress": "{{completed}} kati ya {{total}} zimekamilika",
+      "checklistLabel": "Orodha ya ukaguzi ya usanidi",
+      "completeTitle": "Usanidi umekamilika",
+      "completeDescription": "Shirika lako liko tayari kutumika.",
+      "exit": "Rudi kwenye shirika",
+      "step": {
+        "sourceControl": "Unganisha udhibiti wa chanzo",
+        "codeReviewer": "Washa Mkaguzi wa Msimbo",
+        "inviteTeam": "Alika timu yako",
+        "done": "Imekamilika",
+        "notStarted": "Bado haijaanza"
+      },
+      "loadErrorMessage": "Tafadhali angalia muunganisho wako na ujaribu tena."
     }
   },
   "authErrors": {

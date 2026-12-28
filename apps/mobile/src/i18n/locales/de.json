@@ -3866,6 +3866,27 @@
       "permissionDenied": "Nur Inhaber, Admins oder Abrechnungsmanager einer Organisation können Unterteams verwalten.",
       "roleInChildTeam": "{{role}} im Unterteam",
       "title": "Unterteams"
+    },
+    "setup": {
+      "title": "Organisation einrichten",
+      "permissionDenied": "Nur Inhaber, Admins oder Abrechnungsmanager einer Organisation können diese Organisation einrichten. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Einrichtungsfortschritt konnte nicht geladen werden",
+      "loadErrorMessage": "Bitte prüfen Sie Ihre Verbindung und versuchen Sie es erneut.",
+      "emptyTitle": "Keine Einrichtungsschritte",
+      "emptyDescription": "Diese Organisation hat derzeit keine Einrichtungsschritte.",
+      "progressLabel": "Einrichtungsfortschritt",
+      "progress": "{{completed}} von {{total}} abgeschlossen",
+      "checklistLabel": "Einrichtungs-Checkliste",
+      "completeTitle": "Einrichtung abgeschlossen",
+      "completeDescription": "Ihre Organisation ist einsatzbereit.",
+      "exit": "Zurück zur Organisation",
+      "step": {
+        "sourceControl": "Quellcodeverwaltung verbinden",
+        "codeReviewer": "Code Reviewer aktivieren",
+        "inviteTeam": "Team einladen",
+        "done": "Abgeschlossen",
+        "notStarted": "Noch nicht begonnen"
+      }
     }
   },
   "feedback": {

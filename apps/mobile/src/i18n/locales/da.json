@@ -3874,6 +3874,27 @@
       "permissionDenied": "Kun en ejer, administrator eller faktureringsansvarlig i en organisation kan administrere underteams.",
       "roleInChildTeam": "{{role}} i underteam",
       "title": "Underteams"
+    },
+    "setup": {
+      "title": "Organisationsopsætning",
+      "permissionDenied": "Kun en ejer, administrator eller faktureringsansvarlig i en organisation kan opsætte denne organisation. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Kunne ikke indlæse opsætningsforløbet",
+      "loadErrorMessage": "Kontroller din forbindelse, og prøv igen.",
+      "emptyTitle": "Ingen opsætningstrin",
+      "emptyDescription": "Denne organisation har ingen opsætningstrin lige nu.",
+      "progressLabel": "Opsætningsfremskridt",
+      "progress": "{{completed}} af {{total}} fuldført",
+      "checklistLabel": "Opsætningstjekliste",
+      "completeTitle": "Opsætning fuldført",
+      "completeDescription": "Din organisation er klar til brug.",
+      "exit": "Tilbage til organisationen",
+      "step": {
+        "sourceControl": "Tilslut kildekodekontrol",
+        "codeReviewer": "Aktivér Code Reviewer",
+        "inviteTeam": "Inviter dit team",
+        "done": "Fuldført",
+        "notStarted": "Ikke startet endnu"
+      }
     }
   },
   "authErrors": {

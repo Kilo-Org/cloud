@@ -3874,6 +3874,27 @@
       "permissionDenied": "Aðeins eigandi, stjórnandi eða innheimtustjóri félags getur stýrt undirteymum.",
       "roleInChildTeam": "{{role}} í undirteymi",
       "title": "Undirteymi"
+    },
+    "setup": {
+      "title": "Uppsetning félags",
+      "permissionDenied": "Aðeins eigandi, stjórnandi eða innheimtustjóri félags getur sett upp þetta félag. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Gat ekki hlaðið uppsetningarframvindu",
+      "emptyTitle": "Engin uppsetningarskref",
+      "emptyDescription": "Þetta félag er ekki með nein uppsetningarskref núna.",
+      "progressLabel": "Uppsetningarframvinda",
+      "progress": "{{completed}} af {{total}} lokið",
+      "checklistLabel": "Uppsetningarlisti",
+      "completeTitle": "Uppsetningu lokið",
+      "completeDescription": "Félagið þitt er tilbúið til notkunar.",
+      "exit": "Til baka í félagið",
+      "step": {
+        "sourceControl": "Tengja upprunastjórnun",
+        "codeReviewer": "Virkja kóðarýnanda",
+        "inviteTeam": "Bjóða teyminu þínu",
+        "done": "Lokið",
+        "notStarted": "Ekki byrjað enn"
+      },
+      "loadErrorMessage": "Athugaðu tenginguna þína og reyndu aftur."
     }
   },
   "authErrors": {

@@ -3874,6 +3874,27 @@
       "permissionDenied": "Vetëm pronari, administratori ose menaxheri i faturimit i një organizate mund të menaxhojë ekipet fëmijë.",
       "roleInChildTeam": "{{role}} në ekipin fëmijë",
       "title": "Ekipet fëmijë"
+    },
+    "setup": {
+      "title": "Konfigurimi i organizatës",
+      "permissionDenied": "Vetëm pronari, administratori ose menaxheri i faturimit i një organizate mund ta konfigurojë këtë organizatë. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Nuk u ngarkua progresi i konfigurimit",
+      "emptyTitle": "Nuk ka hapa konfigurimi",
+      "emptyDescription": "Kjo organizatë nuk ka hapa konfigurimi tani.",
+      "progressLabel": "Progresi i konfigurimit",
+      "progress": "{{completed}} nga {{total}} të përfunduar",
+      "checklistLabel": "Lista e kontrollit të konfigurimit",
+      "completeTitle": "Konfigurimi përfundoi",
+      "completeDescription": "Organizata juaj është gati për t'u përdorur.",
+      "exit": "Kthehu te organizata",
+      "step": {
+        "sourceControl": "Lidh kontrollin e burimit",
+        "codeReviewer": "Aktivizo Code Reviewer",
+        "inviteTeam": "Fto ekipin tënd",
+        "done": "Përfunduar",
+        "notStarted": "Nuk ka filluar ende"
+      },
+      "loadErrorMessage": "Kontrolloni lidhjen tuaj dhe provoni përsëri."
     }
   },
   "authErrors": {

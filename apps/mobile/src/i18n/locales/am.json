@@ -3874,6 +3874,27 @@
       "permissionDenied": "የልጅ ቡድኖችን ማስተዳደር የሚችሉት የድርጅቱ ባለቤት፣ አስተዳዳሪ ወይም የክፍያ አስተዳዳሪ ብቻ ናቸው።",
       "roleInChildTeam": "{{role}} በልጅ ቡድን ውስጥ",
       "title": "የልጅ ቡድኖች"
+    },
+    "setup": {
+      "title": "የድርጅት ማዋቀር",
+      "permissionDenied": "ይህን ድርጅት ማዋቀር የሚችሉት የድርጅቱ ባለቤት፣ አስተዳዳሪ ወይም የክፍያ አስተዳዳሪ ብቻ ናቸው። $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "የማዋቀር ሂደቱን መጫን አልተቻለም",
+      "loadErrorMessage": "እባክዎ ግንኙነትዎን ያረጋግጡ እና እንደገና ይሞክሩ።",
+      "emptyTitle": "ምንም የማዋቀሪያ ደረጃዎች የሉም",
+      "emptyDescription": "ይህ ድርጅት በአሁኑ ጊዜ ምንም የማዋቀሪያ ደረጃዎች የለውም።",
+      "progressLabel": "የማዋቀር ሂደት",
+      "progress": "{{completed}} ከ{{total}} ተጠናቅቋል",
+      "checklistLabel": "የማዋቀር ማረጋገጫ ዝርዝር",
+      "completeTitle": "ማዋቀር ተጠናቅቋል",
+      "completeDescription": "ድርጅትዎ ለመጠቀም ዝግጁ ነው።",
+      "exit": "ወደ ድርጅት ተመለስ",
+      "step": {
+        "sourceControl": "የምንጭ ቁጥጥርን ያገናኙ",
+        "codeReviewer": "Code Reviewerን ያንቃት",
+        "inviteTeam": "ቡድንዎን ይጋብዙ",
+        "done": "ተጠናቅቋል",
+        "notStarted": "እስካሁን አልተጀመረም"
+      }
     }
   },
   "authErrors": {

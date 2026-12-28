@@ -3874,6 +3874,27 @@
       "permissionDenied": "Quyi jamoalarni faqat tashkilot egasi, administratori yoki to'lov menejeri boshqara oladi.",
       "roleInChildTeam": "{{role}} quyi jamoada",
       "title": "Quyi jamoalar"
+    },
+    "setup": {
+      "title": "Tashkilotni sozlash",
+      "permissionDenied": "Bu tashkilotni faqat tashkilot egasi, administratori yoki to'lov menejeri sozlay oladi. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Sozlash jarayonini yuklab bo'lmadi",
+      "emptyTitle": "Sozlash qadamlari yo'q",
+      "emptyDescription": "Bu tashkilotda hozir sozlash qadamlari yo'q.",
+      "progressLabel": "Sozlash jarayoni",
+      "progress": "{{completed}} / {{total}} bajarildi",
+      "checklistLabel": "Sozlash ro'yxati",
+      "completeTitle": "Sozlash yakunlandi",
+      "completeDescription": "Tashkilotingiz foydalanishga tayyor.",
+      "exit": "Tashkilotga qaytish",
+      "step": {
+        "sourceControl": "Manba boshqaruvini ulash",
+        "codeReviewer": "Code Reviewer'ni yoqish",
+        "inviteTeam": "Jamoangizni taklif qiling",
+        "done": "Tugallandi",
+        "notStarted": "Hali boshlanmagan"
+      },
+      "loadErrorMessage": "Iltimos, ulanishni tekshirib, qayta urinib ko'ring."
     }
   },
   "authErrors": {

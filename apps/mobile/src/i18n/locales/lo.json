@@ -3815,6 +3815,27 @@
       "permissionDenied": "ມີແຕ່ເຈົ້າຂອງອົງກອນ, ຜູ້ດູແລລະບົບ ຫຼື ຜູ້ຈັດການການຮຽກເກັບເງິນເທົ່ານັ້ນທີ່ສາມາດຈັດການທີມລູກໄດ້.",
       "roleInChildTeam": "{{role}} ໃນທີມລູກ",
       "title": "ທີມລູກ"
+    },
+    "setup": {
+      "title": "ຕັ້ງຄ່າອົງກອນ",
+      "permissionDenied": "ມີແຕ່ເຈົ້າຂອງອົງກອນ, ຜູ້ດູແລລະບົບ ຫຼື ຜູ້ຈັດການການຮຽກເກັບເງິນເທົ່ານັ້ນທີ່ສາມາດຕັ້ງຄ່າອົງກອນນີ້ໄດ້. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "ບໍ່ສາມາດໂຫຼດຄວາມຄືບໜ້າການຕັ້ງຄ່າໄດ້",
+      "loadErrorMessage": "ກະລຸນາກວດສອບການເຊື່ອມຕໍ່ຂອງທ່ານ ແລ້ວລອງໃໝ່ອີກຄັ້ງ.",
+      "emptyTitle": "ບໍ່ມີຂັ້ນຕອນການຕັ້ງຄ່າ",
+      "emptyDescription": "ອົງກອນນີ້ບໍ່ມີຂັ້ນຕອນການຕັ້ງຄ່າໃນຂະນະນີ້.",
+      "progressLabel": "ຄວາມຄືບໜ້າການຕັ້ງຄ່າ",
+      "progress": "ສຳເລັດ {{completed}} ຈາກ {{total}}",
+      "checklistLabel": "ລາຍການກວດສອບການຕັ້ງຄ່າ",
+      "completeTitle": "ຕັ້ງຄ່າສຳເລັດແລ້ວ",
+      "completeDescription": "ອົງກອນຂອງທ່ານພ້ອມນຳໃຊ້ແລ້ວ.",
+      "exit": "ກັບໄປອົງກອນ",
+      "step": {
+        "sourceControl": "ເຊື່ອມຕໍ່ການຄວບຄຸມແຫຼ່ງໂຄດ",
+        "codeReviewer": "ເປີດໃຊ້ Code Reviewer",
+        "inviteTeam": "ເຊີນທີມງານຂອງທ່ານ",
+        "done": "ສຳເລັດ",
+        "notStarted": "ຍັງບໍ່ໄດ້ເລີ່ມ"
+      }
     }
   },
   "authErrors": {

@@ -4014,6 +4014,27 @@
       "permissionDenied": "Dukterines komandas gali valdyti tik organizacijos savininkas, administratorius arba atsiskaitymų administratorius.",
       "roleInChildTeam": "{{role}} dukterinėje komandoje",
       "title": "Dukterinės komandos"
+    },
+    "setup": {
+      "title": "Organizacijos nustatymas",
+      "permissionDenied": "Tik organizacijos savininkas, administratorius arba atsiskaitymų administratorius gali nustatyti šią organizaciją. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Nepavyko įkelti nustatymo eigos",
+      "loadErrorMessage": "Patikrinkite ryšį ir bandykite dar kartą.",
+      "emptyTitle": "Nėra nustatymo veiksmų",
+      "emptyDescription": "Ši organizacija šiuo metu neturi nustatymo veiksmų.",
+      "progressLabel": "Nustatymo eiga",
+      "progress": "{{completed}} iš {{total}} atlikta",
+      "checklistLabel": "Nustatymo kontrolinis sąrašas",
+      "completeTitle": "Nustatymas baigtas",
+      "completeDescription": "Jūsų organizacija paruošta naudoti.",
+      "exit": "Grįžti į organizaciją",
+      "step": {
+        "sourceControl": "Prijungti šaltinio valdymą",
+        "codeReviewer": "Įjungti Code Reviewer",
+        "inviteTeam": "Pakviesti savo komandą",
+        "done": "Atlikta",
+        "notStarted": "Dar nepradėta"
+      }
     }
   },
   "authErrors": {

@@ -3874,6 +3874,27 @@
       "permissionDenied": "Kaliya milkiilaha ururka, maamulaha ama maareeyaha biilasha ayaa maareyn kara kooxaha hoose.",
       "roleInChildTeam": "{{role}} gudaha kooxda hoose",
       "title": "Kooxaha hoose"
+    },
+    "setup": {
+      "title": "Diyaarinta ururka",
+      "permissionDenied": "Kaliya milkiilaha ururka, maamulaha ama maareeyaha biilasha ayaa diyaarin kara ururkan. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Horumarka diyaarinta lama soo shubin karin",
+      "emptyTitle": "Ma jiraan tallaabooyin diyaarin",
+      "emptyDescription": "Ururkan hadda ma laha tallaabooyin diyaarin.",
+      "progressLabel": "Horumarka diyaarinta",
+      "progress": "{{completed}} ka mid ah {{total}} oo dhamaystiran",
+      "checklistLabel": "Liiska hubinta diyaarinta",
+      "completeTitle": "Diyaarinta waa dhammaatay",
+      "completeDescription": "Ururkaagu diyaar ayuu u yahay isticmaalka.",
+      "exit": "Dib ugu noqo ururka",
+      "step": {
+        "sourceControl": "Ku xidh kontoroolka isha",
+        "codeReviewer": "Firfircooni Code Reviewer",
+        "inviteTeam": "Kooxdaada ku martiqaad",
+        "done": "Dhamaystiran",
+        "notStarted": "Weli lama bilaabin"
+      },
+      "loadErrorMessage": "Fadlan hubi xiriirkaaga oo isku day mar kale."
     }
   },
   "authErrors": {

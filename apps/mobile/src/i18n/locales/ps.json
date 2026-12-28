@@ -3874,6 +3874,27 @@
       "permissionDenied": "یوازې د سازمان مالک، مدیر یا د بلونو مدیر کولی شي فرعي ډلې مدیریت کړي.",
       "roleInChildTeam": "{{role}} په فرعي ډله کې",
       "title": "فرعي ډلې"
+    },
+    "setup": {
+      "title": "د سازمان چمتو کول",
+      "permissionDenied": "یوازې د سازمان مالک، مدیر یا د بلونو مدیر کولی شي دا سازمان تنظیم کړي. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "د چمتو کولو پرمختګ بار نشو",
+      "emptyTitle": "د چمتو کولو ګامونه نشته",
+      "emptyDescription": "دا سازمان اوس مهال د چمتو کولو ګامونه نلري.",
+      "progressLabel": "د چمتو کولو پرمختګ",
+      "progress": "{{completed}} له {{total}} څخه بشپړ",
+      "checklistLabel": "د چمتو کولو نوملړ",
+      "completeTitle": "چمتو کول بشپړ شو",
+      "completeDescription": "ستاسو سازمان د کارولو لپاره چمتو دی.",
+      "exit": "بېرته سازمان ته",
+      "step": {
+        "sourceControl": "سرچ کنټرول سره وصل کړئ",
+        "codeReviewer": "Code Reviewer فعال کړئ",
+        "inviteTeam": "خپل ټیم ته بلنه ورکړئ",
+        "done": "بشپړ",
+        "notStarted": "تر اوسه پیل نه دی شوی"
+      },
+      "loadErrorMessage": "مهرباني وکړئ خپل اتصال وګورئ او بیا هڅه وکړئ."
     }
   },
   "authErrors": {

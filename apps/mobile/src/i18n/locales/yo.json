@@ -3817,6 +3817,27 @@
       "permissionDenied": "Ẹni tó ni àjọ, alákòóso tàbí olùṣàkóso ìsanwó nìkan ló lè ṣàkóso àwọn ẹgbẹ́ ọmọ.",
       "roleInChildTeam": "{{role}} nínú ẹgbẹ́ ọmọ",
       "title": "Àwọn ẹgbẹ́ ọmọ"
+    },
+    "setup": {
+      "title": "Ìṣètò àjọ",
+      "permissionDenied": "Ẹni tó ni àjọ, alákòóso tàbí olùṣàkóso ìsanwó nìkan ló lè ṣètò àjọ yìí. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Kò lè gbé ìtẹ̀síwájú ìṣètò wọlé",
+      "emptyTitle": "Kò sí àwọn ìgbésẹ̀ ìṣètò",
+      "emptyDescription": "Àjọ yìí kò ní àwọn ìgbésẹ̀ ìṣètò ní báyìí.",
+      "progressLabel": "Ìtẹ̀síwájú ìṣètò",
+      "progress": "{{completed}} nínú {{total}} ti parí",
+      "checklistLabel": "Àkọsílẹ̀ ìṣàyẹ̀wò ìṣètò",
+      "completeTitle": "Ìṣètò ti parí",
+      "completeDescription": "Àjọ rẹ ti ṣetán fún lílò.",
+      "exit": "Padà sí àjọ",
+      "step": {
+        "sourceControl": "Sopọ̀ ìṣàkóso orísun",
+        "codeReviewer": "Mú Olùṣàyẹ̀wò Kóòdù ṣiṣẹ́",
+        "inviteTeam": "Pe ẹgbẹ́ rẹ",
+        "done": "Ti parí",
+        "notStarted": "Kò tíì bẹ̀rẹ̀"
+      },
+      "loadErrorMessage": "Jọ̀wọ́ ṣàyẹ̀wò ìsopọ̀ rẹ kí o sì gbìyànjú lẹ́ẹ̀kan sí i."
     }
   },
   "authErrors": {

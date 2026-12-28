@@ -3874,6 +3874,27 @@
       "permissionDenied": "संस्थेचा मालक, प्रशासक किंवा बिलिंग व्यवस्थापकच चाइल्ड टीम्स व्यवस्थापित करू शकतो.",
       "roleInChildTeam": "चाइल्ड टीममधील {{role}}",
       "title": "चाइल्ड टीम्स"
+    },
+    "setup": {
+      "title": "संस्था सेटअप",
+      "permissionDenied": "फक्त संस्थेचा मालक, प्रशासक किंवा बिलिंग व्यवस्थापकच ही संस्था सेट करू शकतो. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "सेटअप प्रगती लोड करता आली नाही",
+      "loadErrorMessage": "कृपया तुमचे कनेक्शन तपासा आणि पुन्हा प्रयत्न करा.",
+      "emptyTitle": "कोणतीही सेटअप पायरी नाही",
+      "emptyDescription": "या संस्थेत सध्या कोणत्याही सेटअप पायऱ्या नाहीत.",
+      "progressLabel": "सेटअप प्रगती",
+      "progress": "{{total}} पैकी {{completed}} पूर्ण",
+      "checklistLabel": "सेटअप चेकलिस्ट",
+      "completeTitle": "सेटअप पूर्ण",
+      "completeDescription": "तुमची संस्था वापरण्यास तयार आहे.",
+      "exit": "संस्थेवर परत जा",
+      "step": {
+        "sourceControl": "स्रोत नियंत्रण जोडा",
+        "codeReviewer": "कोड रिव्ह्यूअर सक्षम करा",
+        "inviteTeam": "तुमच्या टीमला आमंत्रित करा",
+        "done": "पूर्ण",
+        "notStarted": "अजून सुरू झाले नाही"
+      }
     }
   },
   "authErrors": {

@@ -3874,6 +3874,27 @@
       "permissionDenied": "শুধুমাত্র সংস্থার মালিক, অ্যাডমিন বা বিলিং ম্যানেজার চাইল্ড টিম পরিচালনা করতে পারেন।",
       "roleInChildTeam": "চাইল্ড টিমে {{role}}",
       "title": "চাইল্ড টিম"
+    },
+    "setup": {
+      "title": "সংস্থা সেটআপ",
+      "permissionDenied": "শুধুমাত্র একজন সংস্থার মালিক, অ্যাডমিন বা বিলিং ম্যানেজার এই সংস্থা সেটআপ করতে পারেন। $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "সেটআপের অগ্রগতি লোড করা যায়নি",
+      "emptyTitle": "কোনো সেটআপ ধাপ নেই",
+      "emptyDescription": "এই সংস্থার এই মুহূর্তে কোনো সেটআপ ধাপ নেই।",
+      "progressLabel": "সেটআপের অগ্রগতি",
+      "progress": "{{total}} এর মধ্যে {{completed}} সম্পন্ন",
+      "checklistLabel": "সেটআপ চেকলিস্ট",
+      "completeTitle": "সেটআপ সম্পন্ন",
+      "completeDescription": "আপনার সংস্থা ব্যবহারের জন্য প্রস্তুত।",
+      "exit": "সংস্থায় ফিরে যান",
+      "step": {
+        "sourceControl": "সোর্স কন্ট্রোল সংযুক্ত করুন",
+        "codeReviewer": "কোড রিভিউয়ার সক্রিয় করুন",
+        "inviteTeam": "আপনার দলকে আমন্ত্রণ জানান",
+        "done": "সম্পন্ন",
+        "notStarted": "এখনও শুরু হয়নি"
+      },
+      "loadErrorMessage": "অনুগ্রহ করে আপনার সংযোগ পরীক্ষা করুন এবং আবার চেষ্টা করুন।"
     }
   },
   "authErrors": {

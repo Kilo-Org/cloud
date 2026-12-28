@@ -3815,6 +3815,27 @@
       "permissionDenied": "Naanị onye nwe òtù, onye nchịkwa ma ọ bụ onye njikwa ịgba ụgwọ nwere ike ijikwa òtù ụmụ.",
       "roleInChildTeam": "{{role}} n'òtù ụmụ",
       "title": "Òtù ụmụ"
+    },
+    "setup": {
+      "title": "Nhazi òtù",
+      "permissionDenied": "Naanị onye nwe òtù, onye nchịkwa ma ọ bụ onye njikwa ịgba ụgwọ nwere ike ịhazi òtù a. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Enweghị ike ibudata ọganihu nhazi",
+      "emptyTitle": "Enweghị usoro nhazi",
+      "emptyDescription": "Òtù a enweghị usoro nhazi ugbu a.",
+      "progressLabel": "Ọganihu nhazi",
+      "progress": "{{completed}} n'ime {{total}} emechara",
+      "checklistLabel": "Ndepụta nhazi",
+      "completeTitle": "Emechara nhazi",
+      "completeDescription": "Òtù gị dị njikere iji ya.",
+      "exit": "Laghachi na òtù",
+      "step": {
+        "sourceControl": "Jikọta njikwa isi mmalite",
+        "codeReviewer": "Kwado Onye Nyocha Koodu",
+        "inviteTeam": "Kpọọ ndị otu gị",
+        "done": "Emechara",
+        "notStarted": "Amalitebeghị"
+      },
+      "loadErrorMessage": "Biko lelee njikọ gị ma nwaa ọzọ."
     }
   },
   "authErrors": {

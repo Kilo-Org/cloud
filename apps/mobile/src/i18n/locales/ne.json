@@ -3874,6 +3874,27 @@
       "permissionDenied": "संस्थाको मालिक, प्रशासक वा बिलिङ व्यवस्थापकले मात्र बाल टिमहरू व्यवस्थापन गर्न सक्नुहुन्छ।",
       "roleInChildTeam": "बाल टिममा {{role}}",
       "title": "बाल टिमहरू"
+    },
+    "setup": {
+      "title": "संस्था सेटअप",
+      "permissionDenied": "संस्थाको मालिक, प्रशासक वा बिलिङ व्यवस्थापकले मात्र यस संस्था सेटअप गर्न सक्नुहुन्छ। $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "सेटअप प्रगति लोड गर्न सकिएन",
+      "loadErrorMessage": "कृपया आफ्नो जडान जाँच गरी फेरि प्रयास गर्नुहोस्।",
+      "emptyTitle": "कुनै सेटअप चरण छैन",
+      "emptyDescription": "यस संस्थामा अहिले कुनै सेटअप चरण छैन।",
+      "progressLabel": "सेटअप प्रगति",
+      "progress": "{{total}} मध्ये {{completed}} पूरा",
+      "checklistLabel": "सेटअप चेकलिस्ट",
+      "completeTitle": "सेटअप सम्पन्न",
+      "completeDescription": "तपाईंको संस्था प्रयोगका लागि तयार छ।",
+      "exit": "संस्थामा फर्कनुहोस्",
+      "step": {
+        "sourceControl": "स्रोत नियन्त्रण जडान गर्नुहोस्",
+        "codeReviewer": "Code Reviewer सक्षम पार्नुहोस्",
+        "inviteTeam": "आफ्नो टोलीलाई निमन्त्रणा गर्नुहोस्",
+        "done": "सम्पन्न",
+        "notStarted": "अझै सुरु भएको छैन"
+      }
     }
   },
   "authErrors": {

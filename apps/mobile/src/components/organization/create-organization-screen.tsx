@@ -1,7 +1,6 @@
 import { ORGANIZATION_NAME_MAX_LENGTH } from '@kilocode/app-shared/organizations';
 import { hasVisibleText } from '@kilocode/app-shared/text';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { useNavigation, useRouter } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Platform, type TextInputProps, View } from 'react-native';
@@ -19,7 +18,7 @@ import { type OrgListEntry } from '@/lib/hooks/use-organization-queries';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { useRouteFocused } from '@/lib/navigation/route-focus';
 import { useStackSafeReplace } from '@/lib/navigation/stack-safe-replace';
-import { ORGANIZATION_HUB_PATH, ORGANIZATION_HUB_ROUTE_NAME } from '@/lib/organization-navigation';
+import { organizationSetupHref } from '@/lib/organization-navigation';
 import { useOrganization } from '@/lib/organization-context';
 import { CREATE_ORGANIZATION_FORM_DRAFT_KEY } from '@/lib/persist/drafts';
 import { type FormDraftState, useFormDraft } from '@/lib/persist/use-form-draft';
@@ -28,8 +27,6 @@ import { organizationErrorMessage } from '@/lib/server-error-copy';
 import { useTRPC } from '@/lib/trpc';
 import { REWRITTEN_INPUT_AUTO_CORRECT } from '@/lib/input-suggestions';
 
-import { staleOrganizationScopeExit } from './organization-scope-model';
-
 /**
  * One line under the field: a failure the person can act on, or a result. The
  * attempt counter keys the status line so a retry that fails with the same
@@ -37,11 +34,6 @@ import { staleOrganizationScopeExit } from './organization-scope-model';
  * a new event for a screen-reader user, not a re-render of the old one.
  */
 type CreateMessage = { text: string; tone: 'error' | 'notice'; attempt: number };
-
-/** The navigation object a screen of a Stack sees. */
-type StackNavigation = {
-  getState: () => { index: number; routes: { name: string }[] };
-};
 
 /**
  * The name this create form holds. A language change that flips the text
@@ -199,8 +191,6 @@ function CreateOrganizationBody({
   const queryClient = useQueryClient();
   const trpc = useTRPC();
   const stackSafeRouter = useStackSafeReplace();
-  const router = useRouter();
-  const navigation = useNavigation<StackNavigation>();
   const routeFocused = useRouteFocused();
   const { setOrganizationId } = useOrganization();
   // The field keeps what the person typed. Android commits this screen while
@@ -272,30 +262,16 @@ function CreateOrganizationBody({
           return;
         }
         selectOrganizationRef.current(organizationId);
-        // The boundary enters this screen with the hub already beneath it, so
-        // pushing or replacing with the hub would leave two of them and Back
-        // would return to the stale one instead of leaving the flow. Pop over
-        // the existing hub instead (`dismissTo` dispatches POP_TO, one commit).
-        // POP_TO with no matching route rewrites the stack in one commit, the
-        // remove-and-insert shape that crashes the Android native stack, so the
-        // push-based entry keeps the push plus post-transition retire.
-        const state = navigation.getState();
-        const exit = staleOrganizationScopeExit({
-          routes: state.routes,
-          currentIndex: state.index,
-          hubRouteName: ORGANIZATION_HUB_ROUTE_NAME,
-        });
-        if (exit === 'hub') {
-          router.dismissTo(ORGANIZATION_HUB_PATH);
-          return;
-        }
-        stackSafeRouter.replace(ORGANIZATION_HUB_PATH);
+        // The setup screen carries its own explicit org id, so replacing the
+        // create route lands on the new organization's checklist without
+        // leaving a duplicate hub beneath it when the hub was already there.
+        stackSafeRouter.replace(organizationSetupHref(organizationId));
       } finally {
         submitLockedRef.current = false;
         setSettling(false);
       }
     },
-    [navigation, onDraftClear, queryClient, report, router, stackSafeRouter, t, trpc]
+    [onDraftClear, queryClient, report, stackSafeRouter, t, trpc]
   );
 
   const createOrganization = useMutation(

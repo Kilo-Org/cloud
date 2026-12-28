@@ -3874,6 +3874,27 @@
       "permissionDenied": "صرف تنظیم کا مالک، منتظم یا بلنگ مینیجر ہی ذیلی ٹیموں کا انتظام کر سکتا ہے۔",
       "roleInChildTeam": "ذیلی ٹیم میں {{role}}",
       "title": "ذیلی ٹیمیں"
+    },
+    "setup": {
+      "title": "تنظیم کا سیٹ اپ",
+      "permissionDenied": "صرف تنظیم کا مالک، منتظم یا بلنگ مینیجر ہی اس تنظیم کو سیٹ اپ کر سکتا ہے۔ $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "سیٹ اپ کی پیش رفت لوڈ نہیں ہو سکی",
+      "emptyTitle": "سیٹ اپ کے کوئی مراحل نہیں",
+      "emptyDescription": "اس تنظیم میں اس وقت سیٹ اپ کے کوئی مراحل نہیں ہیں۔",
+      "progressLabel": "سیٹ اپ کی پیش رفت",
+      "progress": "{{total}} میں سے {{completed}} مکمل",
+      "checklistLabel": "سیٹ اپ چیک لسٹ",
+      "completeTitle": "سیٹ اپ مکمل",
+      "completeDescription": "آپ کی تنظیم استعمال کے لیے تیار ہے۔",
+      "exit": "تنظیم پر واپس جائیں",
+      "step": {
+        "sourceControl": "سورس کنٹرول مربوط کریں",
+        "codeReviewer": "کوڈ ریویوئر کو فعال کریں",
+        "inviteTeam": "اپنی ٹیم کو مدعو کریں",
+        "done": "مکمل",
+        "notStarted": "ابھی شروع نہیں ہوا"
+      },
+      "loadErrorMessage": "براہ کرم اپنا کنکشن چیک کریں اور دوبارہ کوشش کریں۔"
     }
   },
   "authErrors": {

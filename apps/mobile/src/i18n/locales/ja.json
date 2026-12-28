@@ -3803,6 +3803,27 @@
       "permissionDenied": "子チームを管理できるのは、組織のオーナー、管理者、または請求管理者のみです。",
       "roleInChildTeam": "子チームでの{{role}}",
       "title": "子チーム"
+    },
+    "setup": {
+      "title": "組織のセットアップ",
+      "permissionDenied": "この組織をセットアップできるのは、組織のオーナー、管理者、または請求管理者のみです。 $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "セットアップの進捗を読み込めませんでした",
+      "emptyTitle": "セットアップ手順はありません",
+      "emptyDescription": "この組織には現在、セットアップ手順がありません。",
+      "progressLabel": "セットアップの進捗",
+      "progress": "{{completed}} / {{total}} 完了",
+      "checklistLabel": "セットアップチェックリスト",
+      "completeTitle": "セットアップ完了",
+      "completeDescription": "組織を使用する準備が整いました。",
+      "exit": "組織に戻る",
+      "step": {
+        "sourceControl": "ソース管理を接続",
+        "codeReviewer": "Code Reviewerを有効にする",
+        "inviteTeam": "チームを招待",
+        "done": "完了",
+        "notStarted": "未開始"
+      },
+      "loadErrorMessage": "接続を確認して、もう一度お試しください。"
     }
   },
   "feedback": {

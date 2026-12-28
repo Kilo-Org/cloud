@@ -3936,6 +3936,27 @@
       "permissionDenied": "רק בעלים, מנהל או מנהל חיובים של ארגון יכולים לנהל צוותי בת.",
       "roleInChildTeam": "{{role}} בצוות בת",
       "title": "צוותי בת"
+    },
+    "setup": {
+      "title": "הגדרת הארגון",
+      "permissionDenied": "רק בעלים, מנהל או מנהל חיובים של ארגון יכולים להגדיר את הארגון הזה. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "לא ניתן היה לטעון את התקדמות ההגדרה",
+      "loadErrorMessage": "יש לבדוק את החיבור ולנסות שוב.",
+      "emptyTitle": "אין שלבי הגדרה",
+      "emptyDescription": "לארגון הזה אין כרגע שלבי הגדרה.",
+      "progressLabel": "התקדמות ההגדרה",
+      "progress": "{{completed}} מתוך {{total}} הושלמו",
+      "checklistLabel": "רשימת המשימות להגדרה",
+      "completeTitle": "ההגדרה הושלמה",
+      "completeDescription": "הארגון שלך מוכן לשימוש.",
+      "exit": "חזרה לארגון",
+      "step": {
+        "sourceControl": "חיבור לבקרת גרסאות",
+        "codeReviewer": "הפעלת Code Reviewer",
+        "inviteTeam": "הזמן את הצוות שלך",
+        "done": "הושלם",
+        "notStarted": "טרם החל"
+      }
     }
   },
   "feedback": {

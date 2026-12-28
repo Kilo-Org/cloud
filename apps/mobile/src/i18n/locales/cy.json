@@ -4154,6 +4154,27 @@
       "permissionDenied": "Dim ond perchennog, gweinyddwr neu reolwr bilio sefydliad all reoli timau plant.",
       "roleInChildTeam": "{{role}} mewn tîm plant",
       "title": "Timau plant"
+    },
+    "setup": {
+      "title": "Gosodiad sefydliad",
+      "permissionDenied": "Dim ond perchennog, gweinyddwr neu reolwr bilio sefydliad all osod y sefydliad hwn i fyny. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Methu llwytho cynnydd y gosodiad",
+      "loadErrorMessage": "Gwiriwch eich cysylltiad a rhoi cynnig arall arni.",
+      "emptyTitle": "Dim camau gosod",
+      "emptyDescription": "Nid oes gan y sefydliad hwn gamau gosod ar hyn o bryd.",
+      "progressLabel": "Cynnydd y gosodiad",
+      "progress": "{{completed}} o {{total}} wedi'u cwblhau",
+      "checklistLabel": "Rhestr wirio'r gosodiad",
+      "completeTitle": "Gosodiad wedi'i gwblhau",
+      "completeDescription": "Mae eich sefydliad yn barod i'w ddefnyddio.",
+      "exit": "Yn ôl i'r sefydliad",
+      "step": {
+        "sourceControl": "Cysylltu rheolaeth ffynhonnell",
+        "codeReviewer": "Galluogi Code Reviewer",
+        "inviteTeam": "Gwahoddwch eich tîm",
+        "done": "Wedi'i gwblhau",
+        "notStarted": "Heb ddechrau eto"
+      }
     }
   },
   "authErrors": {

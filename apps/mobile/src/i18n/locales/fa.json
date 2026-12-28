@@ -3874,6 +3874,27 @@
       "permissionDenied": "فقط مالک سازمان، مدیر یا مدیر صورتحساب می‌تواند تیم‌های فرزند را مدیریت کند.",
       "roleInChildTeam": "{{role}} در تیم فرزند",
       "title": "تیم‌های فرزند"
+    },
+    "setup": {
+      "title": "راه‌اندازی سازمان",
+      "permissionDenied": "فقط مالک، مدیر یا مدیر صورتحساب سازمان می‌تواند این سازمان را راه‌اندازی کند. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "بارگذاری پیشرفت راه‌اندازی ممکن نشد",
+      "loadErrorMessage": "لطفاً اتصال خود را بررسی کنید و دوباره تلاش کنید.",
+      "emptyTitle": "هیچ مرحله راه‌اندازی‌ای وجود ندارد",
+      "emptyDescription": "این سازمان در حال حاضر هیچ مرحله راه‌اندازی‌ای ندارد.",
+      "progressLabel": "پیشرفت راه‌اندازی",
+      "progress": "{{completed}} از {{total}} تکمیل شد",
+      "checklistLabel": "چک‌لیست راه‌اندازی",
+      "completeTitle": "راه‌اندازی تکمیل شد",
+      "completeDescription": "سازمان شما آماده استفاده است.",
+      "exit": "بازگشت به سازمان",
+      "step": {
+        "sourceControl": "اتصال سورس کنترل",
+        "codeReviewer": "فعال‌سازی Code Reviewer",
+        "inviteTeam": "تیم خود را دعوت کنید",
+        "done": "تکمیل شد",
+        "notStarted": "هنوز شروع نشده"
+      }
     }
   },
   "authErrors": {

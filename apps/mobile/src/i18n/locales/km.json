@@ -3811,6 +3811,27 @@
       "permissionDenied": "មានតែម្ចាស់អង្គការ អ្នកគ្រប់គ្រង ឬអ្នកគ្រប់គ្រងការគិតប្រាក់ប៉ុណ្ណោះ ដែលអាចគ្រប់គ្រងក្រុមកូនបាន។",
       "roleInChildTeam": "{{role}} ក្នុងក្រុមកូន",
       "title": "ក្រុមកូន"
+    },
+    "setup": {
+      "title": "ការរៀបចំអង្គការ",
+      "permissionDenied": "មានតែម្ចាស់អង្គការ អ្នកគ្រប់គ្រង ឬអ្នកគ្រប់គ្រងការគិតប្រាក់ប៉ុណ្ណោះ ដែលអាចរៀបចំអង្គការនេះបាន។ $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "មិនអាចផ្ទុកការវិវឌ្ឍនៃការរៀបចំបានទេ",
+      "loadErrorMessage": "សូមពិនិត្យការតភ្ជាប់របស់អ្នក ហើយព្យាយាមម្ដងទៀត។",
+      "emptyTitle": "គ្មានជំហានរៀបចំ",
+      "emptyDescription": "អង្គការនេះគ្មានជំហានរៀបចំនៅពេលនេះទេ។",
+      "progressLabel": "ការវិវឌ្ឍនៃការរៀបចំ",
+      "progress": "បានបញ្ចប់ {{completed}} ក្នុងចំណោម {{total}}",
+      "checklistLabel": "បញ្ជីត្រួតពិនិត្យការរៀបចំ",
+      "completeTitle": "ការរៀបចំបានបញ្ចប់",
+      "completeDescription": "អង្គការរបស់អ្នករួចរាល់សម្រាប់ការប្រើប្រាស់។",
+      "exit": "ត្រឡប់ទៅអង្គការ",
+      "step": {
+        "sourceControl": "ភ្ជាប់ការគ្រប់គ្រងប្រភព",
+        "codeReviewer": "បើក Code Reviewer",
+        "inviteTeam": "អញ្ជើញក្រុមរបស់អ្នក",
+        "done": "បានបញ្ចប់",
+        "notStarted": "មិនទាន់ចាប់ផ្ដើមនៅឡើយ"
+      }
     }
   },
   "authErrors": {

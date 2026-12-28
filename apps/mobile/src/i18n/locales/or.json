@@ -3874,6 +3874,27 @@
       "permissionDenied": "କେବଳ ଏକ ସଂଗଠନର ମାଲିକ, ପ୍ରଶାସକ କିମ୍ବା ବିଲିଂ ପରିଚାଳକ ଚାଇଲ୍ଡ ଟିମ୍ ପରିଚାଳନା କରିପାରିବେ।",
       "roleInChildTeam": "ଚାଇଲ୍ଡ ଟିମ୍‌ରେ {{role}}",
       "title": "ଚାଇଲ୍ଡ ଟିମ୍"
+    },
+    "setup": {
+      "title": "ସଂଗଠନ ସେଟଅପ୍",
+      "permissionDenied": "କେବଳ ସଂଗଠନର ମାଲିକ, ପ୍ରଶାସକ କିମ୍ବା ବିଲିଂ ପରିଚାଳକ ଏହି ସଂଗଠନ ସେଟଅପ୍ କରିପାରିବେ। $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "ସେଟଅପ୍ ପ୍ରଗତି ଲୋଡ୍ ହୋଇପାରିଲା ନାହିଁ",
+      "loadErrorMessage": "ଦୟାକରି ଆପଣଙ୍କ ସଂଯୋଗ ଯାଞ୍ଚ କରି ପୁଣି ଚେଷ୍ଟା କରନ୍ତୁ।",
+      "emptyTitle": "କୌଣସି ସେଟଅପ୍ ପଦକ୍ଷେପ ନାହିଁ",
+      "emptyDescription": "ଏହି ସଂଗଠନରେ ବର୍ତ୍ତମାନ କୌଣସି ସେଟଅପ୍ ପଦକ୍ଷେପ ନାହିଁ।",
+      "progressLabel": "ସେଟଅପ୍ ପ୍ରଗତି",
+      "progress": "{{total}} ମଧ୍ୟରୁ {{completed}} ସମ୍ପୂର୍ଣ୍ଣ",
+      "checklistLabel": "ସେଟଅପ୍ ଚେକଲିଷ୍ଟ",
+      "completeTitle": "ସେଟଅପ୍ ସମ୍ପୂର୍ଣ୍ଣ",
+      "completeDescription": "ଆପଣଙ୍କ ସଂଗଠନ ବ୍ୟବହାର ପାଇଁ ପ୍ରସ୍ତୁତ।",
+      "exit": "ସଂଗଠନକୁ ଫେରନ୍ତୁ",
+      "step": {
+        "sourceControl": "ସୋର୍ସ କଣ୍ଟ୍ରୋଲ୍ ସଂଯୋଗ କରନ୍ତୁ",
+        "codeReviewer": "Code Reviewer ସକ୍ଷମ କରନ୍ତୁ",
+        "inviteTeam": "ଆପଣଙ୍କ ଟିମ୍ କୁ ଆମନ୍ତ୍ରଣ କରନ୍ତୁ",
+        "done": "ସମ୍ପୂର୍ଣ୍ଣ",
+        "notStarted": "ଏପର୍ଯ୍ୟନ୍ତ ଆରମ୍ଭ ହୋଇନାହିଁ"
+      }
     }
   },
   "authErrors": {

@@ -3874,6 +3874,27 @@
       "permissionDenied": "ਸਿਰਫ਼ ਸੰਸਥਾ ਦਾ ਮਾਲਕ, ਐਡਮਿਨ ਜਾਂ ਬਿਲਿੰਗ ਮੈਨੇਜਰ ਹੀ ਚਾਈਲਡ ਟੀਮਾਂ ਦਾ ਪ੍ਰਬੰਧਨ ਕਰ ਸਕਦਾ ਹੈ।",
       "roleInChildTeam": "ਚਾਈਲਡ ਟੀਮ ਵਿੱਚ {{role}}",
       "title": "ਚਾਈਲਡ ਟੀਮਾਂ"
+    },
+    "setup": {
+      "title": "ਸੰਸਥਾ ਸੈੱਟਅੱਪ",
+      "permissionDenied": "ਸਿਰਫ਼ ਸੰਸਥਾ ਦਾ ਮਾਲਕ, ਐਡਮਿਨ ਜਾਂ ਬਿਲਿੰਗ ਮੈਨੇਜਰ ਹੀ ਇਸ ਸੰਸਥਾ ਨੂੰ ਸੈੱਟ ਅੱਪ ਕਰ ਸਕਦਾ ਹੈ। $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "ਸੈੱਟਅੱਪ ਪ੍ਰਗਤੀ ਲੋਡ ਨਹੀਂ ਹੋ ਸਕੀ",
+      "emptyTitle": "ਕੋਈ ਸੈੱਟਅੱਪ ਕਦਮ ਨਹੀਂ",
+      "emptyDescription": "ਇਸ ਸੰਸਥਾ ਵਿੱਚ ਹੁਣ ਕੋਈ ਸੈੱਟਅੱਪ ਕਦਮ ਨਹੀਂ ਹਨ।",
+      "progressLabel": "ਸੈੱਟਅੱਪ ਪ੍ਰਗਤੀ",
+      "progress": "{{total}} ਵਿੱਚੋਂ {{completed}} ਪੂਰੇ",
+      "checklistLabel": "ਸੈੱਟਅੱਪ ਚੈੱਕਲਿਸਟ",
+      "completeTitle": "ਸੈੱਟਅੱਪ ਪੂਰਾ",
+      "completeDescription": "ਤੁਹਾਡੀ ਸੰਸਥਾ ਵਰਤੋਂ ਲਈ ਤਿਆਰ ਹੈ।",
+      "exit": "ਸੰਸਥਾ 'ਤੇ ਵਾਪਸ ਜਾਓ",
+      "step": {
+        "sourceControl": "ਸੋਰਸ ਕੰਟਰੋਲ ਕਨੈਕਟ ਕਰੋ",
+        "codeReviewer": "Code Reviewer ਚਾਲੂ ਕਰੋ",
+        "inviteTeam": "ਆਪਣੀ ਟੀਮ ਨੂੰ ਸੱਦਾ ਦਿਓ",
+        "done": "ਪੂਰਾ ਹੋਇਆ",
+        "notStarted": "ਅਜੇ ਸ਼ੁਰੂ ਨਹੀਂ ਹੋਇਆ"
+      },
+      "loadErrorMessage": "ਕਿਰਪਾ ਕਰਕੇ ਆਪਣਾ ਕਨੈਕਸ਼ਨ ਜਾਂਚੋ ਅਤੇ ਦੁਬਾਰਾ ਕੋਸ਼ਿਸ਼ ਕਰੋ।"
     }
   },
   "authErrors": {

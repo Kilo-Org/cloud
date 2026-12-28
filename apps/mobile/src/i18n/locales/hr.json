@@ -3944,6 +3944,27 @@
       "permissionDenied": "Samo vlasnik organizacije, administrator ili upravitelj naplate mogu upravljati podređenim timovima.",
       "roleInChildTeam": "{{role}} u podređenom timu",
       "title": "Podređeni timovi"
+    },
+    "setup": {
+      "title": "Postavljanje organizacije",
+      "permissionDenied": "Samo vlasnik, administrator ili upravitelj naplate organizacije može postaviti ovu organizaciju. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Nije moguće učitati napredak postavljanja",
+      "loadErrorMessage": "Provjerite vezu i pokušajte ponovno.",
+      "emptyTitle": "Nema koraka postavljanja",
+      "emptyDescription": "Ova organizacija trenutačno nema koraka postavljanja.",
+      "progressLabel": "Napredak postavljanja",
+      "progress": "{{completed}} od {{total}} dovršeno",
+      "checklistLabel": "Kontrolni popis postavljanja",
+      "completeTitle": "Postavljanje dovršeno",
+      "completeDescription": "Vaša je organizacija spremna za korištenje.",
+      "exit": "Natrag na organizaciju",
+      "step": {
+        "sourceControl": "Povežite kontrolu izvornog koda",
+        "codeReviewer": "Omogućite Code Reviewer",
+        "inviteTeam": "Pozovite svoj tim",
+        "done": "Dovršeno",
+        "notStarted": "Još nije započeto"
+      }
     }
   },
   "authErrors": {

@@ -3936,6 +3936,27 @@
       "permissionDenied": "Solo un proprietario, un amministratore o un responsabile della fatturazione dell'organizzazione può gestire i team figli.",
       "roleInChildTeam": "{{role}} nel team figlio",
       "title": "Team figli"
+    },
+    "setup": {
+      "title": "Configurazione dell'organizzazione",
+      "permissionDenied": "Solo un proprietario, un amministratore o un responsabile della fatturazione dell'organizzazione può configurare questa organizzazione. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Impossibile caricare l'avanzamento della configurazione",
+      "loadErrorMessage": "Controlla la connessione e riprova.",
+      "emptyTitle": "Nessun passaggio di configurazione",
+      "emptyDescription": "Al momento questa organizzazione non ha passaggi di configurazione.",
+      "progressLabel": "Avanzamento della configurazione",
+      "progress": "{{completed}} di {{total}} completati",
+      "checklistLabel": "Checklist di configurazione",
+      "completeTitle": "Configurazione completata",
+      "completeDescription": "L'organizzazione è pronta per l'uso.",
+      "exit": "Torna all'organizzazione",
+      "step": {
+        "sourceControl": "Collega il controllo del codice sorgente",
+        "codeReviewer": "Abilita Code Reviewer",
+        "inviteTeam": "Invita il tuo team",
+        "done": "Completato",
+        "notStarted": "Non ancora avviato"
+      }
     }
   },
   "feedback": {

@@ -4006,6 +4006,27 @@
       "permissionDenied": "Управлять дочерними командами могут только владелец организации, администратор или ответственный за оплату.",
       "roleInChildTeam": "{{role}} в дочерней команде",
       "title": "Дочерние команды"
+    },
+    "setup": {
+      "title": "Настройка организации",
+      "permissionDenied": "Настроить эту организацию может только владелец, администратор или ответственный за оплату. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Не удалось загрузить прогресс настройки",
+      "emptyTitle": "Нет шагов настройки",
+      "emptyDescription": "В этой организации сейчас нет шагов настройки.",
+      "progressLabel": "Прогресс настройки",
+      "progress": "{{completed}} из {{total}} выполнено",
+      "checklistLabel": "Чек-лист настройки",
+      "completeTitle": "Настройка завершена",
+      "completeDescription": "Ваша организация готова к работе.",
+      "exit": "Вернуться к организации",
+      "step": {
+        "sourceControl": "Подключить систему контроля версий",
+        "codeReviewer": "Включить Code Reviewer",
+        "inviteTeam": "Пригласить команду",
+        "done": "Завершено",
+        "notStarted": "Ещё не начато"
+      },
+      "loadErrorMessage": "Проверьте подключение и попробуйте снова."
     }
   },
   "feedback": {

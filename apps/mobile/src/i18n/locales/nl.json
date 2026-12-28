@@ -3866,6 +3866,27 @@
       "permissionDenied": "Alleen een eigenaar, beheerder of factuurbeheerder van een organisatie kan subteams beheren.",
       "roleInChildTeam": "{{role}} in subteam",
       "title": "Subteams"
+    },
+    "setup": {
+      "title": "Organisatie inrichten",
+      "permissionDenied": "Alleen een eigenaar, beheerder of factuurbeheerder van deze organisatie kan deze organisatie inrichten. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Kan de inrichtingsvoortgang niet laden",
+      "emptyTitle": "Geen inrichtingsstappen",
+      "emptyDescription": "Deze organisatie heeft op dit moment geen inrichtingsstappen.",
+      "progressLabel": "Inrichtingsvoortgang",
+      "progress": "{{completed}} van {{total}} voltooid",
+      "checklistLabel": "Inrichtingschecklist",
+      "completeTitle": "Inrichting voltooid",
+      "completeDescription": "Je organisatie is klaar voor gebruik.",
+      "exit": "Terug naar organisatie",
+      "step": {
+        "sourceControl": "Broncodebeheer verbinden",
+        "codeReviewer": "Code Reviewer inschakelen",
+        "inviteTeam": "Nodig je team uit",
+        "done": "Voltooid",
+        "notStarted": "Nog niet gestart"
+      },
+      "loadErrorMessage": "Controleer je verbinding en probeer het opnieuw."
     }
   },
   "feedback": {

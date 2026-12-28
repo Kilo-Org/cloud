@@ -4084,6 +4084,27 @@
       "permissionDenied": "Sid tal-organizzazzjoni, amministratur jew maniġer tal-ħlasijiet biss jistgħu jamministraw timijiet sekondarji.",
       "roleInChildTeam": "{{role}} f'tim sekondarju",
       "title": "Timijiet sekondarji"
+    },
+    "setup": {
+      "title": "Twaqqif tal-organizzazzjoni",
+      "permissionDenied": "Is-sid, l-amministratur jew il-maniġer tal-ħlasijiet tal-organizzazzjoni biss jistgħu jwaqqfu din l-organizzazzjoni. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Il-progress tat-twaqqif ma setax jitgħabba",
+      "loadErrorMessage": "Jekk jogħġbok iċċekkja l-konnessjoni tiegħek u erġa' pprova.",
+      "emptyTitle": "L-ebda pass tat-twaqqif",
+      "emptyDescription": "Din l-organizzazzjoni m'għandha l-ebda passi tat-twaqqif bħalissa.",
+      "progressLabel": "Progress tat-twaqqif",
+      "progress": "{{completed}} minn {{total}} kompluti",
+      "checklistLabel": "Lista ta' kontroll tat-twaqqif",
+      "completeTitle": "It-twaqqif tlesta",
+      "completeDescription": "L-organizzazzjoni tiegħek hija lesta għall-użu.",
+      "exit": "Lura għall-organizzazzjoni",
+      "step": {
+        "sourceControl": "Qabbad il-kontroll tas-sors",
+        "codeReviewer": "Attiva Code Reviewer",
+        "inviteTeam": "Stieden lit-tim tiegħek",
+        "done": "Komplut",
+        "notStarted": "Għadu ma bediex"
+      }
     }
   },
   "authErrors": {

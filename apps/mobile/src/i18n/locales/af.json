@@ -3874,6 +3874,27 @@
       "permissionDenied": "Slegs 'n organisasie-eienaar, -administrateur of -faktureringsbestuurder kan kinderspanne bestuur.",
       "roleInChildTeam": "{{role}} in kinderspan",
       "title": "Kinderspanne"
+    },
+    "setup": {
+      "title": "Organisasie-opstelling",
+      "permissionDenied": "Slegs 'n organisasie-eienaar, -administrateur of -faktureringsbestuurder kan hierdie organisasie opstel. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Kon nie opstelvordering laai nie",
+      "loadErrorMessage": "Kontroleer asseblief jou verbinding en probeer weer.",
+      "emptyTitle": "Geen opstelstappe nie",
+      "emptyDescription": "Hierdie organisasie het tans geen opstelstappe nie.",
+      "progressLabel": "Opstelvordering",
+      "progress": "{{completed}} van {{total}} voltooi",
+      "checklistLabel": "Opstel-kontrolelys",
+      "completeTitle": "Opstelling voltooi",
+      "completeDescription": "Jou organisasie is gereed om te gebruik.",
+      "exit": "Terug na organisasie",
+      "step": {
+        "sourceControl": "Verbind bronbeheer",
+        "codeReviewer": "Aktiveer Code Reviewer",
+        "inviteTeam": "Nooi jou span uit",
+        "done": "Voltooi",
+        "notStarted": "Nog nie begin nie"
+      }
     }
   },
   "authErrors": {

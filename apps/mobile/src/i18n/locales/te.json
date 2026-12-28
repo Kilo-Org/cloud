@@ -3876,6 +3876,27 @@
       "permissionDenied": "సంస్థ యజమాని, నిర్వాహకుడు లేదా బిల్లింగ్ మేనేజర్ మాత్రమే చైల్డ్ టీమ్‌లను నిర్వహించగలరు.",
       "roleInChildTeam": "చైల్డ్ టీమ్‌లో {{role}}",
       "title": "చైల్డ్ టీమ్‌లు"
+    },
+    "setup": {
+      "title": "సంస్థ సెటప్",
+      "permissionDenied": "సంస్థ యజమాని, నిర్వాహకుడు లేదా బిల్లింగ్ మేనేజర్ మాత్రమే ఈ సంస్థను సెటప్ చేయగలరు. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "సెటప్ పురోగతిని లోడ్ చేయలేకపోయాము",
+      "emptyTitle": "సెటప్ దశలు లేవు",
+      "emptyDescription": "ఈ సంస్థకు ప్రస్తుతం సెటప్ దశలు లేవు.",
+      "progressLabel": "సెటప్ పురోగతి",
+      "progress": "{{total}}లో {{completed}} పూర్తి",
+      "checklistLabel": "సెటప్ చెక్‌లిస్ట్",
+      "completeTitle": "సెటప్ పూర్తయింది",
+      "completeDescription": "మీ సంస్థ ఉపయోగానికి సిద్ధంగా ఉంది.",
+      "exit": "సంస్థకు తిరిగి వెళ్లండి",
+      "step": {
+        "sourceControl": "సోర్స్ కంట్రోల్‌ను కనెక్ట్ చేయండి",
+        "codeReviewer": "Code Reviewer ను ప్రారంభించండి",
+        "inviteTeam": "మీ బృందాన్ని ఆహ్వానించండి",
+        "done": "పూర్తయింది",
+        "notStarted": "ఇంకా ప్రారంభం కాలేదు"
+      },
+      "loadErrorMessage": "దయచేసి మీ కనెక్షన్‌ను తనిఖీ చేసి మళ్లీ ప్రయత్నించండి."
     }
   },
   "authErrors": {

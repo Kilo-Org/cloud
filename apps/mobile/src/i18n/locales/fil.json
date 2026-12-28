@@ -3874,6 +3874,27 @@
       "permissionDenied": "Ang may-ari, admin o tagapamahala ng pagsingil lang ng organisasyon ang puwedeng pamahalaan ang mga child team.",
       "roleInChildTeam": "{{role}} sa child team",
       "title": "Mga child team"
+    },
+    "setup": {
+      "title": "Pag-setup ng organisasyon",
+      "permissionDenied": "Ang may-ari, admin o tagapamahala ng pagsingil lang ng organisasyon ang puwedeng mag-set up sa organisasyong ito. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Hindi ma-load ang progreso ng pag-setup",
+      "loadErrorMessage": "Pakisuri ang iyong koneksyon at subukan muli.",
+      "emptyTitle": "Walang hakbang sa pag-setup",
+      "emptyDescription": "Wala pang hakbang sa pag-setup ang organisasyong ito sa ngayon.",
+      "progressLabel": "Progreso ng pag-setup",
+      "progress": "{{completed}} sa {{total}} ang nakumpleto",
+      "checklistLabel": "Checklist ng pag-setup",
+      "completeTitle": "Kumpleto na ang pag-setup",
+      "completeDescription": "Handa nang gamitin ang iyong organisasyon.",
+      "exit": "Bumalik sa organisasyon",
+      "step": {
+        "sourceControl": "Ikonekta ang source control",
+        "codeReviewer": "I-enable ang Code Reviewer",
+        "inviteTeam": "Imbitahin ang iyong team",
+        "done": "Nakumpleto",
+        "notStarted": "Hindi pa nasisimulan"
+      }
     }
   },
   "authErrors": {

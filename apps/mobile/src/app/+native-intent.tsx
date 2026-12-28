@@ -289,6 +289,17 @@ export function redirectSystemPath({
       const state = organizationInvoicesFixture[1] ?? 'listed';
       return `/(app)/(tabs)/(3_profile)/organization/invoices-fixture?state=${state}`;
     }
+    // Dev-only organization setup states
+    // (`dev/organization-setup-fixture/<happy|complete|loading|error|empty|denied>`):
+    // the signed-out fixture route renders every checklist state without a backend.
+    const organizationSetupFixture =
+      /(?:^|\/)dev\/organization-setup-fixture(?:\/(happy|complete|loading|error|empty|denied))?\/?(?:[?#].*)?$/.exec(
+        path
+      );
+    if (organizationSetupFixture) {
+      const state = organizationSetupFixture[1] ?? 'happy';
+      return `/(auth)/organization-setup-fixture?state=${state}`;
+    }
     // Dev-only personal invoices screen against fixed Stripe answers
     // (`dev/personal-invoices-fixture/<listed|empty|error>`): the personal list
     // is a Stripe read a local stack cannot serve, so every capture state routes

@@ -4014,6 +4014,27 @@
       "permissionDenied": "Podřízené týmy může spravovat jen vlastník organizace, správce nebo správce fakturace.",
       "roleInChildTeam": "{{role}} v podřízeném týmu",
       "title": "Podřízené týmy"
+    },
+    "setup": {
+      "title": "Nastavení organizace",
+      "permissionDenied": "Pouze vlastník, správce nebo správce fakturace organizace může nastavit tuto organizaci. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Nepodařilo se načíst průběh nastavení",
+      "loadErrorMessage": "Zkontrolujte připojení a zkuste to znovu.",
+      "emptyTitle": "Žádné kroky nastavení",
+      "emptyDescription": "Tato organizace momentálně nemá žádné kroky nastavení.",
+      "progressLabel": "Průběh nastavení",
+      "progress": "{{completed}} z {{total}} dokončeno",
+      "checklistLabel": "Kontrolní seznam nastavení",
+      "completeTitle": "Nastavení dokončeno",
+      "completeDescription": "Vaše organizace je připravena k použití.",
+      "exit": "Zpět do organizace",
+      "step": {
+        "sourceControl": "Připojit správu zdrojového kódu",
+        "codeReviewer": "Povolit Code Reviewer",
+        "inviteTeam": "Pozvěte svůj tým",
+        "done": "Dokončeno",
+        "notStarted": "Zatím nezačato"
+      }
     }
   },
   "authErrors": {

@@ -3874,6 +3874,27 @@
       "permissionDenied": "Vain organisaation omistaja, ylläpitäjä tai laskutusvastaava voi hallita alatiimejä.",
       "roleInChildTeam": "{{role}} alatiimissä",
       "title": "Alatiimit"
+    },
+    "setup": {
+      "title": "Organisaation käyttöönotto",
+      "permissionDenied": "Vain organisaation omistaja, ylläpitäjä tai laskutusvastaava voi ottaa tämän organisaation käyttöön. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Käyttöönoton edistymistä ei voitu ladata",
+      "loadErrorMessage": "Tarkista verkkoyhteytesi ja yritä uudelleen.",
+      "emptyTitle": "Ei käyttöönottovaiheita",
+      "emptyDescription": "Tällä organisaatiolla ei ole tällä hetkellä käyttöönottovaiheita.",
+      "progressLabel": "Käyttöönoton edistyminen",
+      "progress": "{{completed}}/{{total}} valmiina",
+      "checklistLabel": "Käyttöönoton tarkistuslista",
+      "completeTitle": "Käyttöönotto valmis",
+      "completeDescription": "Organisaatiosi on valmis käytettäväksi.",
+      "exit": "Takaisin organisaatioon",
+      "step": {
+        "sourceControl": "Yhdistä lähdekoodin hallinta",
+        "codeReviewer": "Ota Code Reviewer käyttöön",
+        "inviteTeam": "Kutsu tiimisi",
+        "done": "Valmis",
+        "notStarted": "Ei aloitettu"
+      }
     }
   },
   "authErrors": {

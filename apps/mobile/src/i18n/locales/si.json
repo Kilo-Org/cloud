@@ -3874,6 +3874,27 @@
       "permissionDenied": "අනු කණ්ඩායම් කළමනාකරණය කළ හැක්කේ සංවිධානයේ හිමිකරුට, පරිපාලකට හෝ බිල්පත් කළමනාකරුට පමණි.",
       "roleInChildTeam": "අනු කණ්ඩායමේ {{role}}",
       "title": "අනු කණ්ඩායම්"
+    },
+    "setup": {
+      "title": "සංවිධාන සැකසුම",
+      "permissionDenied": "මෙම සංවිධානය සැකසිය හැක්කේ එහි හිමිකරුට, පරිපාලකට හෝ බිල්පත් කළමනාකරුට පමණි. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "සැකසුම් ප්‍රගතිය පූරණය කළ නොහැකි විය",
+      "emptyTitle": "සැකසුම් පියවර නැත",
+      "emptyDescription": "මෙම සංවිධානයට දැනට සැකසුම් පියවර නොමැත.",
+      "progressLabel": "සැකසුම් ප්‍රගතිය",
+      "progress": "{{total}} න් {{completed}} සම්පූර්ණයි",
+      "checklistLabel": "සැකසුම් ලැයිස්තුව",
+      "completeTitle": "සැකසුම සම්පූර්ණයි",
+      "completeDescription": "ඔබේ සංවිධානය භාවිතයට සූදානම්.",
+      "exit": "සංවිධානයට ආපසු",
+      "step": {
+        "sourceControl": "මූලාශ්‍ර පාලනය සම්බන්ධ කරන්න",
+        "codeReviewer": "Code Reviewer සක්‍රීය කරන්න",
+        "inviteTeam": "ඔබේ කණ්ඩායමට ආරාධනා කරන්න",
+        "done": "සම්පූර්ණයි",
+        "notStarted": "තවම ආරම්භ කර නැත"
+      },
+      "loadErrorMessage": "කරුණාකර ඔබගේ සම්බන්ධතාව පරීක්ෂා කර නැවත උත්සාහ කරන්න."
     }
   },
   "authErrors": {

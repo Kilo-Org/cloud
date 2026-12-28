@@ -3874,6 +3874,27 @@
       "permissionDenied": "Só un propietario, administrador ou xestor de facturación dunha organización pode xestionar equipos fillos.",
       "roleInChildTeam": "{{role}} no equipo fillo",
       "title": "Equipos fillos"
+    },
+    "setup": {
+      "title": "Configuración da organización",
+      "permissionDenied": "Só un propietario, administrador ou xestor de facturación dunha organización pode configurar esta organización. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Non se puido cargar o progreso da configuración",
+      "loadErrorMessage": "Comproba a túa conexión e téntao de novo.",
+      "emptyTitle": "Non hai pasos de configuración",
+      "emptyDescription": "Esta organización non ten pasos de configuración neste momento.",
+      "progressLabel": "Progreso da configuración",
+      "progress": "{{completed}} de {{total}} completados",
+      "checklistLabel": "Lista de verificación da configuración",
+      "completeTitle": "Configuración completada",
+      "completeDescription": "A túa organización está lista para usar.",
+      "exit": "Volver á organización",
+      "step": {
+        "sourceControl": "Conectar o control de código fonte",
+        "codeReviewer": "Activar Code Reviewer",
+        "inviteTeam": "Convidar o teu equipo",
+        "done": "Completado",
+        "notStarted": "Aínda non iniciado"
+      }
     }
   },
   "authErrors": {

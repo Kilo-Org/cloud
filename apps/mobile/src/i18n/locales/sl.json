@@ -4014,6 +4014,27 @@
       "permissionDenied": "Podrejene ekipe lahko upravlja samo lastnik organizacije, skrbnik ali skrbnik obračunavanja.",
       "roleInChildTeam": "{{role}} v podrejeni ekipi",
       "title": "Podrejene ekipe"
+    },
+    "setup": {
+      "title": "Nastavitev organizacije",
+      "permissionDenied": "Samo lastnik, skrbnik ali skrbnik obračunavanja organizacije lahko nastavi to organizacijo. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Ni bilo mogoče naložiti napredka nastavitve",
+      "emptyTitle": "Ni korakov nastavitve",
+      "emptyDescription": "Ta organizacija trenutno nima korakov nastavitve.",
+      "progressLabel": "Napredek nastavitve",
+      "progress": "{{completed}} od {{total}} dokončano",
+      "checklistLabel": "Kontrolni seznam nastavitve",
+      "completeTitle": "Nastavitev dokončana",
+      "completeDescription": "Vaša organizacija je pripravljena za uporabo.",
+      "exit": "Nazaj v organizacijo",
+      "step": {
+        "sourceControl": "Poveži nadzor izvorne kode",
+        "codeReviewer": "Omogoči Code Reviewer",
+        "inviteTeam": "Povabi svojo ekipo",
+        "done": "Dokončano",
+        "notStarted": "Še ni začeto"
+      },
+      "loadErrorMessage": "Preverite povezavo in poskusite znova."
     }
   },
   "authErrors": {

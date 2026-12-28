@@ -3874,6 +3874,27 @@
       "permissionDenied": "Endast en ägare, administratör eller faktureringsansvarig i en organisation kan hantera barnteam.",
       "roleInChildTeam": "{{role}} i barnteam",
       "title": "Barnteam"
+    },
+    "setup": {
+      "title": "Konfigurera organisation",
+      "permissionDenied": "Endast en ägare, administratör eller faktureringsansvarig kan konfigurera den här organisationen. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Kunde inte läsa in konfigurationsförloppet",
+      "emptyTitle": "Inga konfigurationssteg",
+      "emptyDescription": "Den här organisationen har inga konfigurationssteg just nu.",
+      "progressLabel": "Konfigurationsförlopp",
+      "progress": "{{completed}} av {{total}} slutförda",
+      "checklistLabel": "Konfigurationschecklista",
+      "completeTitle": "Konfigurationen är klar",
+      "completeDescription": "Din organisation är redo att användas.",
+      "exit": "Tillbaka till organisationen",
+      "step": {
+        "sourceControl": "Anslut källkodshantering",
+        "codeReviewer": "Aktivera Code Reviewer",
+        "inviteTeam": "Bjud in ditt team",
+        "done": "Klar",
+        "notStarted": "Inte påbörjad än"
+      },
+      "loadErrorMessage": "Kontrollera din anslutning och försök igen."
     }
   },
   "authErrors": {

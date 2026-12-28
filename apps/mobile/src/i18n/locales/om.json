@@ -3874,6 +3874,27 @@
       "permissionDenied": "Gareewwan ijoollee kan bulchuu danda'an abbaa dhaabbataa, bulchaa ykn bulchaa kaffaltii qofa.",
       "roleInChildTeam": "{{role}} garee ijoollee keessatti",
       "title": "Gareewwan ijoollee"
+    },
+    "setup": {
+      "title": "Qopheessuu dhaabbataa",
+      "permissionDenied": "Dhaabbata kana qopheessuu kan danda'an abbaa dhaabbataa, bulchaa ykn bulchaa kaffaltii qofa. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Adeemsa qopheessuu fe'uu hin dandeenye",
+      "loadErrorMessage": "Maaloo qunnamtii keessan ilaalaa irra deebi'aa yaalaa.",
+      "emptyTitle": "Tarkaanfii qopheessuu hin jiru",
+      "emptyDescription": "Dhaabbatni kun yeroo ammaa tarkaanfiiwwan qopheessuu hin qabu.",
+      "progressLabel": "Adeemsa qopheessuu",
+      "progress": "{{total}} keessaa {{completed}} xumurame",
+      "checklistLabel": "Tarree qopheessuu",
+      "completeTitle": "Qopheessuun xumurame",
+      "completeDescription": "Dhaabbatni keessan fayyadamuuf qophaa'eera.",
+      "exit": "Gara dhaabbataa deebi'i",
+      "step": {
+        "sourceControl": "To'annoo madda walqabsiisi",
+        "codeReviewer": "Gamaggataa Koodii dandeessisi",
+        "inviteTeam": "Garee keessan affeerii",
+        "done": "Xumurame",
+        "notStarted": "Amma illee hin jalqabne"
+      }
     }
   },
   "authErrors": {

@@ -3874,6 +3874,27 @@
       "permissionDenied": "Erakunde baten jabeak, administratzaileak edo fakturazio-kudeatzaileak soilik kudea ditzake azpitaldeak.",
       "roleInChildTeam": "{{role}} azpitaldean",
       "title": "Azpitaldeak"
+    },
+    "setup": {
+      "title": "Erakundearen konfigurazioa",
+      "permissionDenied": "Erakunde baten jabeak, administratzaileak edo fakturazio-kudeatzaileak soilik konfigura dezake erakunde hau. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Ezin izan da konfigurazioaren aurrerapena kargatu",
+      "loadErrorMessage": "Egiaztatu konexioa eta saiatu berriro.",
+      "emptyTitle": "Ez dago konfigurazio-urratsik",
+      "emptyDescription": "Erakunde honek ez du konfigurazio-urratsik une honetan.",
+      "progressLabel": "Konfigurazioaren aurrerapena",
+      "progress": "{{total}}etik {{completed}} osatuta",
+      "checklistLabel": "Konfigurazio-zerrenda",
+      "completeTitle": "Konfigurazioa osatuta",
+      "completeDescription": "Zure erakundea erabiltzeko prest dago.",
+      "exit": "Itzuli erakundera",
+      "step": {
+        "sourceControl": "Iturburu-kontrola konektatu",
+        "codeReviewer": "Gaitu Code Reviewer",
+        "inviteTeam": "Gonbidatu zure taldea",
+        "done": "Osatuta",
+        "notStarted": "Oraindik ez da hasi"
+      }
     }
   },
   "authErrors": {

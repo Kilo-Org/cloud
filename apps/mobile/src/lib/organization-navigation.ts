@@ -22,3 +22,12 @@ export const ORGANIZATION_HUB_ROUTE_NAME = 'index';
  * screen that cannot pick an organization can still make one.
  */
 export const CREATE_ORGANIZATION_HREF = '/(app)/(tabs)/(3_profile)/organization/create' as Href;
+
+/**
+ * The organization setup checklist, opened after creating an organization or
+ * from the hub. The explicit org id keeps the checklist and the screens it
+ * links to on the organization that was just created.
+ */
+export function organizationSetupHref(organizationId: string): Href {
+  return `/(app)/(tabs)/(3_profile)/organization/setup?org=${encodeURIComponent(organizationId)}` as Href;
+}

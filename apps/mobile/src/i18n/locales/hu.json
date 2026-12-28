@@ -3874,6 +3874,27 @@
       "permissionDenied": "Az alcsapatokat csak a szervezet tulajdonosa, adminisztrátora vagy számlázási felelőse kezelheti.",
       "roleInChildTeam": "{{role}} alcsapatban",
       "title": "Alcsapatok"
+    },
+    "setup": {
+      "title": "Szervezet beállítása",
+      "permissionDenied": "Csak szervezettulajdonos, adminisztrátor vagy számlázási felelős állíthatja be ezt a szervezetet. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Nem sikerült betölteni a beállítás előrehaladását",
+      "loadErrorMessage": "Kérjük, ellenőrizze a kapcsolatát, és próbálja újra.",
+      "emptyTitle": "Nincsenek beállítási lépések",
+      "emptyDescription": "Ennek a szervezetnek jelenleg nincsenek beállítási lépései.",
+      "progressLabel": "Beállítás előrehaladása",
+      "progress": "{{completed}} / {{total}} kész",
+      "checklistLabel": "Beállítási ellenőrzőlista",
+      "completeTitle": "A beállítás kész",
+      "completeDescription": "A szervezete készen áll a használatra.",
+      "exit": "Vissza a szervezethez",
+      "step": {
+        "sourceControl": "Verziókezelés csatlakoztatása",
+        "codeReviewer": "Code Reviewer engedélyezése",
+        "inviteTeam": "Csapat meghívása",
+        "done": "Befejezve",
+        "notStarted": "Még nem kezdődött el"
+      }
     }
   },
   "authErrors": {

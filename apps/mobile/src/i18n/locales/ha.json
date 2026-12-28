@@ -3874,6 +3874,27 @@
       "permissionDenied": "Mai ƙungiya, mai gudanarwa ko manajan biyan kuɗi ne kaɗai zai iya sarrafa tawagogin yara.",
       "roleInChildTeam": "{{role}} a cikin tawagar yara",
       "title": "Tawagogin yara"
+    },
+    "setup": {
+      "title": "Saitawar ƙungiya",
+      "permissionDenied": "Mai ƙungiya, mai gudanarwa ko manajan biyan kuɗi ne kaɗai zai iya saita wannan ƙungiyar. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "An kasa loda ci gaban saitawa",
+      "loadErrorMessage": "Da fatan za a duba hanyar haɗin ku kuma a sake gwadawa.",
+      "emptyTitle": "Babu matakan saitawa",
+      "emptyDescription": "Wannan ƙungiyar ba ta da matakan saitawa a yanzu.",
+      "progressLabel": "Ci gaban saitawa",
+      "progress": "An kammala {{completed}} cikin {{total}}",
+      "checklistLabel": "Jerin abubuwan saitawa",
+      "completeTitle": "An kammala saitawa",
+      "completeDescription": "Ƙungiyarka tana shirye don amfani.",
+      "exit": "Koma zuwa ƙungiya",
+      "step": {
+        "sourceControl": "Haɗa sarrafa tushen kode",
+        "codeReviewer": "Kunna Mai Bitar Kode",
+        "inviteTeam": "Gayyaci ƙungiyarka",
+        "done": "An kammala",
+        "notStarted": "Ba a fara ba tukuna"
+      }
     }
   },
   "authErrors": {

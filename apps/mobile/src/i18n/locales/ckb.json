@@ -3874,6 +3874,27 @@
       "permissionDenied": "تەنها خاوەن، بەڕێوەبەر یان بەڕێوەبەری پارەدانی ڕێکخراوەیەک دەتوانێت تیمەکانی منداڵ بەڕێوە ببات.",
       "roleInChildTeam": "{{role}} لە تیمی منداڵدا",
       "title": "تیمەکانی منداڵ"
+    },
+    "setup": {
+      "title": "ڕێکخستنی ڕێکخراو",
+      "permissionDenied": "تەنها خاوەن، بەڕێوەبەر یان بەڕێوەبەری پارەدانی ڕێکخراو دەتوانێت ئەم ڕێکخراوە ڕێک بخات. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "نەتوانرا پێشکەوتنی ڕێکخستن بار بکرێت",
+      "loadErrorMessage": "تکایە پەیوەندییەکەت بپشکنە و دووبارە هەوڵبدەوە.",
+      "emptyTitle": "هیچ هەنگاوی ڕێکخستنێک نییە",
+      "emptyDescription": "ئەم ڕێکخراوە ئێستا هیچ هەنگاوی ڕێکخستنی نییە.",
+      "progressLabel": "پێشکەوتنی ڕێکخستن",
+      "progress": "{{completed}} لە {{total}} تەواوکراوە",
+      "checklistLabel": "لیستی پشکنینی ڕێکخستن",
+      "completeTitle": "ڕێکخستن تەواو بوو",
+      "completeDescription": "ڕێکخراوەکەت ئامادەیە بۆ بەکارهێنان.",
+      "exit": "گەڕانەوە بۆ ڕێکخراو",
+      "step": {
+        "sourceControl": "کۆنترۆڵی سەرچاوە ببەستە",
+        "codeReviewer": "Code Reviewer چالاک بکە",
+        "inviteTeam": "تیمەکەت بانگهێشت بکە",
+        "done": "تەواو",
+        "notStarted": "هێشتا دەست پێنەکراوە"
+      }
     }
   },
   "authErrors": {

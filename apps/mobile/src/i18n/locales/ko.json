@@ -3801,6 +3801,27 @@
       "permissionDenied": "조직의 소유자, 관리자 또는 결제 관리자만 하위 팀을 관리할 수 있습니다.",
       "roleInChildTeam": "하위 팀의 {{role}}",
       "title": "하위 팀"
+    },
+    "setup": {
+      "title": "조직 설정",
+      "permissionDenied": "조직 소유자, 관리자 또는 결제 관리자만 이 조직을 설정할 수 있습니다. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "설정 진행 상황을 불러올 수 없습니다",
+      "loadErrorMessage": "연결을 확인한 후 다시 시도해 주세요.",
+      "emptyTitle": "설정 단계 없음",
+      "emptyDescription": "이 조직에는 현재 설정 단계가 없습니다.",
+      "progressLabel": "설정 진행 상황",
+      "progress": "{{total}}개 중 {{completed}}개 완료",
+      "checklistLabel": "설정 체크리스트",
+      "completeTitle": "설정 완료",
+      "completeDescription": "조직을 사용할 준비가 되었습니다.",
+      "exit": "조직으로 돌아가기",
+      "step": {
+        "sourceControl": "소스 제어 연결",
+        "codeReviewer": "Code Reviewer 활성화",
+        "inviteTeam": "팀 초대하기",
+        "done": "완료",
+        "notStarted": "아직 시작되지 않음"
+      }
     }
   },
   "feedback": {

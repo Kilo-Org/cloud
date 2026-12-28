@@ -3874,6 +3874,27 @@
       "permissionDenied": "Mā te rangatira, te kaiwhakahaere, te kaiwhakahaere utu rānei o tētahi rōpū anake e taea te whakahaere i ngā kapa tamariki.",
       "roleInChildTeam": "{{role}} i roto i te kapa tamariki",
       "title": "Ngā kapa tamariki"
+    },
+    "setup": {
+      "title": "Whakaritenga rōpū",
+      "permissionDenied": "Mā te rangatira, te kaiwhakahaere, te kaiwhakahaere utu rānei o tētahi rōpū anake e whakarite tēnei rōpū. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Kāore i taea te uta te ahunga whakamua o te whakaritenga",
+      "loadErrorMessage": "Tēnā koa tirohia tō hononga ka ngana anō.",
+      "emptyTitle": "Kāore he takahanga whakaritenga",
+      "emptyDescription": "Kāore he takahanga whakaritenga o tēnei rōpū i tēnei wā.",
+      "progressLabel": "Ahunga whakamua o te whakaritenga",
+      "progress": "{{completed}} o {{total}} kua oti",
+      "checklistLabel": "Rārangi whakaritenga",
+      "completeTitle": "Kua oti te whakarite",
+      "completeDescription": "Kua reri tō rōpū ki te whakamahi.",
+      "exit": "Hoki ki te rōpū",
+      "step": {
+        "sourceControl": "Honoa te whakahaere puna",
+        "codeReviewer": "Whakahohea te Kaiarotake Waehere",
+        "inviteTeam": "Pōwhiritia tō tīma",
+        "done": "Kua oti",
+        "notStarted": "Kāore anō kia tīmata"
+      }
     }
   },
   "authErrors": {

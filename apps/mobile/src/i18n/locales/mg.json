@@ -3874,6 +3874,27 @@
       "permissionDenied": "Ny tompon'ny fikambanana, ny mpitantana na ny mpitantana ny faktiora ihany no afaka mitantana vondrona zana.",
       "roleInChildTeam": "{{role}} ao amin'ny vondrona zana",
       "title": "Vondrona zana"
+    },
+    "setup": {
+      "title": "Fanamboarana ny fikambanana",
+      "permissionDenied": "Ny tompon'ny fikambanana, ny mpitantana na ny mpitantana ny faktiora ihany no afaka manamboatra ity fikambanana ity. $t(organization.boundary.accessDeniedDescription)",
+      "loadErrorTitle": "Tsy nahavita naka ny fandrosoan'ny fanamboarana",
+      "loadErrorMessage": "Jereo tsara ny fifandraisanao ary andramo indray.",
+      "emptyTitle": "Tsy misy dingana fanamboarana",
+      "emptyDescription": "Tsy manana dingana fanamboarana ity fikambanana ity amin'izao fotoana izao.",
+      "progressLabel": "Fandrosoan'ny fanamboarana",
+      "progress": "{{completed}} amin'ny {{total}} vita",
+      "checklistLabel": "Lisitry ny dingana fanamboarana",
+      "completeTitle": "Vita ny fanamboarana",
+      "completeDescription": "Vonona hampiasaina ny fikambananareo.",
+      "exit": "Miverina any amin'ny fikambanana",
+      "step": {
+        "sourceControl": "Ampifandraiso ny fifehezana ny kaody",
+        "codeReviewer": "Ataovy miasa ny Code Reviewer",
+        "inviteTeam": "Asao ao ny ekipanao",
+        "done": "Vita",
+        "notStarted": "Tsy mbola natomboka"
+      }
     }
   },
   "authErrors": {

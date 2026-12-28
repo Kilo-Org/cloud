@@ -151,9 +151,13 @@ export const FIRST_PARTY_UTS_PROCEDURES: Readonly<
       'organizations.cloudAgentNext.listGitLabRepositories',
       'organizations.cloudAgentNext.listRepositoryBranches',
     ],
-    'kilo-api:cloud-agent.session-history.hydrate': ['cloudAgentNext.getSessionMessagesPage'],
+    'kilo-api:cloud-agent.session-history.hydrate': [
+      'cloudAgentNext.getSessionMessagesPage',
+      'cloudAgentNext.getSessionToolPartDetail',
+    ],
     'kilo-api:cloud-agent.org-session-history.hydrate': [
       'organizations.cloudAgentNext.getSessionMessagesPage',
+      'organizations.cloudAgentNext.getSessionToolPartDetail',
     ],
     'kilo-api:cloud-agent.sessions.read': [
       'activeSessions.list',
@@ -177,6 +181,7 @@ export const FIRST_PARTY_UTS_PROCEDURES: Readonly<
       'cloudEnvironments.buildStatus',
       'cloudEnvironments.buildStatuses',
       'cloudEnvironments.list',
+      'organizations.cloudAgentNext.getSandboxSelectionOptions',
       'organizations.cloudAgentNext.getSandboxStatus',
       'organizations.cloudAgentNext.getSession',
       'organizations.cloudAgentNext.getWorktreeChanges',
@@ -252,6 +257,7 @@ export const FIRST_PARTY_UTS_PROCEDURES: Readonly<
       'codeReviews.retrigger',
       'organizations.reviewAgent.createManualReviewJob',
       'organizations.reviewAgent.patchReviewConfig',
+      'organizations.reviewAgent.saveReviewConfig',
       'organizations.reviewAgent.toggleReviewAgent',
       'personalReviewAgent.createManualReviewJob',
       'personalReviewAgent.patchReviewConfig',

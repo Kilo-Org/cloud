@@ -465,6 +465,8 @@ export type TRPCContext = {
   utsAllocationOffersUserId?: string;
   /** The organization that scope names; `null` never reaches this procedure. */
   utsAllocationOffersOrganizationId?: string;
+  /** A review config write can validate its selection, never read saved workspace settings. */
+  utsReviewOffersOnly?: true;
   utsSoleWorktreeDeleteUserId?: string;
   /** The in-process browser admission of one worktree chat create; it carries no credential. */
   worktreeChatAdmission?: WorktreeChatAdmission;

@@ -1,5 +1,5 @@
 import { Hono } from 'hono';
-import type { Context } from 'hono';
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { trpcServer } from '@hono/trpc-server';
 import { TRPCError } from '@trpc/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -7,6 +7,7 @@ import { createUtsFixture } from '@kilocode/worker-uts-auth/testing';
 import type * as OrganizationSsoModule from '@kilocode/worker-utils/organization-sso';
 import type { HonoContext } from '../../hono-context.js';
 import type { Env } from '../../types.js';
+import { createTrpcContext } from '../../trpc-context.js';
 
 const { sessionAccess, validateKiloTokenMock, pageStub, logger, admitsOrganizationCredential } =
   vi.hoisted(() => ({
@@ -49,7 +50,6 @@ vi.mock('../../logger.js', () => ({
 
 const { authMiddleware } = await import('../../middleware/auth.js');
 const { appRouter } = await import('../../router.js');
-const { requestContext } = await import('../../request-context.js');
 
 const fixture = createUtsFixture();
 const subject = 'history-owner';
@@ -93,24 +93,7 @@ async function app() {
     trpcServer({
       router: appRouter,
       endpoint: '/trpc',
-      createContext: (_opts: unknown, c: Context<HonoContext>) => ({
-        env: c.env,
-        executionCtx: requestContext(c),
-        userId: c.get('userId'),
-        authToken: c.get('authToken'),
-        legacyTokenOrganizationId: c.get('legacyTokenOrganizationId'),
-        cloudAgentAuthority: c.get('cloudAgentAuthority'),
-        utsSessionReaderUserId: c.get('utsSessionReaderUserId'),
-        utsSessionReaderOrganizationId: c.get('utsSessionReaderOrganizationId'),
-        utsWriteBearer: c.get('utsWriteBearer'),
-        utsAdmittedModelId: c.get('utsAdmittedModelId'),
-        utsAllocationOffersUserId: c.get('utsAllocationOffersUserId'),
-        utsAllocationOffersOrganizationId: c.get('utsAllocationOffersOrganizationId'),
-        utsSoleWorktreeDeleteUserId: c.get('utsSoleWorktreeDeleteUserId'),
-        botId: c.get('botId'),
-        validatedSessionAccess: c.get('validatedSessionAccess'),
-        request: c.req.raw,
-      }),
+      createContext: createTrpcContext,
     })
   );
   return server;
@@ -393,6 +376,88 @@ describe('scoped organization history hydration over the real Worker HTTP route'
       expect(pageStub).not.toHaveBeenCalled();
     }
   );
+});
+
+describe('mobile tool detail hydration', () => {
+  const org = '11111111-1111-4111-8111-111111111111';
+  const foreign = '22222222-2222-4222-8222-222222222222';
+  const detail = { sessionId, messageId: 'msg_1', partId: 'prt_1', callId: 'call_1' };
+  const path = 'getSessionToolPartDetail';
+
+  async function read(organizationId?: string, input: object = {}, scope?: string) {
+    const bearer = await (
+      await fixture
+    ).mint({
+      aud: 'kilo-api',
+      client_id: 'kilo-mobile',
+      sub: subject,
+      org: organizationId,
+      scope:
+        scope ??
+        (organizationId
+          ? KILO_API_UTS_SCOPES.cloudAgentOrgSessionHistoryHydrate
+          : KILO_API_UTS_SCOPES.cloudAgentSessionHistoryHydrate),
+    });
+    return (await app()).fetch(request(bearer, { ...detail, ...input }, {}, path), await env());
+  }
+
+  it.each([undefined, org])(
+    'returns the stored part for its owner in tenant %s',
+    async organizationId => {
+      sessions.set(sessionId, {
+        kiloUserId: subject,
+        kiloSessionId: rootKiloSessionId,
+        organizationId: organizationId ?? null,
+      });
+      const data = {
+        kind: 'found',
+        source: { version: 'v1' },
+        revision: 1,
+        part: { output: 'complete' },
+      };
+      pageStub.mockResolvedValueOnce(data);
+      const response = await read(organizationId, { organizationId });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ result: { data } });
+      expect(pageStub).toHaveBeenCalledWith({
+        expectedRootKiloSessionId: rootKiloSessionId,
+        messageId: detail.messageId,
+        partId: detail.partId,
+        callId: detail.callId,
+        kiloSessionId: undefined,
+      });
+      expect(validateKiloTokenMock).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([
+    ['another owner', undefined, { sessionId: otherSessionId }, null],
+    ['an organization session with a personal token', undefined, {}, org],
+    ['an organization input with a personal token', undefined, { organizationId: org }, org],
+    ['a personal descendant', undefined, { kiloSessionId: 'ses_32345678901234567890123456' }, null],
+    ['missing organization input', org, {}, org],
+    ['mismatched organization input', org, { organizationId: foreign }, org],
+    ['a different stored tenant', org, { organizationId: org }, foreign],
+    ['a personal session with an organization token', org, { organizationId: org }, null],
+  ] as const)('rejects %s before reading the part', async (_label, tokenOrg, input, storedOrg) => {
+    sessions.set(sessionId, {
+      kiloUserId: subject,
+      kiloSessionId: rootKiloSessionId,
+      organizationId: storedOrg,
+    });
+    expect((await read(tokenOrg, input)).status).toBe(403);
+    expect(pageStub).not.toHaveBeenCalled();
+  });
+
+  it('refuses anonymous and passive reads before looking up the session', async () => {
+    const anonymous = new Request(`https://worker.test/trpc/${path}`);
+    expect((await (await app()).fetch(anonymous, await env())).status).toBe(401);
+    expect((await read(undefined, {}, KILO_API_UTS_SCOPES.cloudAgentSessionsRead)).status).toBe(
+      403
+    );
+    expect(sessionAccess).not.toHaveBeenCalled();
+    expect(pageStub).not.toHaveBeenCalled();
+  });
 });
 
 describe('legacy bearers bound to an organization', () => {

@@ -1,4 +1,4 @@
-import { beforeEach } from '@jest/globals';
+import { afterEach, beforeEach } from '@jest/globals';
 import { randomBytes } from 'node:crypto';
 import { eq, sql } from 'drizzle-orm';
 import { v7 } from 'uuid';
@@ -310,6 +310,19 @@ export async function cleanupTurnRowTables(): Promise<void> {
     }
   });
 }
+
+/**
+ * The scale suites leave hundreds of thousands of rows behind. Emptying only
+ * this family's tables after each test (under the normal hook budget) keeps
+ * the worker setup's file-end global cleanup — which has a much smaller
+ * budget — from inheriting that delete work: it finds these tables already
+ * empty. This cannot be an `afterAll` here: the worker setup's `afterAll`
+ * is registered first and runs first, ending the pool before a file-level
+ * `afterAll` could use it.
+ */
+afterEach(async () => {
+  await cleanupTurnRowTables();
+});
 
 beforeEach(async () => {
   await cleanupTurnRowTables();

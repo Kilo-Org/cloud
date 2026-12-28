@@ -21,6 +21,7 @@ import {
   browserSessionIdleInterval,
   browserSessionTouchInterval,
   byteaParameter,
+  classifyBrowserSession,
   preflightWebSessionStateWithAssertion,
   webSessionStateWithAssertion,
   type BrowserSessionProjection,
@@ -71,10 +72,11 @@ function screenMintSnapshot(
   authority: OrgAuthorityAnswer | null
 ): { outcome: MintRefusalOutcome } | MintBase {
   const { state, proofAccepted, connectionLive, subjectLocked } = snapshot;
-  if (state?.sessionLive && !state.accountActive && state.accountHeld) {
+  const admission = classifyBrowserSession(state);
+  if (admission === 'held') {
     return { outcome: 'temporarily_unavailable' };
   }
-  if (state === undefined || !state.sessionLive || !state.accountActive) {
+  if (admission !== 'active' || state === undefined) {
     return { outcome: 'invalid_session' };
   }
   // A dead original connection is an invalid session, except that an organization-bound mint

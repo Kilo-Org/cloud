@@ -5,7 +5,12 @@ import { describe, expect, it } from 'vitest';
 import type { UtsDb } from '../../src/db/client';
 import { readIssuerBrowserSession } from '../../src/bff/issuer-session';
 import { exchangeWebCode } from '../../src/bff/session-exchange';
-import { lockWebSessionForWriteWithAssertion } from '../../src/bff/session-queries';
+import {
+  classifyBrowserSession,
+  lockWebSessionForWriteWithAssertion,
+  type BrowserSessionProjection,
+  type BrowserSessionState,
+} from '../../src/bff/session-queries';
 import type { WebCodeInput } from '../../src/bff/store';
 
 const ORG = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
@@ -22,7 +27,7 @@ const ASSERTION = {
 };
 const AT = '2026-01-01T00:05:00.000Z';
 
-const projection = {
+const projection: BrowserSessionProjection = {
   id: SESSION,
   accountId: ACCOUNT,
   idleExpiresAt: '2026-01-15T00:05:00.000Z',
@@ -31,7 +36,7 @@ const projection = {
   revokeReason: null,
   handleIssuedAt: '2026-01-01T00:00:02.000Z',
   handleAuthTime: '2026-01-01T00:00:02.000Z',
-  handleAmr: ['pwd'],
+  handleAmr: ['passkey'],
   ssoConnectionId: null,
   ssoOrganizationId: null,
   handleStepUpPurpose: null,
@@ -486,6 +491,32 @@ describe('browser authorization-code exchange round trips', () => {
   });
 });
 
+const sessionState = (
+  sessionLive: boolean,
+  accountActive: boolean,
+  accountHeld: boolean
+): BrowserSessionState => ({
+  session: projection,
+  sessionLive,
+  accountActive,
+  accountHeld,
+  at: AT,
+  needsTouch: false,
+  freshPasskey: false,
+});
+
+describe('browser-session admission classification', () => {
+  it('classifies only a live active account as active and only a live hold mask as held', () => {
+    expect(classifyBrowserSession(undefined)).toBe('invalid');
+    expect(classifyBrowserSession(sessionState(false, true, false))).toBe('invalid');
+    expect(classifyBrowserSession(sessionState(false, false, true))).toBe('invalid');
+    expect(classifyBrowserSession(sessionState(true, false, false))).toBe('invalid');
+    expect(classifyBrowserSession(sessionState(true, true, false))).toBe('active');
+    expect(classifyBrowserSession(sessionState(true, true, true))).toBe('active');
+    expect(classifyBrowserSession(sessionState(true, false, true))).toBe('held');
+  });
+});
+
 describe('browser-session write lock with assertion', () => {
   it('locks the handle subject in statement 1 and snapshots plus proof in statement 2', async () => {
     let executes = 0;
@@ -529,7 +560,7 @@ describe('browser-session write lock with assertion', () => {
     expect(calls[1]?.text).toContain('bs.account_id =');
     expect(calls[1]?.text).toContain('FOR UPDATE OF bs');
     expect(calls[1]?.text).toContain(
-      'NOT EXISTS (SELECT 1 FROM state WHERE session_live AND account_held)'
+      'NOT EXISTS (SELECT 1 FROM state WHERE session_live AND NOT account_active AND account_held)'
     );
     expect(calls[1]?.text).toContain('INSERT INTO uts.dpop_proofs');
   });

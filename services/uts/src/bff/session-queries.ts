@@ -81,6 +81,52 @@ export const browserSessionLiveSql = browserSessionLivenessSql({
 export const browserAccountActiveSql = sql`(a.status = 'active')`;
 export const browserAccountHeldSql = preparedHoldAccountMaskSql(sql`a.status`, sql`a.id`);
 
+type BrowserStateCte = 'state' | 'session_state';
+
+function browserStateColumns(cte: BrowserStateCte) {
+  return cte === 'state'
+    ? {
+        live: sql`session_live`,
+        active: sql`account_active`,
+        held: sql`account_held`,
+        amr: sql`handle_amr`,
+        authTime: sql`handle_auth_time`,
+        from: sql`state`,
+      }
+    : {
+        live: sql`s.session_live`,
+        active: sql`s.account_active`,
+        held: sql`s.account_held`,
+        amr: sql`s.handle_amr`,
+        authTime: sql`s.handle_auth_time`,
+        from: sql`session_state AS s`,
+      };
+}
+
+/** The prepared-hold mask over a snapshot CTE: live session, inactive account, held mask. */
+export function browserStateHeldMaskSql(cte: BrowserStateCte = 'state'): SQL<boolean> {
+  const c = browserStateColumns(cte);
+  return sql<boolean>`${c.live} AND NOT ${c.active} AND ${c.held}`;
+}
+
+/** True unless the snapshot CTE holds a prepared-hold mask (so the proof must survive). */
+export function browserStateNotHeldSql(cte: BrowserStateCte = 'state'): SQL<boolean> {
+  const c = browserStateColumns(cte);
+  return sql<boolean>`NOT EXISTS (SELECT 1 FROM ${c.from} WHERE ${browserStateHeldMaskSql(cte)})`;
+}
+
+/** A live, active session carrying its handle proof: the only snapshot that admits a mint. */
+export function browserStateMintableSql(cte: BrowserStateCte = 'state'): SQL<boolean> {
+  const c = browserStateColumns(cte);
+  return sql<boolean>`${c.live} AND ${c.active} AND ${c.amr} IS NOT NULL AND ${c.authTime} IS NOT NULL`;
+}
+
+/** Whether the snapshot CTE contains a mintable session. */
+export function browserStateMintableExistsSql(cte: BrowserStateCte = 'state'): SQL<boolean> {
+  const c = browserStateColumns(cte);
+  return sql<boolean>`EXISTS (SELECT 1 FROM ${c.from} WHERE ${browserStateMintableSql(cte)})`;
+}
+
 /**
  * Whether the session's current handle no longer admits a mint: the live-session and
  * active-account conditions of the snapshot, re-read by a statement that runs after the shared
@@ -146,6 +192,20 @@ export type BrowserSessionState = {
   freshPasskey: boolean;
 };
 
+export type BrowserSessionAdmission = 'active' | 'held' | 'invalid';
+
+/**
+ * The single admission classifier for browser-session snapshots: an ended or unknown session is
+ * invalid, a live active account is active, and a live account masked by a prepared hold is held.
+ */
+export function classifyBrowserSession(
+  state: BrowserSessionState | undefined
+): BrowserSessionAdmission {
+  if (state === undefined || !state.sessionLive) return 'invalid';
+  if (state.accountActive) return 'active';
+  return state.accountHeld ? 'held' : 'invalid';
+}
+
 type ProjectionKey = keyof BrowserSessionProjection;
 
 /** The `BrowserSessionProjection` columns of `browser_sessions` or an alias of it. */
@@ -187,6 +247,24 @@ const sessionStateColumnsSql = sql`
 `;
 
 export type AssertionUse = { jkt: Uint8Array; jti: string; expiresAt: Date };
+
+/** The assertion-spend proof CTE: insert when `consume` holds, or only check for replay. */
+export function assertionSpendSql(assertion: AssertionUse, consume: SQL, spend = true): SQL {
+  return spend
+    ? sql`
+      INSERT INTO uts.dpop_proofs (jkt, jti, expires_at)
+      SELECT ${byteaParameter(assertion.jkt)}, ${assertion.jti}, ${assertion.expiresAt.toISOString()}
+      WHERE ${consume}
+      ON CONFLICT (jkt, jti) DO NOTHING
+      RETURNING jti`
+    : sql`
+      SELECT 1
+      WHERE ${consume}
+        AND NOT EXISTS (
+          SELECT 1 FROM uts.dpop_proofs
+          WHERE jkt = ${byteaParameter(assertion.jkt)} AND jti = ${assertion.jti}
+        )`;
+}
 
 /** One browser-session snapshot plus whether this statement accepted the caller's assertion. */
 export type WebSessionStateWithProof = {
@@ -251,32 +329,15 @@ async function sessionStateWithAssertion(
   const subjectLock = lockSubject
     ? sql`,
     subject_lock AS (
-      SELECT ${advisoryTryLockSharedSql('subject', sql`s.account_id::text`)} AS locked
-      FROM state AS s
-      WHERE s.session_live
-        AND s.account_active
-        AND s.handle_amr IS NOT NULL
-        AND s.handle_auth_time IS NOT NULL
-        AND EXISTS (SELECT 1 FROM proof)
+      SELECT ${advisoryTryLockSharedSql('subject', sql`account_id::text`)} AS locked
+      FROM state
+      WHERE ${browserStateMintableSql()} AND EXISTS (SELECT 1 FROM proof)
     )`
     : sql``;
   const subjectLockedColumn = lockSubject
     ? sql`, coalesce((SELECT locked FROM subject_lock), true)::boolean AS subject_locked`
     : sql``;
-  const proof = spend
-    ? sql`
-      INSERT INTO uts.dpop_proofs (jkt, jti, expires_at)
-      SELECT ${byteaParameter(assertion.jkt)}, ${assertion.jti}, ${assertion.expiresAt.toISOString()}
-      WHERE ${consume}
-      ON CONFLICT (jkt, jti) DO NOTHING
-      RETURNING jti`
-    : sql`
-      SELECT 1
-      WHERE ${consume}
-        AND NOT EXISTS (
-          SELECT 1 FROM uts.dpop_proofs
-          WHERE jkt = ${byteaParameter(assertion.jkt)} AND jti = ${assertion.jti}
-        )`;
+  const proof = assertionSpendSql(assertion, consume, spend);
   const { rows } = await db.execute<SessionStateRow>(sql`
     WITH state AS (
       SELECT ${sessionStateColumnsSql}
@@ -306,7 +367,7 @@ async function sessionStateWithAssertion(
   // unresolved case throws (see `originalConnectionLive`) so this transaction rolls back and
   // the caller's assertion survives for the retry; under the prepared-hold mask the held
   // answer already wins, so the check is skipped there.
-  const heldMask = state.sessionLive && !state.accountActive && state.accountHeld;
+  const heldMask = classifyBrowserSession(state) === 'held';
   const connectionLive =
     heldMask || !state.sessionLive
       ? true
@@ -373,13 +434,7 @@ export async function readWebSessionWithAssertion(
   assertion: AssertionUse,
   sessionSso?: OrgAuthority | null
 ): Promise<WebSessionStateWithProof> {
-  return sessionStateWithAssertion(
-    db,
-    handleHash,
-    assertion,
-    sql`NOT EXISTS (SELECT 1 FROM state WHERE session_live AND NOT account_active AND account_held)`,
-    sessionSso
-  );
+  return sessionStateWithAssertion(db, handleHash, assertion, browserStateNotHeldSql(), sessionSso);
 }
 
 /**
@@ -397,7 +452,7 @@ export async function webSessionStateWithAssertion(
     db,
     handleHash,
     assertion,
-    sql`EXISTS (SELECT 1 FROM state WHERE session_live AND account_active AND handle_amr IS NOT NULL AND handle_auth_time IS NOT NULL)`,
+    browserStateMintableExistsSql(),
     sessionSso,
     lockSubject
   );
@@ -419,7 +474,7 @@ export async function preflightWebSessionStateWithAssertion(
     db,
     handleHash,
     assertion,
-    sql`EXISTS (SELECT 1 FROM state WHERE session_live AND account_active AND handle_amr IS NOT NULL AND handle_auth_time IS NOT NULL)`,
+    browserStateMintableExistsSql(),
     sessionSso,
     lockSubject,
     false
@@ -469,13 +524,7 @@ export async function lockWebSessionForWriteWithAssertion(
         AND bs.account_id = ${accountId}
       FOR UPDATE OF bs
     ),
-    proof AS (
-      INSERT INTO uts.dpop_proofs (jkt, jti, expires_at)
-      SELECT ${byteaParameter(assertion.jkt)}, ${assertion.jti}, ${assertion.expiresAt.toISOString()}
-      WHERE NOT EXISTS (SELECT 1 FROM state WHERE session_live AND account_held)
-      ON CONFLICT (jkt, jti) DO NOTHING
-      RETURNING jti
-    )
+    proof AS (${assertionSpendSql(assertion, browserStateNotHeldSql())})
     SELECT s.*, EXISTS (SELECT 1 FROM proof) AS proof_accepted
     FROM (SELECT 1) AS anchor
     LEFT JOIN state AS s ON true

@@ -56,6 +56,7 @@ import { writeSessionAudit } from './session-audit';
 import {
   acceptClientAssertion,
   byteaParameter,
+  classifyBrowserSession,
   lockWebSessionForWriteWithAssertion,
   lockWebSessionSubject,
 } from './session-queries';
@@ -209,11 +210,12 @@ export async function endAllWebSessions(
     handleHash,
     assertion
   );
-  if (state?.sessionLive && state.accountHeld) return { outcome: 'temporarily_unavailable' };
+  const admission = classifyBrowserSession(state);
+  if (admission === 'held') return { outcome: 'temporarily_unavailable' };
   if (!proofAccepted) return { outcome: 'assertion_replay' };
   if (!state) return { outcome: 'invalid_session' };
-  const { session: named, sessionLive, accountActive } = state;
-  if (sessionLive && accountActive) {
+  const { session: named } = state;
+  if (admission === 'active') {
     if (
       !originalConnectionLive(sessionSso, {
         connection: named.ssoConnectionId,
@@ -773,9 +775,10 @@ export async function revokeWebDevice(
     input.handleHash,
     assertion
   );
-  if (state?.sessionLive && state.accountHeld) return { outcome: 'temporarily_unavailable' };
+  const admission = classifyBrowserSession(state);
+  if (admission === 'held') return { outcome: 'temporarily_unavailable' };
   if (!proofAccepted) return { outcome: 'assertion_replay' };
-  if (!state?.sessionLive || !state.accountActive) return { outcome: 'invalid_session' };
+  if (admission !== 'active' || state === undefined) return { outcome: 'invalid_session' };
   const caller = state.session;
   if (
     !originalConnectionLive(sessionSso, {

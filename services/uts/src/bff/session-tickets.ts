@@ -21,6 +21,7 @@ import { writeSessionAudit } from './session-audit';
 import {
   browserHandleEndedSql,
   byteaParameter,
+  classifyBrowserSession,
   readWebSessionWithAssertion,
 } from './session-queries';
 import type { IssueTicketInput, IssueTicketResult } from './store';
@@ -45,20 +46,15 @@ export async function issueWebSessionTicket(
     input.assertion,
     sessionSso
   );
-  const read =
-    state === undefined || !state.sessionLive
-      ? { outcome: 'invalid_session' as const }
-      : state.accountActive
-        ? { outcome: 'active' as const, session: state.session }
-        : state.accountHeld
-          ? { outcome: 'temporarily_unavailable' as const }
-          : { outcome: 'invalid_session' as const };
-  if (read.outcome === 'temporarily_unavailable') {
+  const admission = classifyBrowserSession(state);
+  if (admission === 'held') {
     return { outcome: 'temporarily_unavailable' };
   }
   if (!proofAccepted) return { outcome: 'assertion_replay' };
-  if (read.outcome === 'invalid_session' || !connectionLive) return { outcome: 'invalid_session' };
-  const live = read.session;
+  if (admission !== 'active' || state === undefined || !connectionLive) {
+    return { outcome: 'invalid_session' };
+  }
+  const live = state.session;
   if (input.orgId !== null) {
     authorityForBoundRow(input.orgId, authority);
     await lockSelectedOrgAuthority(tx, live.accountId, authority);

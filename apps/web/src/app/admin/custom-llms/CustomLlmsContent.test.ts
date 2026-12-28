@@ -1,14 +1,24 @@
 import { createRequire } from 'node:module';
 import React, { act, createElement, type ComponentProps } from 'react';
+import type { EditorProps, OnChange } from '@monaco-editor/react';
 
-const mockMonacoEditor = jest.fn();
 const mockUpsertMutateAsync = jest.fn<Promise<unknown>, [unknown]>();
 let mockItems: Array<{ public_id: string; definition: Record<string, unknown> }> = [];
 
-jest.mock('@monaco-editor/react', () => ({
-  __esModule: true,
-  default: (...args: unknown[]) => mockMonacoEditor(...args),
-}));
+jest.mock('@/components/monaco/monaco-react', () => {
+  const ReactActual = jest.requireActual('react') as typeof React;
+  return {
+    Editor: ({ value, onChange, height, defaultLanguage, options }: EditorProps) =>
+      ReactActual.createElement('textarea', {
+        value,
+        onInput: (event: React.InputEvent<HTMLTextAreaElement>) =>
+          onChange?.(event.currentTarget.value, {} as Parameters<OnChange>[1]),
+        'aria-label': options?.ariaLabel,
+        'data-height': height,
+        'data-language': defaultLanguage,
+      }),
+  };
+});
 
 jest.mock('@/app/admin/api/custom-llms/hooks', () => ({
   useCustomLlms: () => ({ data: { items: mockItems }, isLoading: false }),
@@ -58,13 +68,6 @@ jest.mock('@/components/ui/input', () => {
   return {
     Input: ({ onChange, ...props }: ComponentProps<'input'>) =>
       ReactActual.createElement('input', { ...props, onInput: onChange }),
-  };
-});
-jest.mock('@/components/ui/textarea', () => {
-  const ReactActual = jest.requireActual('react') as typeof React;
-  return {
-    Textarea: ({ onChange, ...props }: ComponentProps<'textarea'>) =>
-      ReactActual.createElement('textarea', { ...props, onInput: onChange }),
   };
 });
 
@@ -148,9 +151,9 @@ function buttonByText(container: HTMLElement, text: string): HTMLButtonElement {
   return button;
 }
 
-function textareaByLabel(container: HTMLElement, label: string): HTMLTextAreaElement {
+function editorByLabel(container: HTMLElement, label: string): HTMLTextAreaElement {
   const field = container.querySelector<HTMLTextAreaElement>(`textarea[aria-label="${label}"]`);
-  if (!field) throw new Error(`Missing textarea: ${label}`);
+  if (!field) throw new Error(`Missing editor: ${label}`);
   return field;
 }
 
@@ -168,38 +171,21 @@ async function clickSave(container: HTMLElement) {
 }
 
 beforeEach(() => {
-  mockMonacoEditor.mockReset();
   mockUpsertMutateAsync.mockReset().mockResolvedValue({});
   mockItems = [];
 });
 
-it('renders accessible JSON textareas without invoking the Monaco editor', async () => {
+it('renders labelled Monaco JSON editors', async () => {
   await withEditor(async container => {
     await openCreateDialog(container);
 
-    expect(mockMonacoEditor).not.toHaveBeenCalled();
+    const credentials = editorByLabel(container, 'Custom LLM credentials JSON');
+    const definition = editorByLabel(container, 'Custom LLM definition JSON');
 
-    const credentials = textareaByLabel(container, 'Custom LLM credentials JSON');
-    const definition = textareaByLabel(container, 'Custom LLM definition JSON');
-
-    expect(credentials.id).toBe('custom-llm-credentials');
-    expect(definition.id).toBe('custom-llm-definition');
-    // Linkedom preserves attribute-name casing set by React, unlike browsers.
-    expect(credentials.getAttribute('spellCheck')).toBe('false');
-    expect(definition.getAttribute('spellCheck')).toBe('false');
-    expect(credentials.getAttribute('autoComplete')).toBe('off');
-    expect(credentials.getAttribute('autoCapitalize')).toBe('none');
-    expect(credentials.getAttribute('data-1p-ignore')).toBe('true');
-    expect(credentials.getAttribute('data-lpignore')).toBe('true');
-    expect(credentials.getAttribute('data-form-type')).toBe('other');
-    expect(credentials.className).toContain('h-40');
-    expect(definition.className).toContain('h-[340px]');
-    expect(container.querySelector('label[for="custom-llm-credentials"]')?.textContent).toBe(
-      'Credentials (JSON)'
-    );
-    expect(container.querySelector('label[for="custom-llm-definition"]')?.textContent).toBe(
-      'Definition (JSON)'
-    );
+    expect(credentials.getAttribute('data-language')).toBe('json');
+    expect(definition.getAttribute('data-language')).toBe('json');
+    expect(credentials.getAttribute('data-height')).toBe('160px');
+    expect(definition.getAttribute('data-height')).toBe('340px');
   });
 });
 
@@ -207,8 +193,8 @@ it('reports invalid JSON syntax and clears the error when the field changes', as
   await withEditor(async container => {
     await openCreateDialog(container);
     const publicId = container.querySelector<HTMLInputElement>('input#public-id');
-    const credentials = textareaByLabel(container, 'Custom LLM credentials JSON');
-    const definition = textareaByLabel(container, 'Custom LLM definition JSON');
+    const credentials = editorByLabel(container, 'Custom LLM credentials JSON');
+    const definition = editorByLabel(container, 'Custom LLM definition JSON');
     if (!publicId) throw new Error('Missing public ID input');
 
     await act(async () => {
@@ -241,8 +227,8 @@ it('submits parsed credentials and definition on Save', async () => {
   await withEditor(async container => {
     await openCreateDialog(container);
     const publicId = container.querySelector<HTMLInputElement>('input#public-id');
-    const credentials = textareaByLabel(container, 'Custom LLM credentials JSON');
-    const definition = textareaByLabel(container, 'Custom LLM definition JSON');
+    const credentials = editorByLabel(container, 'Custom LLM credentials JSON');
+    const definition = editorByLabel(container, 'Custom LLM definition JSON');
     if (!publicId) throw new Error('Missing public ID input');
 
     await act(async () => {
@@ -273,9 +259,8 @@ it('keeps blank credentials optional when editing an existing custom LLM', async
       editButton.click();
     });
 
-    expect(mockMonacoEditor).not.toHaveBeenCalled();
-    const credentials = textareaByLabel(container, 'Custom LLM credentials JSON');
-    const definition = textareaByLabel(container, 'Custom LLM definition JSON');
+    const credentials = editorByLabel(container, 'Custom LLM credentials JSON');
+    const definition = editorByLabel(container, 'Custom LLM definition JSON');
     expect(credentials.value).toBe('');
 
     const updatedDefinition = { ...VALID_DEFINITION, display_name: 'Updated Model' };

@@ -950,7 +950,6 @@ test('lightweight sidecar-free jobs prefer the fast-lane runners', () => {
   const lane = fallback =>
     `\${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || (${fallback}) }}`;
   for (const [id, fallback] of [
-    ['ci-wiring', "vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404'"],
     ['dependency-cycle-check', "vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404'"],
     ['drizzle-check', "vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404'"],
     ['webhook-execution-callbacks', "vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404'"],
@@ -5445,6 +5444,11 @@ const wiringInstall =
   'pnpm install --frozen-lockfile --ignore-scripts --filter cloudflare-usage-ingest --filter @kilocode/env-config --filter kilocode-monorepo';
 
 test('the ci-wiring job installs its closure in one pass', () => {
+  assert.equal(
+    ciJobs['ci-wiring']['runs-on'],
+    "${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}",
+    'ci-wiring stays on the vendor runner until its memory use is measured'
+  );
   const steps = ciJobs['ci-wiring'].steps;
   const installs = steps.filter(step => /^pnpm\b.*\binstall\b/.test(step.run ?? ''));
   assert.deepEqual(
@@ -5754,6 +5758,8 @@ test('merge-gating jobs with no Docker, service or sudo need do not use a plain 
   // pinned to `@main`.
   const vendorOnly = {
     'browser-acl': 'check-browser-acl.sh runs Postgres with docker run (pgvector/pgvector:pg18)',
+    'ci-wiring':
+      'its suites exceeded the fast lane memory limit on the merge pool; to be moved after a memory measurement',
     'mobile-diagram-host':
       'Playwright Chromium system libraries can require apt through playwright install-deps, which needs sudo',
     'mobile-ssh-rust':
@@ -5763,6 +5769,10 @@ test('merge-gating jobs with no Docker, service or sudo need do not use a plain 
     'vercel-firewall-rules':
       'reusable workflow pinned to @main so a PR branch cannot modify the OIDC-holding verifier',
   };
+  // A memory exception names a job whose own steps carry no vendor-capability
+  // signal: its suites do not fit the small own-pool lane. It stays strict:
+  // the job must be named here and its reason must name memory.
+  const memoryVendorOnly = new Set(['ci-wiring']);
   const plainVendor = [];
   for (const id of ciJobs.test.needs) {
     const job = ciJobs[id];
@@ -5795,8 +5805,8 @@ test('merge-gating jobs with no Docker, service or sudo need do not use a plain 
       `${id} uses a plain vendor runner; move it to an own pool or allow-list it with a reason`
     );
     assert.ok(
-      needsVendorCapability,
-      `${id} is allow-listed as vendor-only but no step needs Docker, a service, sudo or a vendor-only toolchain`
+      needsVendorCapability || (memoryVendorOnly.has(id) && /memory/.test(vendorOnly[id])),
+      `${id} is allow-listed as vendor-only but no step needs Docker, a service, sudo or a vendor-only toolchain, and it carries no memory exception`
     );
   }
   assert.deepEqual(

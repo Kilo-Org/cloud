@@ -1,4 +1,5 @@
 import { testSts } from './sts-test-fixture';
+import { clearGitTokenKmsDekCache } from './kms-envelope.js';
 import { fakeKmsBinding, forbiddenSts, tamperKmsEnvelope } from './kms-test-fixture';
 import { generateKeyPairSync } from 'node:crypto';
 import type * as DbClientModule from '@kilocode/db/client';
@@ -755,6 +756,7 @@ describe('BitbucketAuthorizationService', () => {
 
 describe('BitbucketAuthorizationService KMS credentials', () => {
   beforeEach(() => {
+    clearGitTokenKmsDekCache();
     database.rows = undefined;
     database.updates = [];
     database.returnedCredential = undefined;
@@ -802,6 +804,37 @@ describe('BitbucketAuthorizationService KMS credentials', () => {
     await expect(
       kmsService({ KMS_GCP: kms.binding, STS: sts }).getAuthorization({ userId: 'user-1' })
     ).resolves.toMatchObject({ status: 'available', token: 'kms-access-token' });
+    expect(reads).toEqual([]);
+  });
+
+  it('reuses an unwrapped KMS DEK across OAuth credential reads and re-authenticates warm hits', async () => {
+    const kms = fakeKmsBinding();
+    const { sts, reads } = forbiddenSts();
+    const row = await kmsRow(kms);
+    database.row = row;
+    const decrypts = () => kms.calls.filter(call => call.url.endsWith(':decrypt')).length;
+    const service = kmsService({ KMS_GCP: kms.binding, STS: sts });
+
+    await expect(service.getAuthorization({ userId: 'user-1' })).resolves.toMatchObject({
+      status: 'available',
+      token: 'kms-access-token',
+    });
+    await expect(
+      kmsService({ KMS_GCP: kms.binding, STS: sts }).getAuthorization({ userId: 'user-1' })
+    ).resolves.toMatchObject({ status: 'available', token: 'kms-access-token' });
+    expect(decrypts()).toBe(1);
+
+    database.row = {
+      ...row,
+      credential: {
+        ...row.credential,
+        access_token_encrypted: tamperKmsEnvelope(row.credential.access_token_encrypted),
+      },
+    };
+    await expect(service.getAuthorization({ userId: 'user-1' })).resolves.toEqual({
+      status: 'reconnect_required',
+    });
+    expect(decrypts()).toBe(1);
     expect(reads).toEqual([]);
   });
 

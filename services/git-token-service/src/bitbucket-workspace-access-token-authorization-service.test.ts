@@ -9,7 +9,7 @@ import {
   buildBitbucketWorkspaceAccessTokenAad,
   type BitbucketWorkspaceAccessTokenInvalidationReason,
 } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import {
   fakeKmsBinding,
   forbiddenSts,
@@ -17,6 +17,7 @@ import {
   tamperKmsEnvelope,
   type FakeKmsFailure,
 } from './kms-test-fixture';
+import { clearGitTokenKmsDekCache } from './kms-envelope.js';
 import {
   BitbucketWorkspaceAccessTokenAuthorizationService,
   buildBitbucketWorkspaceAccessTokenAuthorizationQuery,
@@ -660,6 +661,10 @@ describe('BitbucketWorkspaceAccessTokenAuthorizationService KMS credentials', ()
       credentialVersion,
     });
 
+  beforeEach(() => {
+    clearGitTokenKmsDekCache();
+  });
+
   it('releases a KMS row without loading the RSA key', async () => {
     const kms = fakeKmsBinding();
     const { sts, reads } = forbiddenSts();
@@ -676,6 +681,34 @@ describe('BitbucketWorkspaceAccessTokenAuthorizationService KMS credentials', ()
       credentialVersion: 3,
     });
     expect(store.used).toEqual([{ fence: fence(kmsCandidate), at: now.toISOString() }]);
+    expect(reads).toEqual([]);
+  });
+
+  it('reuses an unwrapped KMS DEK across authorization reads and clears it on invalidation', async () => {
+    const kms = fakeKmsBinding();
+    const { sts, reads } = forbiddenSts();
+    const kmsCandidate = candidate({
+      tokenEncrypted: await kms.seal('ATCT-kms-token', workspaceAad(3)),
+    });
+    const store = new StatefulAuthorizationStore(kmsCandidate);
+    const authorizationService = service(store, { KMS_GCP: kms.binding, STS: sts });
+    const decrypts = () => kms.calls.filter(call => call.url.endsWith(':decrypt')).length;
+
+    const first = await authorizationService.getAuthorization(request);
+    expect(first).toMatchObject({ status: 'available', token: 'ATCT-kms-token' });
+    await expect(authorizationService.getAuthorization(request)).resolves.toMatchObject({
+      status: 'available',
+      token: 'ATCT-kms-token',
+    });
+    expect(decrypts()).toBe(1);
+
+    if (first.status !== 'available') throw new Error('Expected authorization');
+    await authorizationService.invalidateAuthorization(first, 'provider_rejected');
+    await expect(authorizationService.getAuthorization(request)).resolves.toMatchObject({
+      status: 'available',
+      token: 'ATCT-kms-token',
+    });
+    expect(decrypts()).toBe(2);
     expect(reads).toEqual([]);
   });
 

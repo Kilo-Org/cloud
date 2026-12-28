@@ -22,6 +22,7 @@ import {
   type GitLabCredentialSeals,
 } from './gitlab-credential-crypto.js';
 import type { GitLabOAuthCredentialRefresher as GitLabOAuthCredentialRefresherContract } from './gitlab-credential-service.js';
+import { gitTokenKmsDekCacheScope, invalidateGitTokenKmsDekCacheScope } from './kms-envelope.js';
 import { readBoundedJsonBody } from './lib/bounded-read.js';
 import { fetchGitLabInstance } from './lib/gitlab-instance-fetch.js';
 import { readGitTokenServiceSecret, type GitTokenServiceSecretsEnv } from './secrets';
@@ -557,6 +558,7 @@ export class GitLabOAuthCredentialRefresher implements GitLabOAuthCredentialRefr
             liveParent
           )
         );
+      invalidateGitTokenKmsDekCacheScope(gitTokenKmsDekCacheScope('gitlab', credential.id));
       return { status: 'reconnect_required' };
     }
     if (refreshed.status !== 'available') return { status: 'temporarily_unavailable' };
@@ -627,6 +629,7 @@ export class GitLabOAuthCredentialRefresher implements GitLabOAuthCredentialRefr
     if (!updatedIntegration) {
       throw new GitLabRefreshParentInvalidatedError();
     }
+    invalidateGitTokenKmsDekCacheScope(gitTokenKmsDekCacheScope('gitlab', credential.id));
     return {
       status: 'available',
       token: refreshed.data.access_token,
@@ -712,6 +715,7 @@ export class GitLabOAuthCredentialRefresher implements GitLabOAuthCredentialRefr
     if (!ciphertext) return Promise.resolve({ status: 'unreadable' } as const);
     return this.crypto.decrypt({
       ciphertext,
+      credentialId: credential.id,
       scheme: GITLAB_OAUTH_CREDENTIAL_ENVELOPE_SCHEME,
       aad: buildGitLabOAuthCredentialAad({
         credentialId: credential.id,

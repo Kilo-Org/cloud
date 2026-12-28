@@ -19,7 +19,13 @@ import {
 } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import { and, eq, exists, isNull, sql } from 'drizzle-orm';
 import { availableAccountCondition } from './account-availability.js';
-import { decryptGitTokenKmsEnvelope, prepareGitTokenKmsSeals } from './kms-envelope.js';
+import {
+  decryptGitTokenKmsEnvelope,
+  gitTokenKmsDekCacheScope,
+  gitTokenKmsDekCacheStoreFor,
+  invalidateGitTokenKmsDekCacheScope,
+  prepareGitTokenKmsSeals,
+} from './kms-envelope.js';
 import { readBoundedJsonBody } from './lib/bounded-read.js';
 import {
   readDevRsaPrivateKey,
@@ -616,6 +622,9 @@ export class BitbucketAuthorizationService {
           )
         )
         .returning({ id: platform_oauth_credentials.id });
+      invalidateGitTokenKmsDekCacheScope(
+        gitTokenKmsDekCacheScope('bitbucket-oauth', authorization.credential.id)
+      );
       return { status: 'reconnect_required' };
     }
     if (refreshed.status !== 'available') return { status: 'temporarily_unavailable' };
@@ -672,6 +681,9 @@ export class BitbucketAuthorizationService {
     if (!updatedIntegration) {
       throw new BitbucketRefreshParentInvalidatedError();
     }
+    invalidateGitTokenKmsDekCacheScope(
+      gitTokenKmsDekCacheScope('bitbucket-oauth', authorization.credential.id)
+    );
     return {
       status: 'available',
       authorization: { ...authorization, credential: credential.data, scopes: refreshed.scopes },
@@ -693,7 +705,11 @@ export class BitbucketAuthorizationService {
         : authorization.credential.refresh_token_encrypted;
     const aad = credentialAad(authorization.credential, authorization.owner, kind);
     if (classifyEnvelope(encrypted) === 'gcp-kms') {
-      const result = await decryptGitTokenKmsEnvelope(this.env, encrypted, aad);
+      const result = await decryptGitTokenKmsEnvelope(this.env, encrypted, aad, {
+        dekCacheStore: gitTokenKmsDekCacheStoreFor(
+          gitTokenKmsDekCacheScope('bitbucket-oauth', authorization.credential.id)
+        ),
+      });
       if (result.status === 'available') return { status: 'available', token: result.plaintext };
       if (result.status === 'unreadable') return { status: 'unreadable' };
       return { status: 'temporarily_unavailable' };

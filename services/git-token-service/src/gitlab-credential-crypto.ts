@@ -10,7 +10,12 @@ import type {
   GITLAB_PERSONAL_ACCESS_TOKEN_ENVELOPE_SCHEME,
   GITLAB_PROJECT_ACCESS_TOKEN_ENVELOPE_SCHEME,
 } from '@kilocode/worker-utils/gitlab-credential';
-import { decryptGitTokenKmsEnvelope, prepareGitTokenKmsSeals } from './kms-envelope.js';
+import {
+  decryptGitTokenKmsEnvelope,
+  gitTokenKmsDekCacheScope,
+  gitTokenKmsDekCacheStoreFor,
+  prepareGitTokenKmsSeals,
+} from './kms-envelope.js';
 import { readDevRsaPrivateKey, type DevRsaPrivateKeyEnv } from './secrets';
 
 export type GitLabCredentialCryptoEnv = DevRsaPrivateKeyEnv & {
@@ -105,12 +110,20 @@ export class GitLabCredentialCrypto {
     ciphertext: string;
     scheme: GitLabCredentialEnvelopeScheme;
     aad: string;
+    /** Row identity that owns the cached DEK, used to invalidate on refresh or revocation. */
+    credentialId?: string;
   }): Promise<GitLabCredentialDecryptionResult> {
     // A `gcp-kms` envelope carries no per-credential scheme: `input.scheme` binds a
     // KMS row only through `input.aad`, whose GitLab builders embed the scheme. A row
     // sealed under one credential type's AAD fails under another's at Cloud KMS.
     if (classifyEnvelope(input.ciphertext) === 'gcp-kms') {
-      const result = await decryptGitTokenKmsEnvelope(this.env, input.ciphertext, input.aad);
+      const result = await decryptGitTokenKmsEnvelope(this.env, input.ciphertext, input.aad, {
+        dekCacheStore: gitTokenKmsDekCacheStoreFor(
+          input.credentialId === undefined
+            ? 'gitlab:unscoped'
+            : gitTokenKmsDekCacheScope('gitlab', input.credentialId)
+        ),
+      });
       if (result.status === 'available') return { status: 'available', token: result.plaintext };
       if (result.status === 'unreadable') return { status: 'unreadable' };
       return { status: 'temporarily_unavailable' };
@@ -143,6 +156,8 @@ export class GitLabCredentialCrypto {
     aad: string;
   }): Promise<GitLabCredentialAuditDecryptionResult> {
     if (classifyEnvelope(input.ciphertext) === 'gcp-kms') {
+      // Audit reads stay intentionally uncached: verify live decryptability against
+      // Cloud KMS so a disabled key version or revoked permission is observed now.
       const result = await decryptGitTokenKmsEnvelope(this.env, input.ciphertext, input.aad);
       if (result.status === 'available') return { status: 'available', token: result.plaintext };
       if (result.status === 'unreadable') return { status: 'decrypt_failed' };

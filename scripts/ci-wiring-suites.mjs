@@ -1,5 +1,8 @@
 import { spawn } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { isMainModule } from './validate.mjs';
 
@@ -203,7 +206,9 @@ export function wiringLegNames(count = WIRING_SHARD_COUNT) {
 
 const weightOf = entry => entry.seconds ?? DEFAULT_SUITE_SECONDS;
 
-const readSuite = file => readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
+const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+
+const readSuite = file => readFileSync(resolve(repoRoot, file), 'utf8');
 
 const DEFAULT_TEST_SECONDS = 0.1;
 
@@ -245,10 +250,13 @@ export function wiringItems(entries = suiteEntries, extras = wiringExtras) {
   return items;
 }
 
-// `node --test` runs one file fewer than the 4 cores of the runner at once, so
-// a whole suite adds a third of its seconds to the leg. A part or an extra
-// command holds a process slot for all of its seconds.
-const loadOf = item => (item.kind === 'suite' ? item.seconds / 3 : item.seconds);
+// Whole suites run this many files at once, so each adds that fraction of its
+// seconds to the leg. The number is explicit because the runner's own default
+// follows the CPU count of the host. A part or an extra command holds a process
+// slot for all of its seconds.
+export const SUITE_CONCURRENCY = 3;
+
+const loadOf = item => (item.kind === 'suite' ? item.seconds / SUITE_CONCURRENCY : item.seconds);
 
 // Longest first into the least-loaded shard; equal weights keep list order
 // and equal loads keep the lowest shard index, so the assignment is a pure
@@ -280,16 +288,7 @@ export function parseShardSpec(spec) {
 }
 
 export function topLevelTestNames(source) {
-  return [...source.matchAll(/^test\('((?:\\.|[^'\\])*)'/gm)].map(match =>
-    match[1].replace(/\\(.)/g, '$1')
-  );
-}
-
-// Every registration form a later edit can use, indented or not, so the
-// guard in the shard tests can fail loudly when a test lands outside the
-// literal-name scan instead of silently agreeing with it.
-export function countTestCallSites(source) {
-  return [...source.matchAll(/^\s*(?:await\s+)?(?:test|it|describe|suite)(?:\.\w+)?\(/gm)].length;
+  return [...source.matchAll(/^test\('([^'\\]*)'/gm)].map(match => match[1]);
 }
 
 // Longest first into the least-loaded part, using the entry's measured
@@ -346,7 +345,10 @@ export function shardInvocations(items) {
   const invocations = [];
   const files = items.filter(item => item.kind === 'suite').map(item => item.file);
   if (files.length > 0) {
-    invocations.push({ command: process.execPath, args: ['--test', ...files] });
+    invocations.push({
+      command: process.execPath,
+      args: ['--test', `--test-concurrency=${SUITE_CONCURRENCY}`, ...files],
+    });
   }
   const others = items.filter(item => item.kind !== 'suite');
   for (const item of others.sort((a, b) => b.seconds - a.seconds)) {
@@ -354,7 +356,11 @@ export function shardInvocations(items) {
       invocations.push({ command: item.command, args: [], options: { shell: true } });
     } else {
       const flag = partFlags(readSuite(item.file), item.parts, item.testSeconds)[item.part];
-      invocations.push({ command: process.execPath, args: ['--test', flag, item.file] });
+      invocations.push({
+        command: process.execPath,
+        args: ['--test', flag, item.file],
+        part: item.id,
+      });
     }
   }
   return invocations;
@@ -364,6 +370,38 @@ export function shardInvocations(items) {
 // concurrently across the runner's cores, and the second slot overlaps a
 // suite part (largely wall-clock waits) or an extra command with it.
 export const MAX_CONCURRENT_INVOCATIONS = 2;
+
+const run = (command, args, options) =>
+  new Promise((done, fail) => {
+    const child = spawn(command, args, { stdio: 'inherit', ...options });
+    child.on('error', fail);
+    child.on('close', status => done(status ?? 1));
+  });
+
+const EXECUTED_REPORTER = new URL('./ci/executed-tests-reporter.mjs', import.meta.url).href;
+
+// A part whose filter selects nothing exits 0, so the exit status alone cannot
+// show that its tests ran. A second reporter in the same process counts them.
+async function runPart({ command, args: [testFlag, ...rest], part }) {
+  const dir = mkdtempSync(join(tmpdir(), 'wiring-part-'));
+  const countFile = join(dir, 'executed');
+  try {
+    const status = await run(command, [
+      testFlag,
+      '--test-reporter=spec',
+      '--test-reporter-destination=stdout',
+      `--test-reporter=${EXECUTED_REPORTER}`,
+      `--test-reporter-destination=${countFile}`,
+      ...rest,
+    ]);
+    if (status !== 0) return status;
+    if (Number(readFileSync(countFile, 'utf8')) > 0) return 0;
+    console.error(`ci-wiring-suites: ${part} executed no tests`);
+    return 1;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
 
 export async function runShardItems(items) {
   if (items.length === 0) throw new Error('empty shard: no items to run');
@@ -375,14 +413,9 @@ export async function runShardItems(items) {
     while (next < invocations.length) {
       const index = next++;
       const invocation = invocations[index];
-      statuses[index] = await new Promise((resolve, reject) => {
-        const child = spawn(invocation.command, invocation.args, {
-          stdio: 'inherit',
-          ...invocation.options,
-        });
-        child.on('error', reject);
-        child.on('close', status => resolve(status ?? 1));
-      });
+      statuses[index] = invocation.part
+        ? await runPart(invocation)
+        : await run(invocation.command, invocation.args, invocation.options);
     }
   };
   await Promise.all(

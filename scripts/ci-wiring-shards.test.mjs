@@ -8,8 +8,8 @@ import { fileURLToPath } from 'node:url';
 
 import {
   DEFAULT_SUITE_SECONDS,
+  SUITE_CONCURRENCY,
   WIRING_SHARD_COUNT,
-  countTestCallSites,
   parseShardSpec,
   partFlags,
   runShardItems,
@@ -24,38 +24,27 @@ import {
   wiringSuiteSeconds,
   wiringSuites,
 } from './ci-wiring-suites.mjs';
+import { splitSuiteProblems } from './ci/split-suite-guard.mjs';
 
 const repoRoot = fileURLToPath(new URL('..', import.meta.url));
-
-const suiteFilesOf = shards =>
-  shards
-    .flat()
-    .filter(item => item.kind !== 'command')
-    .map(item => item.file);
 
 for (const count of [1, 2, 3, 4, 5, 6]) {
   test(`every suite and extra lands in exactly one of ${count} shards`, () => {
     const shards = wiringShards(count);
-    const files = suiteFilesOf(shards);
-    const partFiles = new Set(
-      wiringItems()
-        .filter(item => item.kind === 'suite-part')
-        .map(item => item.file)
-    );
+    const expected = wiringSuites.flatMap(file => {
+      const parts = wiringSuiteParts[file]?.parts;
+      if (parts === undefined) return [file];
+      return Array.from({ length: parts }, (_value, index) => `${file}#${index + 1}/${parts}`);
+    });
     assert.deepEqual(
-      [...new Set(files)].sort(),
-      [...wiringSuites].sort(),
-      'the shard union is the suite list'
+      shards
+        .flat()
+        .filter(item => item.kind !== 'command')
+        .map(item => item.id)
+        .sort(),
+      expected.sort(),
+      'each suite, and each declared part of a split suite, runs once'
     );
-    for (const file of wiringSuites) {
-      const occurrences = files.filter(candidate => candidate === file).length;
-      if (partFiles.has(file)) {
-        const parts = wiringItems().filter(item => item.file === file).length;
-        assert.equal(occurrences, parts, `${file} runs once per declared part`);
-      } else {
-        assert.equal(occurrences, 1, `${file} runs exactly once`);
-      }
-    }
     const commands = shards
       .flat()
       .filter(item => item.kind === 'command')
@@ -156,26 +145,13 @@ const selects = flag => {
     : name => pattern.test(name);
 };
 
-const assertVisibleTests = source =>
-  assert.equal(
-    countTestCallSites(source),
-    topLevelTestNames(source).length,
-    'every registration has a literal top-level name, so the parts stay balanced'
-  );
-
 for (const [file, { parts: configured, testSeconds }] of Object.entries(wiringSuiteParts)) {
   test(`parts of ${file} select every top-level test exactly once`, () => {
     const source = readSuite(file);
     const names = topLevelTestNames(source);
-    assertVisibleTests(source);
-    assert.equal(new Set(names).size, names.length, 'top-level test names are unique');
+    assert.deepEqual(splitSuiteProblems(file, source), []);
     for (const name of Object.keys(testSeconds)) {
       assert.ok(names.includes(name), `weighted test no longer exists: ${name}`);
-    }
-    // The skip pattern also applies to subtests, so a subtest that shares a
-    // top-level name would be dropped from the complement part.
-    for (const [, name] of source.matchAll(/\bt\.test\(\s*'((?:\\.|[^'\\])*)'/g)) {
-      assert.ok(!names.includes(name), `subtest shares a top-level name: ${name}`);
     }
     for (const parts of new Set([2, 3, 4, 5, 6, configured])) {
       const selectors = partFlags(source, parts, testSeconds).map(selects);
@@ -195,65 +171,139 @@ for (const [file, { parts: configured, testSeconds }] of Object.entries(wiringSu
         [configured - 1]
       );
     }
-    assert.throws(() => assertVisibleTests(source), assert.AssertionError);
+    assert.equal(splitSuiteProblems(file, source).length, 1);
   });
 }
 
-test('the call-site count sees every registration form', () => {
-  for (const form of [
-    "  test('x', () => {});",
-    "test.skip('x', () => {});",
-    "it('x', () => {});",
-    "  describe('x', () => {});",
-    "suite('x', () => {});",
-    "await test('x', () => {});",
+test('the split-suite guard rejects every name it cannot read', () => {
+  const header = "import test from 'node:test';\ntest('a', () => {});\n";
+  const problems = body => splitSuiteProblems('split.test.mjs', header + body);
+  assert.deepEqual(problems("test('b', async t => {\n  await t.test('c', () => {});\n});"), []);
+  assert.equal(problems('test("b", () => {});').length, 1, 'the planner reads single quotes');
+  assert.deepEqual(problems('const ok = /a/.test(process.argv[2]);'), []);
+  for (const body of [
+    "test('b' + suffix, () => {});",
+    'test(name, () => {});',
+    'test(`b ${name}`, () => {});',
+    "test('b\\n', () => {});",
+    "test('a', () => {});",
+    'test(() => {});',
+    "{ test('b', () => {}); }",
+    "test.skip('b', () => {});",
+    "it('b', () => {});",
+    "describe('b', () => {});",
+    "test('b', async t => { await t.test(name, () => {}); });",
+    "test('b', async t => { await t['test'](name, () => {}); });",
+    "test('b', async t => { await t.test('c' + name, () => {}); });",
+    "test('b', async t => { await t.test('a', () => {}); });",
+    "test('b', async t => { const sub = t.test; await sub(name); });",
+    "test('b', async ({ test: sub }) => { await sub(name); });",
+    "import { test as check } from 'node:test';",
   ]) {
-    assert.equal(countTestCallSites(form), 1, form);
+    const [problem, ...others] = problems(body);
+    assert.match(problem ?? '', /^split\.test\.mjs:3: /, body);
+    assert.deepEqual(others, [], body);
   }
 });
 
-test('the real runner executes every test of a split file in exactly one part', () => {
+function runFixture(source, driver) {
   const dir = mkdtempSync(join(tmpdir(), 'wiring-parts-'));
   try {
-    const source = [
-      "import { appendFileSync } from 'node:fs';",
-      "import test, { describe, it } from 'node:test';",
-      'const ran = name => appendFileSync(process.env.RAN_LOG, `${name}\\n`);',
-      "test('a', async t => {",
-      "  ran('a');",
-      "  await t.test('nested', () => ran('a nested'));",
-      '});',
-      "test('b', () => ran('b'));",
-      "test('c', () => ran('c'));",
-      'for (const c of [1, 2]) {',
-      '  test(`looped ${c}`, () => ran(`looped ${c}`));',
-      '}',
-      "describe('group', () => {",
-      "  it('inner', () => ran('inner'));",
-      '});',
-    ].join('\n');
     const file = join(dir, 'split.test.mjs');
     const log = join(dir, 'ran.log');
     writeFileSync(file, source);
     writeFileSync(log, '');
     const env = { ...process.env, RAN_LOG: log };
     delete env.NODE_TEST_CONTEXT;
-    for (const flag of partFlags(source, 3)) {
-      const result = spawnSync(process.execPath, ['--test', flag, file], { encoding: 'utf8', env });
-      assert.equal(result.status, 0, result.stdout + result.stderr);
-    }
-    assert.deepEqual(readFileSync(log, 'utf8').trim().split('\n').sort(), [
-      'a',
-      'a nested',
-      'b',
-      'c',
-      'inner',
-      'looped 1',
-      'looped 2',
-    ]);
+    const result = driver(file, env);
+    return { result, ran: readFileSync(log, 'utf8').split('\n').filter(Boolean).sort() };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+}
+
+const fixtureHeader = [
+  "import { appendFileSync } from 'node:fs';",
+  "import test, { describe, it } from 'node:test';",
+  'const ran = name => appendFileSync(process.env.RAN_LOG, `${name}\\n`);',
+];
+
+const runAllParts = (source, parts, testSeconds) =>
+  runFixture(source, (file, env) => {
+    for (const flag of partFlags(source, parts, testSeconds)) {
+      const result = spawnSync(process.execPath, ['--test', flag, file], { encoding: 'utf8', env });
+      assert.equal(result.status, 0, result.stdout + result.stderr);
+    }
+  }).ran;
+
+test('the real runner executes every test of a split file in exactly one part', () => {
+  const source = [
+    ...fixtureHeader,
+    "test('a', async t => {",
+    "  ran('a');",
+    "  await t.test('nested', () => ran('a nested'));",
+    '});',
+    "test('b', () => ran('b'));",
+    "test('c', () => ran('c'));",
+    'for (const c of [1, 2]) {',
+    '  test(`looped ${c}`, () => ran(`looped ${c}`));',
+    '}',
+    "describe('group', () => {",
+    "  it('inner', () => ran('inner'));",
+    '});',
+  ].join('\n');
+  assert.deepEqual(runAllParts(source, 3), [
+    'a',
+    'a nested',
+    'b',
+    'c',
+    'inner',
+    'looped 1',
+    'looped 2',
+  ]);
+});
+
+test('the guard rejects a computed subtest that the last part would skip', () => {
+  const source = [
+    ...fixtureHeader,
+    "test('exact', () => ran('exact'));",
+    "test('parent', async t => {",
+    "  for (const name of ['exact']) await t.test(name, () => ran('child'));",
+    "  ran('parent');",
+    '});',
+  ].join('\n');
+  assert.deepEqual(runAllParts(source, 2, { exact: 9 }), ['exact', 'parent'], 'the child is lost');
+  assert.deepEqual(splitSuiteProblems('split.test.mjs', source), [
+    'split.test.mjs:6: the test title must be one string literal',
+  ]);
+});
+
+test('a part that executes no test fails', () => {
+  const moduleUrl = new URL('./ci-wiring-suites.mjs', import.meta.url).href;
+  const runPart = title =>
+    runFixture(
+      [
+        ...fixtureHeader,
+        `test('alone'${title}, () => ran('alone'));`,
+        "test('b', () => ran('b'));",
+      ].join('\n'),
+      (file, env) => {
+        const item = { kind: 'suite-part', id: 'split#1/2', file, part: 0, parts: 2, seconds: 1 };
+        const script = `import { runShardItems } from ${JSON.stringify(moduleUrl)};
+          process.exit(await runShardItems([${JSON.stringify(item)}]));`;
+        return spawnSync(process.execPath, ['--input-type=module', '--eval', script], {
+          encoding: 'utf8',
+          env,
+        });
+      }
+    );
+  const kept = runPart('');
+  assert.equal(kept.result.status, 0, kept.result.stderr);
+  assert.deepEqual(kept.ran, ['alone']);
+  const renamed = runPart(" + ' renamed'");
+  assert.equal(renamed.result.status, 1);
+  assert.match(renamed.result.stderr, /split#1\/2 executed no tests/);
+  assert.deepEqual(renamed.ran, []);
 });
 
 test('an empty part is rejected', () => {
@@ -278,12 +328,10 @@ test('weighted name groups put the heavy tests in different parts', () => {
 test('whole suites run in one invocation per shard', () => {
   for (const shard of wiringShards(WIRING_SHARD_COUNT)) {
     const invocations = shardInvocations(shard);
-    const suiteInvocations = invocations.filter(
-      ({ args }) => args[0] === '--test' && !args[1].startsWith('--')
-    );
-    assert.equal(suiteInvocations.length, 1, 'one whole-suite invocation');
+    const [flag, concurrency, ...suites] = invocations[0].args;
+    assert.deepEqual([flag, concurrency], ['--test', `--test-concurrency=${SUITE_CONCURRENCY}`]);
     assert.deepEqual(
-      suiteInvocations[0].args.slice(1),
+      suites,
       shard.filter(item => item.kind === 'suite').map(item => item.file)
     );
     assert.equal(

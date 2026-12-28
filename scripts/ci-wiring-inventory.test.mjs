@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import { load } from 'js-yaml';
 
+import { evaluateFilters } from './ci/match-path-filters.mjs';
 import { wiringExtras, wiringSuites } from './ci-wiring-suites.mjs';
 
 // This guard runs in the `test-scripts` job, not in `ci-wiring`: a guard inside
@@ -82,9 +84,110 @@ test('the wiring job runs exactly the pinned extra commands', () => {
   );
 });
 
-test('the wiring job starts the sharded runner with the matrix length as denominator', () => {
-  const ci = load(readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8'));
-  const step = ci.jobs['ci-wiring'].steps.find(item => item.name === 'Test workflow wiring');
-  assert.equal(step.run, 'node scripts/ci-wiring-suites.mjs --shard "$SHARD"');
-  assert.deepEqual(step.env, { SHARD: '${{ matrix.shard }}/${{ strategy.job-total }}' });
+const readCi = () =>
+  load(readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8'));
+const shardStep = ci =>
+  ci.jobs['ci-wiring'].steps.find(step => step.name === 'Test workflow wiring');
+const resultStep = ci => ci.jobs.test.steps.find(step => step.name === 'Check test results');
+
+// The contract of the job, except its runner label, kept out of the job itself: a run that
+// skips `ci-wiring`, or one of its legs, also skips every check inside it.
+function validateWiringJob(ci) {
+  assert.equal(ci.defaults, undefined);
+  const { steps, ...job } = ci.jobs['ci-wiring'];
+  delete job['runs-on'];
+  assert.deepEqual(job, {
+    needs: 'changes',
+    if: "needs.changes.outputs.wiring == 'true'",
+    name: 'ci-wiring (${{ matrix.shard }}/4)',
+    strategy: { 'fail-fast': false, matrix: { shard: [1, 2, 3, 4] } },
+    'timeout-minutes': 10,
+  });
+  // The exact step also rules out a condition, `continue-on-error`, another
+  // shell and another working directory.
+  const step = shardStep(ci);
+  assert.deepEqual(step, {
+    name: 'Test workflow wiring',
+    env: { SHARD: '${{ matrix.shard }}/${{ strategy.job-total }}' },
+    run: 'node scripts/ci-wiring-suites.mjs --shard "$SHARD"',
+  });
+  const install = steps.findIndex(({ run }) => /^pnpm install /.test(run ?? ''));
+  assert.ok(install >= 0 && install < steps.indexOf(step), 'install before the suites');
+
+  assert.ok(ci.jobs.test.needs.includes('ci-wiring'));
+  const result = { ...resultStep(ci) };
+  delete result.run;
+  assert.deepEqual(result, {
+    name: 'Check test results',
+    env: {
+      RESULTS: '${{ toJSON(needs.*.result) }}',
+      REPO_GUARDS_RESULT: '${{ needs.repo-guards.result }}',
+      WIRING_SELECTED: '${{ needs.changes.outputs.wiring }}',
+      WIRING_RESULT: '${{ needs.ci-wiring.result }}',
+    },
+  });
+}
+
+test('the wiring job and the required check keep their contract', () => {
+  validateWiringJob(readCi());
+});
+
+const defects = {
+  'missing step': ci => ci.jobs['ci-wiring'].steps.pop(),
+  'conditional step': ci => (shardStep(ci).if = "matrix.shard != '1'"),
+  'step that ignores its failure': ci => (shardStep(ci)['continue-on-error'] = true),
+  'step with another shell': ci => (shardStep(ci).shell = 'bash {0} || true'),
+  'step in another directory': ci => (shardStep(ci)['working-directory'] = 'apps/mobile'),
+  'step before the install': ci => ci.jobs['ci-wiring'].steps.unshift(shardStep(ci)),
+  'narrower job condition': ci => (ci.jobs['ci-wiring'].if += " && github.event_name == 'push'"),
+  'job without a gate': ci => delete ci.jobs['ci-wiring'].if,
+  'job that ignores its failure': ci => (ci.jobs['ci-wiring']['continue-on-error'] = true),
+  'job with other defaults': ci => (ci.jobs['ci-wiring'].defaults = { run: { shell: 'sh' } }),
+  'fail-fast matrix': ci => (ci.jobs['ci-wiring'].strategy['fail-fast'] = true),
+  'missing leg': ci => ci.jobs['ci-wiring'].strategy.matrix.shard.pop(),
+  'repeated legs': ci => (ci.jobs['ci-wiring'].strategy.matrix.shard = [2, 2, 4, 4]),
+  'excluded leg': ci => (ci.jobs['ci-wiring'].strategy.matrix.exclude = [{ shard: 1 }]),
+  'job the required check does not need': ci =>
+    (ci.jobs.test.needs = ci.jobs.test.needs.filter(need => need !== 'ci-wiring')),
+  'required check without the wiring result': ci => delete resultStep(ci).env.WIRING_RESULT,
+  'conditional required check': ci => (resultStep(ci).if = 'false'),
+};
+for (const [defect, apply] of Object.entries(defects)) {
+  test(`the wiring contract rejects: ${defect}`, () => {
+    const ci = readCi();
+    apply(ci);
+    assert.throws(() => validateWiringJob(ci), assert.AssertionError);
+  });
+}
+
+test('the required check accepts a skipped wiring job only when wiring was not selected', () => {
+  const { run } = resultStep(readCi());
+  const passes = (selected, wiring) =>
+    spawnSync('bash', ['-c', run], {
+      env: {
+        ...process.env,
+        REPO_GUARDS_RESULT: 'success',
+        RESULTS: JSON.stringify(['success', wiring]),
+        WIRING_SELECTED: selected,
+        WIRING_RESULT: wiring,
+      },
+    }).status === 0;
+  assert.equal(passes('true', 'success'), true);
+  assert.equal(passes('false', 'skipped'), true);
+  assert.equal(passes('true', 'skipped'), false, 'selected but skipped');
+  assert.equal(passes('', 'skipped'), false, 'no selection reported');
+  for (const selected of ['true', 'false']) {
+    assert.equal(passes(selected, 'failure'), false);
+    assert.equal(passes(selected, 'cancelled'), false);
+  }
+});
+
+test('the path filters always report the wiring selection', () => {
+  const select = (changedFiles, options) =>
+    evaluateFilters({ changedFiles, baseValid: true, eventName: 'pull_request', ...options })
+      .wiring;
+  assert.equal(select(['README.md']), 'false');
+  assert.equal(select(['.github/workflows/ci.yml']), 'true');
+  assert.equal(select([], { full: true }), 'true');
+  assert.equal(select(['.github/workflows/ci.yml'], { mainReused: true }), 'false');
 });

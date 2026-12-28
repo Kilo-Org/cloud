@@ -2190,7 +2190,8 @@ jobs:
         run: pnpm run web:dependency-cycle-check
 
   # Required check. A skipped job (nothing relevant changed) passes; a failed
-  # or cancelled job fails this one. Besides the web tests it covers the web
+  # or cancelled job fails this one. ci-wiring may be skipped only when the
+  # `wiring` filter reports false. Besides the web tests it covers the web
   # production build, the workspace tests, the dependency cycle check,
   # drizzle-check, harness-sdk, the plugin contract checks and the ai-gateway
   # builds, which have no required check of their own.
@@ -2226,8 +2227,14 @@ jobs:
         env:
           RESULTS: ${{ toJSON(needs.*.result) }}
           REPO_GUARDS_RESULT: ${{ needs.repo-guards.result }}
+          WIRING_SELECTED: ${{ needs.changes.outputs.wiring }}
+          WIRING_RESULT: ${{ needs.ci-wiring.result }}
         run: |
           echo "$RESULTS"
+          if [[ "$WIRING_SELECTED" != false && "$WIRING_RESULT" != success ]]; then
+            echo "::error::The wiring suites are required for this change, but ci-wiring reported '$WIRING_RESULT'."
+            exit 1
+          fi
           [[ "$REPO_GUARDS_RESULT" == success ]] &&
             jq -e 'type == "array" and length > 0 and all(.[]; . == "success" or . == "skipped")' <<< "$RESULTS" >/dev/null
 

@@ -7,12 +7,7 @@ import test from 'node:test';
 
 import { load } from 'js-yaml';
 
-import {
-  WIRING_SHARD_COUNT,
-  wiringCommand,
-  wiringShardCommand,
-  wiringSuites,
-} from './ci-wiring-suites.mjs';
+import { wiringCommand, wiringShardCommand, wiringSuites } from './ci-wiring-suites.mjs';
 
 const rootPath = '.github/workflows/ci.yml';
 const mobilePath = '.github/workflows/kilo-app-ci.yml';
@@ -83,69 +78,6 @@ function admits(workflow, event, base, files) {
   );
 }
 
-// The job runs exactly when a path its suites read changed. A run that changes
-// no workflow, action, script or manifest cannot change what this check decides,
-// and the required `test` fan-in passes a skipped job, so the gate itself must be
-// exact: a wider skip, or a different output, would drop the admission silently.
-const wiringGate = { needs: 'changes', if: "needs.changes.outputs.wiring == 'true'" };
-
-function validateCheck(workflow, jobName) {
-  const job = workflow.jobs[jobName];
-  assert.deepEqual(
-    { needs: job.needs, if: job.if },
-    wiringGate,
-    `${jobName}: the check must run exactly when the changes job reports a wiring change`
-  );
-  assert.equal(job['continue-on-error'], undefined, `${jobName}: check failure must fail the job`);
-  assert.equal(
-    job.name,
-    `${jobName} (\${{ matrix.shard }}/${WIRING_SHARD_COUNT})`,
-    `${jobName}: each shard reports under its own check name`
-  );
-  assert.deepEqual(
-    job.strategy,
-    {
-      'fail-fast': false,
-      matrix: { shard: Array.from({ length: WIRING_SHARD_COUNT }, (_value, index) => index + 1) },
-    },
-    `${jobName}: one matrix leg per shard and no leg cancels another`
-  );
-  const steps = job.steps;
-  // One step runs the shared shard command verbatim, so splitting the suite
-  // back into per-file steps, or dropping or reordering a suite, fails here.
-  const checks = steps.filter(step => step.run === wiringShardCommand);
-  assert.equal(checks.length, 1, `${jobName}: run the check exactly once`);
-  const step = checks[0];
-  assert.deepEqual(
-    step.env,
-    { SHARD: '${{ matrix.shard }}/${{ strategy.job-total }}' },
-    `${jobName}: the shard and the leg count reach the runner through the step env`
-  );
-  assert.equal(step.if, undefined, `${jobName}: check step must be unconditional`);
-  assert.equal(
-    step['continue-on-error'],
-    undefined,
-    `${jobName}: check failure must not be ignored`
-  );
-  assert.equal(
-    step['working-directory'] ??
-      job.defaults?.run?.['working-directory'] ??
-      workflow.defaults?.run?.['working-directory'] ??
-      '.',
-    '.',
-    `${jobName}: check must run from the repository root`
-  );
-  const installIndex = steps.findIndex(item => /\bpnpm\b.*\binstall\b/.test(item.run ?? ''));
-  const checkIndex = steps.indexOf(step);
-  assert.ok(installIndex >= 0 && installIndex < checkIndex, `${jobName}: install before the check`);
-  // No job waits for the check job, so only the required `test` fan-in makes
-  // a broken admission block the merge.
-  assert.ok(
-    [workflow.jobs.test?.needs ?? []].flat().includes(jobName),
-    `${jobName}: the required test job must need the check job`
-  );
-}
-
 function validateMobileDetect(mobile) {
   const detect = mobile.jobs['mobile-changes'].steps.find(item => item.id === 'detect');
   assert.deepEqual(detect.env, {
@@ -200,7 +132,6 @@ function validate(root, mobile) {
     'push must not filter by path: the required suite checks must report on every main push'
   );
   assert.equal(mobile.on.push['paths-ignore'], undefined);
-  validateCheck(root, 'ci-wiring');
   validateMobileDetect(mobile);
 }
 
@@ -235,45 +166,6 @@ test('mobile catches an isolated root main-only regression on a stacked base', (
   assert.equal(admits(mobile, 'pull_request', 'stack/parent', [rootPath]), true);
   assert.throws(() => validate(root, mobile), /pull_request must admit every base/);
 });
-
-for (const [index, jobName] of [[0, 'ci-wiring']]) {
-  for (const defect of [
-    'missing',
-    'conditional-step',
-    'conditional-job',
-    'ungated',
-    'ignored',
-    'directory',
-    'before-install',
-    'not-required',
-    'fail-fast',
-    'missing-shard',
-  ]) {
-    test(`${jobName} rejects a ${defect} check`, () => {
-      const workflows = readWorkflows();
-      const job = workflows[index].jobs[jobName];
-      const checkIndex = job.steps.findIndex(step => step.run === wiringShardCommand);
-      const check = job.steps[checkIndex];
-      if (defect === 'missing') job.steps.splice(checkIndex, 1);
-      if (defect === 'conditional-step') check.if = 'false';
-      if (defect === 'conditional-job') job.if = 'false';
-      if (defect === 'ungated') {
-        delete job.if;
-        delete job.needs;
-      }
-      if (defect === 'ignored') check['continue-on-error'] = true;
-      if (defect === 'directory') job.defaults = { run: { 'working-directory': 'apps/mobile' } };
-      if (defect === 'before-install') job.steps.unshift(...job.steps.splice(checkIndex, 1));
-      if (defect === 'not-required') {
-        const test = workflows[index].jobs.test;
-        test.needs = test.needs.filter(need => need !== jobName);
-      }
-      if (defect === 'fail-fast') job.strategy['fail-fast'] = true;
-      if (defect === 'missing-shard') job.strategy.matrix.shard.pop();
-      assert.throws(() => validate(...workflows), assert.AssertionError);
-    });
-  }
-}
 
 test('mobile change detection pins the root workflow path family', () => {
   const workflows = readWorkflows();

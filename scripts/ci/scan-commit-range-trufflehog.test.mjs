@@ -539,27 +539,28 @@ fi`);
     assert.match(scan.stdout, /::error::git could not read binary content\n$/);
   });
 
-  for (const [name, sendBlob] of [
-    ['rejects a Git child signalled before any binary output', false],
-    ['deliberately rejects the same signal after the complete blob was sent', true],
-  ]) {
-    await t.test(name, () => {
-      wrapper(`if [[ $3 == cat-file && $4 == blob ]]; then
+  const rejectsSignalledGitChild = sendBlob => {
+    wrapper(`if [[ $3 == cat-file && $4 == blob ]]; then
   ${sendBlob ? '"$git" "$@" || exit 2' : ''}
   echo signalled > "\${0%/*}/signal"
   kill -TERM $$
 fi`);
-      const marker = join(bin, 'signal');
-      rmSync(marker, { force: true });
-      const scan = runScheduledScan(repo, bin);
-      assert.equal(readFileSync(marker, 'utf8'), 'signalled\n');
-      assert.equal(scan.status, 1);
-      assert.match(scan.stdout, /scanner exit status: 0\n/);
-      assert.match(scan.stdout, /scanner error records: 1\ngit binary read failures: 1\n/);
-      assert.match(scan.stdout, /::error::git could not read binary content\n$/);
-      assert.equal(scan.stderr, '');
-    });
-  }
+    const marker = join(bin, 'signal');
+    rmSync(marker, { force: true });
+    const scan = runScheduledScan(repo, bin);
+    assert.equal(readFileSync(marker, 'utf8'), 'signalled\n');
+    assert.equal(scan.status, 1);
+    assert.match(scan.stdout, /scanner exit status: 0\n/);
+    assert.match(scan.stdout, /scanner error records: 1\ngit binary read failures: 1\n/);
+    assert.match(scan.stdout, /::error::git could not read binary content\n$/);
+    assert.equal(scan.stderr, '');
+  };
+  await t.test('rejects a Git child signalled before any binary output', () =>
+    rejectsSignalledGitChild(false)
+  );
+  await t.test('deliberately rejects the same signal after the complete blob was sent', () =>
+    rejectsSignalledGitChild(true)
+  );
 
   await t.test('rejects a malformed diff even when the scanner recovers', () => {
     wrapper(`if [[ $3 == log && $4 == --patch ]]; then

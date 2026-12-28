@@ -1582,6 +1582,8 @@ test('the required test result denies a missing repo-guards (ACL + PQC + plugin 
       env: {
         ...process.env,
         REPO_GUARDS_RESULT: guards,
+        WIRING_SELECTED: 'false',
+        WIRING_RESULT: 'skipped',
         RESULTS: results,
       },
     }).status;

@@ -2297,11 +2297,10 @@ workflow; changing a credential selector does not affect them.
   credentials, and the job mints its deploy token after the wait. Both mints run under
   `ci-deploy-cloud-agent-next` in sequence, so that policy holds one active token at a time.
   Only the runtime publisher's credentials can write.
-- **The catalog index, for Igor.** The Vectorize upsert moved out of `catalog-merge` into
-  `catalog-index-sts`, which runs after `catalog-merge` passed, so a failed upsert fails
-  `catalog-index-sts`, not the required `catalog-merge` check. `catalog-index-sts` binds
-  the GitHub environment `production`, so each main push that changes the catalog records a
-  deployment there.
+- **The catalog index.** On main, `catalog-verify` mints the catalog token for regeneration.
+  `catalog-merge` reports the result without token permissions. The required check is
+  `catalog (PR)`. The separate `catalog-index-sts` job binds the `production` environment and
+  mints the index token only when an upsert is needed. A failed upsert fails that job.
   The [Workers AI REST setup guide](https://developers.cloudflare.com/workers-ai/get-started/rest-api/#1-get-api-token-and-account-id)
   calls for Workers AI Read and Edit for the embedding requests. Vectorize Write covers upsert
   and pruning. The catalog grant matches the dedicated legacy catalog policy, including Vectorize

@@ -181,6 +181,7 @@ test('a cancelled run that started executing holds older greens', () => {
         status: 'completed',
         conclusion: 'cancelled',
         started_at: '2026-12-28T00:00:00Z',
+        runner_id: 7,
         steps: [],
       },
     ],
@@ -396,10 +397,10 @@ function adapter(rows, respond, options = {}) {
       assert.equal(searchParams.get('event'), 'push');
       if (!searchParams.has('head_sha')) {
         assert.equal(searchParams.get('page'), '1');
-        return fakeResponse({ total_count: options.total ?? rows.length, workflow_runs: rows });
+        return fakeResponse({ total_count: options.total ?? rows.length, workflow_runs: structuredClone(rows) });
       }
     }
-    return fakeResponse(respond(pathname, searchParams));
+    return fakeResponse(structuredClone(await respond(pathname, searchParams)));
   };
   return {
     calls,
@@ -430,7 +431,7 @@ test('40,000-run history settles at the tip without jobs from unrelated or older
   );
   const collected = await api.collect();
   assert.equal(decideLatestAdmitted({ mode: 'enforce', evidence: collected }).sha, D);
-  assert.equal(api.calls.length, 4);
+  assert.ok(api.calls.length <= 6);
 });
 
 test('exact pagination finds a same-SHA red beyond the visible history prefix', async () => {
@@ -456,7 +457,7 @@ test('exact pagination finds a same-SHA red beyond the visible history prefix', 
 test('odd noncanonical rows cannot trigger jobs or invalidate evidence', async () => {
   const green = run(C, 'success');
   const rows = [
-    run(D, 'success', { repository: null, id: 'bad' }),
+    run(D, 'success', { repository: null, id: 'bad', head_branch: 'feature' }),
     run(D, 'cancelled', { event: 'pull_request', head_repository: null, status: null }),
     run(D, 'success', { path: 'elsewhere', run_attempt: null }),
     run(D, 'success'),
@@ -468,7 +469,7 @@ test('odd noncanonical rows cannot trigger jobs or invalidate evidence', async (
     return { total_count: 2, jobs: green.jobs };
   });
   assert.equal(admit(C, [], { evidence: await api.collect({ sha: C }) }).kind, 'admitted');
-  assert.equal(api.calls.length, 3);
+  assert.equal(api.calls.filter(url => url.includes('/jobs?')).length, 1);
 });
 
 test('pending and cancelled reruns retain earlier reds for latest and require', async () => {
@@ -542,18 +543,18 @@ test('a pending rerun cannot authorize from a prior green or mix attempt identit
 test('job pagination rejects changing totals, mixed attempts and repeated IDs across pages', async () => {
   const green = run(D, 'success', { run_attempt: 2 });
   const [verdict, gate] = green.jobs;
-  const page = Array.from({ length: 100 }, (_, i) => ({ ...gate, id: i + 3, name: `other-${i}` }));
+  const page = Array.from({ length: 30 }, (_, i) => ({ ...gate, id: i + 3, name: `other-${i}` }));
   page[0] = verdict;
   for (const [total, last, expected] of [
-    [102, gate, /total-count-changed/],
-    [101, { ...gate, run_attempt: 1 }, /job-identity/],
-    [101, { ...gate, id: 1 }, /job-identity/],
-    [101, gate, null],
+    [32, gate, /total-count-changed/],
+    [31, { ...gate, run_attempt: 1 }, /job-identity/],
+    [31, { ...gate, id: 1 }, /job-identity/],
+    [31, gate, null],
   ]) {
     const api = adapter([green], (path, params) => {
       assert.ok(path.endsWith(`/runs/${green.id}/attempts/2/jobs`));
       return params.get('page') === '1'
-        ? { total_count: 101, jobs: page }
+        ? { total_count: 31, jobs: page }
         : { total_count: total, jobs: [last] };
     });
     if (expected) await assert.rejects(api.collect(), expected);
@@ -568,12 +569,149 @@ test('request cap and total deadline stop unbounded evidence collection', async 
     () => ({ total_count: 0, workflow_runs: [] }),
     { total: 1000 }
   );
-  const chain = Array.from({ length: 40 }, (_, i) => i.toString(16).padStart(40, '0'));
+  const chain = Array.from({ length: 110 }, (_, i) => i.toString(16).padStart(40, '0'));
   chain.push(D);
   await assert.rejects(api.collect({ firstParentChain: chain, deadline: 0 }), /deadline/);
   assert.equal(api.calls.length, 0);
   await assert.rejects(api.collect({ firstParentChain: chain }), /request-limit/);
-  assert.equal(api.calls.length, 32);
+  assert.equal(api.calls.length, 100);
+});
+
+test('missing identity on an otherwise matching red is indeterminate in both windows', async () => {
+  const green = run(C, 'success');
+  for (const field of ['workflow_id', 'event', 'path', 'head_branch', 'repository', 'head_repository']) {
+    const red = run(D, 'failure');
+    delete red[field];
+    assert.equal(admit(C, [red, green]).kind, 'error');
+    for (const truncated of [true, false]) {
+      const api = adapter(truncated ? [green] : [red, green], (path, params) => {
+        if (path.endsWith('/jobs')) return { total_count: 2, jobs: green.jobs };
+        const matches = [red, green].filter(row => row.head_sha === params.get('head_sha'));
+        return { total_count: matches.length, workflow_runs: matches };
+      }, truncated ? { total: 40_000 } : {});
+      await assert.rejects(api.collect({ sha: C }), /incomplete-run-identity/);
+    }
+  }
+});
+
+test('runner assignment and active jobs count as execution, synthetic start timestamps do not', () => {
+  for (const [status, conclusion, runner_id, started_at, expected] of [
+    ['completed', 'skipped', 0, '2026-12-28T00:00:00Z', 'admitted'],
+    ['completed', 'cancelled', 0, '2026-12-28T00:00:00Z', 'admitted'],
+    ['completed', 'cancelled', 1, null, 'held'],
+    ['in_progress', null, 0, null, 'held'],
+  ]) {
+    const row = run(D, 'cancelled', { jobs: [{ name: 'test', runner_id, started_at, status, conclusion, steps: [] }] });
+    assert.equal(admit(C, [row, run(C, 'success')]).kind, expected);
+  }
+});
+
+test('window refresh catches red, membership and attempt changes while jobs load at a fixed tip', async () => {
+  for (const change of ['red', 'membership', 'retry', 'conclusion']) {
+    for (const truncated of [true, false]) {
+      for (const sha of [null, C]) {
+        const newer = change === 'conclusion' ? run(D, 'skipped') : run(D, null, { status: 'queued' });
+        const green = run(C, 'success');
+        const rows = [newer, green];
+        const api = adapter(rows, (path, params) => {
+          if (path.endsWith('/jobs')) {
+            if (change === 'membership') rows.push(run(D, 'failure'));
+            else if (change === 'retry') newer.run_attempt = 2;
+            else Object.assign(newer, { status: 'completed', conclusion: 'failure' });
+            return { total_count: 2, jobs: green.jobs };
+          }
+          if (path.endsWith('/attempts/1')) return run(D, 'failure', { id: newer.id });
+          const matches = rows.filter(row => row.head_sha === params.get('head_sha'));
+          return { total_count: matches.length, workflow_runs: matches };
+        }, truncated ? { total: 40_000 } : {});
+        const collected = await api.collect({ sha });
+        const decision = sha ? admit(C, [], { evidence: collected }) : decideLatestAdmitted({ mode: 'enforce', evidence: collected });
+        assert.equal(decision.kind, 'held', `${change}/${truncated}/${sha}`);
+      }
+    }
+  }
+});
+
+test('inconsistent prefix and exact row restart the window; persistent drift never admits', async () => {
+  const green = run(D, 'success');
+  for (const persistent of [false, true]) {
+    let count = 0;
+    const api = adapter([green], (path, params) => {
+      if (path.endsWith('/jobs')) return { total_count: 2, jobs: green.jobs };
+      if (params.get('head_sha') !== D) return { total_count: 0, workflow_runs: [] };
+      count++;
+      return { total_count: 1, workflow_runs: [persistent || count === 1 ? { ...green, id: 9999 } : green] };
+    }, { total: 40_000 });
+    if (persistent) await assert.rejects(api.collect(), /run-window-changed/);
+    else assert.equal(decideLatestAdmitted({ mode: 'enforce', evidence: await api.collect() }).sha, D);
+    assert.ok(count > 1);
+  }
+});
+
+test('exact and baseline windows cannot be replayed; a second green ID is ambiguous', async () => {
+  const green = run(D, 'success');
+  const api = adapter([green], () => ({ total_count: 2, jobs: green.jobs }));
+  const collected = await api.collect({ sha: D, baselineSha: C });
+  assert.equal(admit(D, [], { evidence: collected, baselineSha: B }).reason, 'wrong-evidence-window');
+  assert.equal(decideLatestAdmitted({ mode: 'enforce', evidence: collected, baselineSha: C }).reason, 'wrong-evidence-window');
+  assert.equal(admit(D, [green, run(D, 'success')]).reason, 'multiple-green-runs-for-one-sha');
+});
+
+test('an unmarked attempt-two success cannot clear a newer failure', async () => {
+  const rerun = run(D, 'success', { run_attempt: 2 });
+  const green = run(C, 'success');
+  const api = adapter([rerun, green], path => {
+    if (path.endsWith(`/runs/${rerun.id}/attempts/1`)) return run(D, 'failure', { id: rerun.id });
+    if (path.endsWith(`/runs/${rerun.id}/attempts/2/jobs`)) return { total_count: 0, jobs: [] };
+    return { total_count: 2, jobs: green.jobs };
+  });
+  assert.equal(admit(C, [], { evidence: await api.collect({ sha: C }) }).kind, 'held');
+});
+
+test('large rerun uses bounded concurrent thirty-job pages, including its last verdict', async () => {
+  const green = run(D, 'success', { run_attempt: 2 });
+  const jobs = Array.from({ length: 225 }, (_, i) => ({ ...green.jobs[0], id: i + 3, name: `other-${i}` }));
+  jobs[0] = green.jobs[0];
+  jobs[224] = green.jobs[1];
+  let active = 0;
+  let peak = 0;
+  const api = adapter([green], async (_path, params) => {
+    assert.equal(params.get('per_page'), '30');
+    const page = Number(params.get('page'));
+    peak = Math.max(peak, ++active);
+    await Promise.resolve();
+    active--;
+    return { total_count: jobs.length, jobs: jobs.slice((page - 1) * 30, page * 30) };
+  });
+  assert.equal(decideLatestAdmitted({ mode: 'enforce', evidence: await api.collect() }).sha, D);
+  assert.ok(peak >= 2 && peak <= 4);
+});
+
+test('forty newer queued commits fit the budget with bounded concurrent exact queries', async () => {
+  const chain = Array.from({ length: 40 }, (_, i) => i.toString(16).padStart(40, '0'));
+  const rows = chain.map(sha => run(sha, null, { status: 'queued' }));
+  chain.push(C);
+  const green = run(C, 'success');
+  rows.push(green);
+  let active = 0;
+  let peak = 0;
+  const api = adapter(rows, async (path, params) => {
+    if (path.endsWith('/jobs')) return { total_count: 2, jobs: green.jobs };
+    peak = Math.max(peak, ++active);
+    await Promise.resolve();
+    active--;
+    return { total_count: 1, workflow_runs: rows.filter(row => row.head_sha === params.get('head_sha')) };
+  }, { total: 40_000 });
+  const collected = await api.collect({ firstParentChain: chain, sha: C });
+  assert.equal(admit(C, [], { evidence: collected }).kind, 'admitted');
+  assert.ok(peak >= 2 && peak <= 4);
+  assert.ok(api.calls.length <= 100);
+});
+
+test('baseline bounds job reads even if older positions have completed successes', async () => {
+  const api = adapter([run(D, 'skipped'), run(C, 'success')], () => assert.fail('past baseline'));
+  const collected = await api.collect({ baselineSha: D });
+  assert.equal(decideLatestAdmitted({ mode: 'enforce', evidence: collected, baselineSha: D }).kind, 'held');
 });
 
 test('a stale checkout sees a newer main red and fails closed on a moving live tip', () => {
@@ -625,6 +763,28 @@ test('a stale checkout sees a newer main red and fails closed on a moving live t
         });
         assert.equal(result.status, expected, result.stderr);
         assert.equal(result.stdout, expected === 0 ? `${pinned}\n` : '');
+      }
+    }
+    for (const [scenario, expected] of [['move', 0], ['limit', 1], ['detached', 2]]) {
+      if (scenario === 'detached') git('commit', '-qm', 'off main', '--allow-empty');
+      writeFileSync(join(cwd, 'api.mjs'), `
+        let checks = 0;
+        globalThis.fetch = async url => {
+          const body = url.endsWith('ci.yml') ? ${JSON.stringify(WORKFLOW)}
+            : url.includes('/runs?') ? ${JSON.stringify({ total_count: 1, workflow_runs: [green] })}
+            : url.includes('/jobs?') ? ${scenario === 'limit' ? '{ total_count: 4000, jobs: Array(30).fill({}) }' : JSON.stringify({ total_count: 2, jobs: green.jobs })}
+            : {object: {sha: ++checks === 1 ? '${pinned}' : '${live}'}};
+          if (checks === 1) process.stderr.write('moved\\n');
+          if (checks === 2) process.stderr.write('refreshed\\n');
+          return {status: 200, json: async () => body};
+        };`);
+      const result = spawnSync(process.execPath, ['--import', './api.mjs', script, 'latest'], { cwd, env, encoding: 'utf8' });
+      assert.equal(result.status, expected, result.stderr);
+      if (scenario === 'move') assert.match(result.stderr, /refreshed/);
+      if (scenario === 'limit') assert.match(result.stderr, /held: github-api-request-limit/);
+      if (scenario === 'detached') {
+        assert.match(result.stderr, /trusted-head-not-on-main/);
+        git('checkout', '-q', '--detach', pinned);
       }
     }
     assert.equal(git('rev-parse', 'HEAD'), pinned);

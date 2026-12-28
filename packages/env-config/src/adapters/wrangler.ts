@@ -38,6 +38,11 @@ export type WranglerVarEntry = {
   isStringLiteral: boolean;
 };
 
+export type WranglerVarSnapshot = {
+  entries: Map<string, WranglerVarEntry>;
+  rawVars: Map<string, unknown>;
+};
+
 function tokenizeJsonc(source: string): Token[] {
   const tokens: Token[] = [];
   let i = source.startsWith('\uFEFF') ? 1 : 0;
@@ -325,6 +330,40 @@ function extractRawVarsBlock(
   return fallbackToTopLevel && isPlainRecord(parsed.vars) ? parsed.vars : undefined;
 }
 
+function toWranglerVarEntry(value: unknown): WranglerVarEntry {
+  if (typeof value === 'string') {
+    return { value, isStringLiteral: true };
+  }
+  if (typeof value === 'number' || typeof value === 'boolean') {
+    return { value: String(value), isStringLiteral: false };
+  }
+  return { value: JSON.stringify(value), isStringLiteral: false };
+}
+
+/**
+ * Parses the source once and extracts both typed `vars` entries and raw parsed `vars` values.
+ */
+export function readWranglerVarSnapshot(
+  source: string,
+  wranglerEnv?: string,
+  options: ReadWranglerVarsOptions = {}
+): WranglerVarSnapshot {
+  const varsBlock = extractRawVarsBlock(
+    parseJsonc(source),
+    wranglerEnv,
+    options.fallbackToTopLevel ?? false
+  );
+  const entries = new Map<string, WranglerVarEntry>();
+  const rawVars = new Map<string, unknown>();
+  if (varsBlock) {
+    for (const [key, value] of Object.entries(varsBlock)) {
+      entries.set(key, toWranglerVarEntry(value));
+      rawVars.set(key, value);
+    }
+  }
+  return { entries, rawVars };
+}
+
 /**
  * Extracts `vars` with literal type metadata (`isStringLiteral`) so `check-files` detects type
  * drift (e.g. boolean `true` vs manifest string `"true"`).
@@ -334,35 +373,12 @@ export function readWranglerVarEntries(
   wranglerEnv?: string,
   options: ReadWranglerVarsOptions = {}
 ): Map<string, WranglerVarEntry> {
-  const varsBlock = extractRawVarsBlock(
-    parseJsonc(source),
-    wranglerEnv,
-    options.fallbackToTopLevel ?? false
-  );
-  const result = new Map<string, WranglerVarEntry>();
-  if (!varsBlock) return result;
-
-  for (const [key, value] of Object.entries(varsBlock)) {
-    if (typeof value === 'string') {
-      result.set(key, { value, isStringLiteral: true });
-    } else if (typeof value === 'number' || typeof value === 'boolean') {
-      result.set(key, { value: String(value), isStringLiteral: false });
-    } else {
-      result.set(key, { value: JSON.stringify(value), isStringLiteral: false });
-    }
-  }
-  return result;
+  return readWranglerVarSnapshot(source, wranglerEnv, options).entries;
 }
 
 /** Extracts parsed `vars` values (preserving JSON types) from a `wrangler.jsonc` source string. */
 export function readWranglerRawVars(source: string, wranglerEnv?: string): Map<string, unknown> {
-  const varsBlock = extractRawVarsBlock(parseJsonc(source), wranglerEnv);
-  const result = new Map<string, unknown>();
-  if (!varsBlock) return result;
-  for (const [key, value] of Object.entries(varsBlock)) {
-    result.set(key, value);
-  }
-  return result;
+  return readWranglerVarSnapshot(source, wranglerEnv).rawVars;
 }
 
 /** Extracts stringified `vars` from a `wrangler.jsonc` source string. */

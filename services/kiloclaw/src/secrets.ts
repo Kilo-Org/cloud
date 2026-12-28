@@ -38,11 +38,11 @@ export async function readRequestSigner(
       {
         name: error instanceof Error ? error.name : 'UnknownError',
         code:
-        error instanceof SecretUnavailableError
-          ? error.code
-          : error instanceof Error && 'code' in error && typeof error.code === 'string'
+          error instanceof SecretUnavailableError
             ? error.code
-            : undefined,
+            : error instanceof Error && 'code' in error && typeof error.code === 'string'
+              ? error.code
+              : undefined,
         retryable,
       }
     );

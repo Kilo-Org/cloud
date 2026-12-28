@@ -1635,7 +1635,11 @@ test('the first green unrelated push repairs a held catalog once, including a ne
     const x = commit('services/kilo-mcp/catalog.json', 'after');
     const y = commit('unrelated', 'red');
     const z = commit('unrelated', 'fixed');
-    const checkAt = (cwd, failDeepen=false) => (step, history, mode = 'enforce', currentRun = true, failures = 0) => {
+    const check = (
+      step,
+      history,
+      { mode = 'enforce', currentRun = true, failures = 0, cwd = repo, failDeepen = false } = {}
+    ) => {
       const head = git('rev-parse', 'HEAD');
       if (currentRun === true) history = [[head], ...history];
       const runs = history.map(([head_sha], id) => ({
@@ -1722,7 +1726,7 @@ test('the first green unrelated push repairs a held catalog once, including a ne
           cwd,
           env: {
             ...env,
-            FAIL_DEEPEN:String(failDeepen),
+            FAIL_DEEPEN: String(failDeepen),
             BASE_SHA: y,
             GITHUB_JOB: step === before ? 'catalog-detect' : 'catalog-index-sts',
             FAILURES: String(failures),
@@ -1739,7 +1743,6 @@ test('the first green unrelated push repairs a held catalog once, including a ne
       );
       return readFileSync(env.GITHUB_OUTPUT, 'utf8').trim();
     };
-    const check=checkAt(repo);
     for (const held of [
       [[x, 'failure']],
       [
@@ -1753,16 +1756,16 @@ test('the first green unrelated push repairs a held catalog once, including a ne
       assert.equal(check(locked, [[z, 'success'], ...history]), 'needs_upsert=false');
     }
     assert.equal(check(before, []), 'needs_upsert=true');
-    assert.equal(check(locked, [], 'shadow'), 'needs_upsert=false');
-    assert.equal(check(locked, [[base, 'success']], 'enforce', false), 'needs_upsert=false');
+    assert.equal(check(locked, [], { mode: 'shadow' }), 'needs_upsert=false');
+    assert.equal(check(locked, [[base, 'success']], { currentRun: false }), 'needs_upsert=false');
     assert.equal(check(locked, [[z, 'skipped', 'success']]), 'needs_upsert=false');
-    assert.equal(check(before, [], 'enforce', true, 2), 'needs_upsert=true');
+    assert.equal(check(before, [], { failures: 2 }), 'needs_upsert=true');
     for (const kind of ['runs', 'jobs']) {
       const marker = join(repo, '.git', 'read-' + kind);
       assert.equal(readFileSync(marker, 'utf8'), 'attempt\n'.repeat(3));
       rmSync(marker);
     }
-    assert.throws(() => check(before, [], 'enforce', true, 3), /Command failed/);
+    assert.throws(() => check(before, [], { failures: 3 }), /Command failed/);
     assert.equal(readFileSync(env.GITHUB_OUTPUT, 'utf8'), '');
     const revert = commit('services/kilo-mcp/catalog.json', 'before');
     // The entire intermediate writer can disappear while endpoint trees match.
@@ -1838,18 +1841,18 @@ ${writer.run}`,
     const unrelated = commit('unrelated', 'main moved');
     git('switch', '--detach', '-q', stable);
     assert.equal(
-      check(before, [[unrelated, 'skipped'], [stable], [x, 'success']], 'enforce', 1),
+      check(before, [[unrelated, 'skipped'], [stable], [x, 'success']], { currentRun: 1 }),
       'needs_upsert=true'
     );
     assert.equal(
-      check(locked, [[unrelated, 'skipped'], [stable], [x, 'success']], 'enforce', 1),
+      check(locked, [[unrelated, 'skipped'], [stable], [x, 'success']], { currentRun: 1 }),
       'needs_upsert=true'
     );
     write(stable);
     assert.match(readFileSync(env.GITHUB_OUTPUT, 'utf8'), /written/);
     for (const result of ['running', 'failure', 'success']) {
       assert.equal(
-        check(locked, [[unrelated, result], [stable], [x, 'success']], 'enforce', 1),
+        check(locked, [[unrelated, result], [stable], [x, 'success']], { currentRun: 1 }),
         'needs_upsert=false'
       );
     }
@@ -1862,17 +1865,17 @@ ${writer.run}`,
     git('switch', '--detach', '-q', b);
     const between = Array.from({ length: 27 }, () => [a, 'skipped']);
     const window = [[c], ...between, [a, 'success'], [b]];
-    assert.equal(check(locked, window, 'enforce', 29), 'needs_upsert=false');
+    assert.equal(check(locked, window, { currentRun: 29 }), 'needs_upsert=false');
     git('switch', '-q', 'main');
-    assert.equal(check(locked, window, 'enforce', 0), 'needs_upsert=true');
+    assert.equal(check(locked, window, { currentRun: 0 }), 'needs_upsert=true');
     const mixed = [[c], ...between, [a, 'success'], [b, 'late-shadow']];
-    assert.equal(check(before, mixed, 'enforce', 0), 'needs_upsert=true');
-    assert.equal(check(locked, mixed, 'enforce', 0), 'needs_upsert=true');
+    assert.equal(check(before, mixed, { currentRun: 0 }), 'needs_upsert=true');
+    assert.equal(check(locked, mixed, { currentRun: 0 }), 'needs_upsert=true');
     write(c);
     assert.match(readFileSync(env.GITHUB_OUTPUT, 'utf8'), /written/);
     const d = commit(inputs[2], 'A');
     assert.equal(
-      check(locked, [[d], [c, 'success'], ...between, [a, 'success']], 'enforce', 0),
+      check(locked, [[d], [c, 'success'], ...between, [a, 'success']], { currentRun: 0 }),
       'needs_upsert=true'
     );
     // The main ref moves between the locked decision and the actual write.
@@ -1888,35 +1891,55 @@ ${writer.run}`,
       assert.doesNotMatch(readFileSync(env.GITHUB_OUTPUT, 'utf8'), /written/);
       writeFileSync(join(repo, input), previous);
     }
-    await t.test('shallow catalog continuity skips through distance 30 and rebuilds on gaps',()=>{
-      git('config','uploadpack.allowFilter','true');
-      const earlier = git('rev-parse','HEAD^');
-      const receipt = git('rev-parse','HEAD');
-      for(let i=0;i<30;i++) git('commit','--allow-empty','-qm','unrelated');
-      const shallow = name=>{
-        const dir=join(repo,'.git',name);
-        git('clone','-q','--no-checkout','--filter=blob:none','--depth=2',pathToFileURL(repo).href,dir);
-        return dir;
-      };
-      const history=[[receipt,'success']];
-      const at30=shallow('at30');
-      assert.equal(checkAt(at30)(before,history),'needs_upsert=false');
-      const objects=git('-C',at30,'cat-file','--batch-all-objects','--batch-check=%(objectname)').split('\n');
-      assert.ok(objects.includes(receipt));
-      assert.ok(!objects.includes(earlier),'receipt fetch must not download its ancestors');
-      assert.equal(checkAt(shallow('failed'),true)(before,history),'needs_upsert=true');
-      git('commit','--allow-empty','-qm','past the window');
-      assert.equal(checkAt(shallow('at31'))(before,history),'needs_upsert=true');
-      assert.equal(check(locked,history),'needs_upsert=true');
-    });
-    await t.test('a delayed final fetch expires before the catalog writer starts',()=>{
-      writeFileSync(env.GITHUB_OUTPUT,'');
-      git('config','remote.origin.uploadpack','sleep 7; git-upload-pack');
+    await t.test(
+      'shallow catalog continuity skips through distance 30 and rebuilds on gaps',
+      () => {
+        git('config', 'uploadpack.allowFilter', 'true');
+        const earlier = git('rev-parse', 'HEAD^');
+        const receipt = git('rev-parse', 'HEAD');
+        for (let i = 0; i < 30; i++) git('commit', '--allow-empty', '-qm', 'unrelated');
+        const shallow = name => {
+          const dir = join(repo, '.git', name);
+          git(
+            'clone',
+            '-q',
+            '--no-checkout',
+            '--filter=blob:none',
+            '--depth=2',
+            pathToFileURL(repo).href,
+            dir
+          );
+          return dir;
+        };
+        const history = [[receipt, 'success']];
+        const at30 = shallow('at30');
+        assert.equal(check(before, history, { cwd: at30 }), 'needs_upsert=false');
+        const objects = git(
+          '-C',
+          at30,
+          'cat-file',
+          '--batch-all-objects',
+          '--batch-check=%(objectname)'
+        ).split('\n');
+        assert.ok(objects.includes(receipt));
+        assert.ok(!objects.includes(earlier), 'receipt fetch must not download its ancestors');
+        assert.equal(
+          check(before, history, { cwd: shallow('failed'), failDeepen: true }),
+          'needs_upsert=true'
+        );
+        git('commit', '--allow-empty', '-qm', 'past the window');
+        assert.equal(check(before, history, { cwd: shallow('at31') }), 'needs_upsert=true');
+        assert.equal(check(locked, history), 'needs_upsert=true');
+      }
+    );
+    await t.test('a delayed final fetch expires before the catalog writer starts', () => {
+      writeFileSync(env.GITHUB_OUTPUT, '');
+      git('config', 'remote.origin.uploadpack', 'sleep 7; git-upload-pack');
       try {
-        assert.throws(()=>write(git('rev-parse','HEAD')), {status:137});
-        assert.equal(readFileSync(env.GITHUB_OUTPUT,'utf8'),'');
+        assert.throws(() => write(git('rev-parse', 'HEAD')), { status: 137 });
+        assert.equal(readFileSync(env.GITHUB_OUTPUT, 'utf8'), '');
       } finally {
-        git('config','--unset','remote.origin.uploadpack');
+        git('config', '--unset', 'remote.origin.uploadpack');
       }
     });
     git('remote', 'remove', 'origin');

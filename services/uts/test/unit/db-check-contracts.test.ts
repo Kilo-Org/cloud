@@ -5,6 +5,7 @@ import { PgDialect, getTableConfig } from 'drizzle-orm/pg-core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import {
+  deviceCodes,
   gatePasses,
   runtimeDelegations,
   secretCrudConfirmations,
@@ -22,6 +23,11 @@ function checkSql(table: PgTable, name: string): string {
 }
 
 const PERSISTED_CHECKS: ReadonlyArray<readonly [PgTable, string, string]> = [
+  [
+    deviceCodes,
+    'device_codes_lifetime',
+    "((expires_at > created_at) AND (expires_at <= (created_at + '00:10:00'::interval)))",
+  ],
   [
     gatePasses,
     'gate_passes_lifetime',
@@ -95,6 +101,7 @@ describe('database CHECK constraints derive from shared contracts', () => {
       return {
         ...actual,
         UTS_BROWSER_REAUTH_MAX_AGE_SECONDS: 3661,
+        UTS_DEVICE_CODE_LIFETIME_SECONDS: 1833,
         KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE: "sentinel's-scope",
         SESSION_INGEST_RUNTIME_PARENT_KINDS: ['sentinel_parent', "quote'kind"],
         SessionIngestRootSessionIdSchema: z.string().regex(/^sentinel_root_[a-z]+$/),
@@ -118,6 +125,9 @@ describe('database CHECK constraints derive from shared contracts', () => {
     const gateCheck = mockCheckSql(mockTables.gatePasses, 'gate_passes_lifetime');
     expect(gateCheck).toContain("'01:01:01'::interval");
     expect(mockCheckSql(mockTables.stepUps, 'step_ups_lifetime')).toContain("'01:01:01'::interval");
+    expect(mockCheckSql(mockTables.deviceCodes, 'device_codes_lifetime')).toContain(
+      "'00:30:33'::interval"
+    );
 
     const consentCheck = mockCheckSql(
       mockTables.thirdPartyConsents,

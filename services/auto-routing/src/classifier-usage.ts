@@ -157,18 +157,25 @@ export async function writeClassifierUsage(
   }
 }
 
-export async function recordClassifierUsage(
-  env: ClassifierUsageEnv,
+export type ClassifierUsageWire = ReturnType<typeof toUsageRecordWireBody>;
+
+export async function buildClassifierUsageWire(
   payload: MirrorPayload,
   identity: ClassifierUsageIdentity,
   costUsd: number | null | undefined,
   createdAt: string,
   inferenceProvider?: string
-): Promise<void> {
-  if (costUsd == null) return;
-  let usage: UsageRecordRequest;
+): Promise<ClassifierUsageWire | null> {
+  if (costUsd == null) return null;
   try {
-    usage = await buildClassifierUsage(payload, identity, costUsd, createdAt, inferenceProvider);
+    const usage = await buildClassifierUsage(
+      payload,
+      identity,
+      costUsd,
+      createdAt,
+      inferenceProvider
+    );
+    return toUsageRecordWireBody(usage);
   } catch (error) {
     if (!(error instanceof ZodError)) throw error;
     for (const issue of error.issues) {
@@ -179,8 +186,26 @@ export async function recordClassifierUsage(
         })
       );
     }
-    return;
+    return null;
   }
+}
+
+export async function recordClassifierUsage(
+  env: ClassifierUsageEnv,
+  payload: MirrorPayload,
+  identity: ClassifierUsageIdentity,
+  costUsd: number | null | undefined,
+  createdAt: string,
+  inferenceProvider?: string
+): Promise<void> {
+  const usage = await buildClassifierUsageWire(
+    payload,
+    identity,
+    costUsd,
+    createdAt,
+    inferenceProvider
+  );
+  if (!usage) return;
   // One application attempt: the DO persists the event before delivery and its alarm owns
   // retries, so a retryable or overloaded RPC failure propagates instead of replaying this call.
   const id = env.AUTO_ROUTING_DECISION_CACHE.idFromName(
@@ -192,8 +217,5 @@ export async function recordClassifierUsage(
     'recordClassifierUsage',
     id
   );
-  await env.AUTO_ROUTING_DECISION_CACHE.get(id).recordClassifierUsage(
-    toUsageRecordWireBody(usage),
-    ...capability
-  );
+  await env.AUTO_ROUTING_DECISION_CACHE.get(id).recordClassifierUsage(usage, ...capability);
 }

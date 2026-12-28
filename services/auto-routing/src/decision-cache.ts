@@ -14,7 +14,7 @@ import { USAGE_WRITER_TIMEOUT_MS } from '@kilocode/worker-utils/usage-writer-cli
 import { retryable } from 'cloudflare:durable-objects';
 import { DurableObject } from 'cloudflare:workers';
 import * as z from 'zod';
-import { writeClassifierUsage } from './classifier-usage';
+import { writeClassifierUsage, type ClassifierUsageWire } from './classifier-usage';
 import { decisionCacheObjectName, type DecisionScope } from './decision-cache-scope';
 import { assertDoCapability, doCapability, type DoCapabilityEnv } from './do-capability';
 
@@ -166,11 +166,15 @@ export class AutoRoutingDecisionCacheDO extends DurableObject<Env> {
     };
     await this.ctx.storage.put(key, storedRetryEntry(entry));
     await this.#scheduleAlarm(entry.nextAttemptAt);
+    this.#enqueueUsageDelivery(key, entry);
+  }
+
+  #enqueueUsageDelivery(key: string, entry: UsageRetryEntry): void {
     const delivery = this.#attemptUsage(key, entry).catch(error => {
       console.error(
         JSON.stringify({
           event: 'auto_routing_classifier_usage_delivery_failed',
-          usageId: usage.core.id,
+          usageId: entry.usage.core.id,
           error: error instanceof Error ? error.message : String(error),
         })
       );
@@ -317,26 +321,61 @@ export class AutoRoutingDecisionCacheDO extends DurableObject<Env> {
     classification: ClassifierOutput,
     sticky: StickyDecision | null,
     generation: number,
+    usageOrCapability?: UsageRecordRequest | string,
     capability?: string
-  ): Promise<void> {
+  ): Promise<boolean> {
+    // Older Workers pass the capability string as the fifth argument; newer Workers pass the
+    // usage payload there and the capability string last.
+    const legacyCapability = typeof usageOrCapability === 'string' ? usageOrCapability : capability;
+    const usageInput = typeof usageOrCapability === 'string' ? undefined : usageOrCapability;
     await assertDoCapability(
       this.env,
       'AutoRoutingDecisionCacheDO',
       'putConversationState',
       this.ctx,
-      capability
+      legacyCapability
     );
     const now = Date.now();
     const classificationEntry = { value: classification, storedAt: now } satisfies StoredEntry;
+    const usage = usageInput === undefined ? undefined : UsageRecordRequestSchema.parse(usageInput);
+    const usageKey = usage ? `${USAGE_PREFIX}${usage.core.id}` : null;
+    let currentSticky: StoredEntry | null = null;
+    let usageExists = false;
+    const needsStickyRead = sticky !== null && this.stickyEntry === undefined;
+    if (usageKey !== null && needsStickyRead) {
+      const entries = await this.ctx.storage.get<StoredEntry>([STICKY_DECISION_KEY, usageKey]);
+      currentSticky = entries.get(STICKY_DECISION_KEY) ?? null;
+      this.stickyEntry = currentSticky;
+      usageExists = Boolean(entries.get(usageKey));
+    } else {
+      if (needsStickyRead) {
+        currentSticky = await this.#getStickyEntry();
+      } else if (sticky !== null) {
+        currentSticky = this.stickyEntry ?? null;
+      }
+      if (usageKey !== null) {
+        usageExists = Boolean(await this.ctx.storage.get(usageKey));
+      }
+    }
     let stickyToWrite: StoredEntry | null = null;
     if (sticky !== null) {
-      const plan = this.#planStickyWrite(await this.#getStickyEntry(), sticky, generation, now);
+      const plan = this.#planStickyWrite(currentSticky, sticky, generation, now);
       if (plan.kind === 'advance' || plan.kind === 'write') stickyToWrite = plan.entry;
     }
-    const entries: Record<string, StoredEntry> = {
+    const entries: Record<string, StoredEntry | UsageRetryEntry> = {
       [classificationKey]: classificationEntry,
       ...(stickyToWrite ? { [STICKY_DECISION_KEY]: stickyToWrite } : {}),
     };
+    let usageEntry: UsageRetryEntry | null = null;
+    if (usage && usageKey !== null && !usageExists) {
+      usageEntry = {
+        usage,
+        attempts: 0,
+        firstAttemptAt: now,
+        nextAttemptAt: now + USAGE_WRITER_TIMEOUT_MS,
+      };
+      entries[usageKey] = storedRetryEntry(usageEntry);
+    }
     try {
       await this.ctx.storage.put(entries);
     } catch (error) {
@@ -344,7 +383,10 @@ export class AutoRoutingDecisionCacheDO extends DurableObject<Env> {
       throw error;
     }
     if (stickyToWrite) this.stickyEntry = stickyToWrite;
-    await this.#scheduleAlarm(now + ENTRY_TTL_MS);
+    const ttlAlarm = now + ENTRY_TTL_MS;
+    await this.#scheduleAlarm(usageEntry ? Math.min(ttlAlarm, usageEntry.nextAttemptAt) : ttlAlarm);
+    if (usageEntry && usageKey !== null) this.#enqueueUsageDelivery(usageKey, usageEntry);
+    return usageInput !== undefined;
   }
 
   async putEntry(key: string, value: StoredValue, capability?: string): Promise<void> {
@@ -463,6 +505,7 @@ type DecisionCacheEnv = Pick<Env, 'AUTO_ROUTING_DECISION_CACHE'> & DoCapabilityE
 
 type CacheRpcMethod =
   | 'readConversationState'
+  | 'recordClassifierUsage'
   | 'putStickyDecision'
   | 'putConversationState'
   | 'putEntry';
@@ -586,20 +629,44 @@ export async function putConversationState(
   classification: ClassifierOutput,
   sticky: StickyDecision | null,
   generation: number,
-  scope: DecisionScope = DEFAULT_AUTO_ROUTER
+  scope: DecisionScope = DEFAULT_AUTO_ROUTER,
+  usage?: ClassifierUsageWire
 ): Promise<void> {
   const key = entryKey(contentHash, classifierModel, scope);
   const storedAt = Date.now();
   const { stub, capability } = cacheObject(env, conversationKey, scope);
   try {
-    await stub.putConversationState(
-      key,
-      classification,
-      sticky,
-      generation,
-      ...(await capability('putConversationState'))
-    );
+    const result = usage
+      ? await stub.putConversationState(
+          key,
+          classification,
+          sticky,
+          generation,
+          usage,
+          ...(await capability('putConversationState'))
+        )
+      : await stub.putConversationState(
+          key,
+          classification,
+          sticky,
+          generation,
+          ...(await capability('putConversationState'))
+        );
     cacheClassification(key, classification, storedAt);
+    if (usage && result !== true) {
+      // A rolling-deploy DO ignored the trailing usage payload; deliver it separately.
+      try {
+        await stub.recordClassifierUsage(usage, ...(await capability('recordClassifierUsage')));
+      } catch (error) {
+        console.warn(
+          JSON.stringify({
+            event: 'auto_routing_decision_cache_write_failed',
+            operation: 'recordClassifierUsage',
+            ...formatError(error),
+          })
+        );
+      }
+    }
     return;
   } catch (error) {
     // Rolling deploys can still run a DO class without this batched RPC; fall back to
@@ -617,11 +684,17 @@ export async function putConversationState(
       capability('putEntry'),
       capability('putStickyDecision'),
     ]);
+    const usageCapability = usage ? await capability('recordClassifierUsage') : undefined;
+    const operations = [
+      'putEntry',
+      ...(sticky === null ? [] : ['putStickyDecision']),
+      ...(usage ? ['recordClassifierUsage'] : []),
+    ];
     const results = await Promise.allSettled([
       stub.putEntry(key, classification, ...entryCapability),
       ...(sticky === null ? [] : [stub.putStickyDecision(sticky, generation, ...stickyCapability)]),
+      ...(usage && usageCapability ? [stub.recordClassifierUsage(usage, ...usageCapability)] : []),
     ]);
-    const operations = sticky === null ? ['putEntry'] : ['putEntry', 'putStickyDecision'];
     results.forEach((result, index) => {
       if (result.status === 'rejected') {
         console.warn(

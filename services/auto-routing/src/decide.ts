@@ -71,9 +71,11 @@ import type { HonoEnv } from './hono-env';
 import { getModelCapabilities } from './model-capabilities';
 import type { ModelCapabilities, ModelCapabilitiesMap } from './model-capabilities';
 import {
+  buildClassifierUsageWire,
   recordClassifierUsage,
   type ClassifierCallKind,
   type ClassifierUsageIdentity,
+  type ClassifierUsageWire,
 } from './classifier-usage';
 import { withRoutingRecord } from './routing-record';
 
@@ -214,7 +216,11 @@ type DecisionContext = {
 };
 
 type ClassifierOutcome =
-  | { kind: 'model'; classifier: ClassifierRunResult }
+  | {
+      kind: 'model';
+      classifier: ClassifierRunResult;
+      usageIdentity: ClassifierUsageIdentity;
+    }
   | { kind: 'policy_denied'; classifierModel: string }
   | { kind: 'error'; error: unknown };
 
@@ -498,7 +504,8 @@ async function classifyAndRecordUsage(
   payload: MirrorPayload,
   identity: ClassifierUsageIdentity,
   usageCreatedAt: string,
-  maxTotalMs?: number
+  maxTotalMs?: number,
+  deferUsage = false
 ): Promise<ClassifierRunResult | null> {
   try {
     const classifier = await classifyUnderPolicy(
@@ -510,16 +517,18 @@ async function classifyAndRecordUsage(
       maxTotalMs
     );
     if (!classifier) return null;
-    c.executionCtx.waitUntil(
-      recordClassifierUsage(
-        c.env,
-        payload,
-        identity,
-        classifier.cost,
-        usageCreatedAt,
-        classifier.inferenceProvider
-      )
-    );
+    if (!deferUsage) {
+      c.executionCtx.waitUntil(
+        recordClassifierUsage(
+          c.env,
+          payload,
+          identity,
+          classifier.cost,
+          usageCreatedAt,
+          classifier.inferenceProvider
+        )
+      );
+    }
     return classifier;
   } catch (error) {
     const { cost, inferenceProvider } = getClassifierFailureMetadata(error);
@@ -556,7 +565,10 @@ export async function runDecision(
     ctx: DecisionContext,
     classifierModel: string,
     kind: ClassifierCallKind
-  ): Promise<ClassifierRunResult | null> => {
+  ): Promise<{
+    classifier: ClassifierRunResult;
+    usageIdentity: ClassifierUsageIdentity;
+  } | null> => {
     const identity = {
       scope,
       conversationKey: ctx.conversationKey,
@@ -566,12 +578,25 @@ export async function runDecision(
       requestStart,
       requestedModel: target.requestedModel,
     };
-    return classifyAndRecordUsage(
+    const classifier = await classifyAndRecordUsage(
       c,
       payload,
       identity,
       usageCreatedAt,
-      kind === 'background' ? undefined : classifierBudgetMs(startedAt)
+      kind === 'background' ? undefined : classifierBudgetMs(startedAt),
+      true
+    );
+    return classifier ? { classifier, usageIdentity: identity } : null;
+  };
+  const recordDeferredUsage = (classifierOutcome: ClassifierOutcome): Promise<void> | null => {
+    if (classifierOutcome.kind !== 'model') return null;
+    return recordClassifierUsage(
+      c.env,
+      payload,
+      classifierOutcome.usageIdentity,
+      classifierOutcome.classifier.cost,
+      usageCreatedAt,
+      classifierOutcome.classifier.inferenceProvider
     );
   };
 
@@ -611,9 +636,13 @@ export async function runDecision(
     const runClassifier = async (kind: ClassifierCallKind): Promise<ClassifierOutcome> => {
       const classifierStartedAt = performance.now();
       try {
-        const classifier = await classifyAndBill(ctx, classifierModel, kind);
-        return classifier
-          ? { kind: 'model', classifier }
+        const classified = await classifyAndBill(ctx, classifierModel, kind);
+        return classified
+          ? {
+              kind: 'model',
+              classifier: classified.classifier,
+              usageIdentity: classified.usageIdentity,
+            }
           : { kind: 'policy_denied', classifierModel };
       } catch (error) {
         return { kind: 'error', error };
@@ -798,15 +827,23 @@ export async function runDecision(
     c.executionCtx.waitUntil(
       (async () => {
         const classifierStartedAt = performance.now();
+        let classified: {
+          classifier: ClassifierRunResult;
+          usageIdentity: ClassifierUsageIdentity;
+        } | null = null;
+        let usageHandled = false;
         try {
           const speculativeOutcome = speculative ? await speculative.promise : null;
           if (speculativeOutcome?.kind === 'error') throw speculativeOutcome.error;
-          const classifier = speculativeOutcome
+          classified = speculativeOutcome
             ? speculativeOutcome.kind === 'model'
-              ? speculativeOutcome.classifier
+              ? {
+                  classifier: speculativeOutcome.classifier,
+                  usageIdentity: speculativeOutcome.usageIdentity,
+                }
               : null
             : await classifyAndBill(ctx, outcome.classifierModel, 'background');
-          if (!classifier) {
+          if (!classified) {
             backgroundCtx.timings.classifierMs = timings.classifierMs;
             recordDecision(
               c.env,
@@ -822,6 +859,7 @@ export async function runDecision(
             );
             return;
           }
+          const { classifier } = classified;
           backgroundCtx.timings.classifierMs = speculative
             ? timings.classifierMs
             : performance.now() - classifierStartedAt;
@@ -833,27 +871,50 @@ export async function runDecision(
             routingMode,
             { ...decisionOptions, confidence: classifier.classification.confidence }
           );
+          let usage: ClassifierUsageWire | undefined;
+          try {
+            usage =
+              (await buildClassifierUsageWire(
+                payload,
+                classified.usageIdentity,
+                classifier.cost,
+                usageCreatedAt,
+                classifier.inferenceProvider
+              )) ?? undefined;
+          } catch {
+            // Keep the cache write independent of usage construction; retry usage separately.
+            const deferred = recordDeferredUsage({
+              kind: 'model',
+              classifier,
+              usageIdentity: classified.usageIdentity,
+            });
+            if (deferred) c.executionCtx.waitUntil(deferred);
+            usageHandled = true;
+          }
+          const stickyDecision = decision
+            ? {
+                model: decision.model,
+                variant: decisionVariant(decision),
+                routeKey: taxonomyRouteKey(classifier.classification),
+              }
+            : null;
+          usageHandled = true;
           await putConversationState(
             c.env,
             ctx.conversationKey,
             ctx.hashes.exact,
             classifier.classifierModel,
             classifier.classification,
-            decision
-              ? {
-                  model: decision.model,
-                  variant: decisionVariant(decision),
-                  routeKey: taxonomyRouteKey(classifier.classification),
-                }
-              : null,
+            stickyDecision,
             generation,
-            scope
+            scope,
+            usage
           );
           recordDecision(
             c.env,
             backgroundCtx,
             responseDurationMs,
-            { kind: 'model', classifier },
+            { kind: 'model', classifier, usageIdentity: classified.usageIdentity },
             routingMode,
             decision,
             sticky,
@@ -873,6 +934,14 @@ export async function runDecision(
                 )
           );
         } catch (error) {
+          if (!usageHandled && classified) {
+            const deferred = recordDeferredUsage({
+              kind: 'model',
+              classifier: classified.classifier,
+              usageIdentity: classified.usageIdentity,
+            });
+            if (deferred) c.executionCtx.waitUntil(deferred);
+          }
           if (speculative) {
             backgroundCtx.timings.classifierMs = timings.classifierMs;
             recordDecision(
@@ -943,7 +1012,8 @@ export async function runDecision(
     const responseDurationMs = performance.now() - startedAt;
     if (speculative && !speculative.outcome) {
       c.executionCtx.waitUntil(
-        speculative.promise.then(result => {
+        speculative.promise.then(async result => {
+          const deferredUsage = recordDeferredUsage(result);
           recordDecision(
             c.env,
             ctx,
@@ -957,9 +1027,14 @@ export async function runDecision(
             classifierOutcomeCost(result),
             shadow
           );
+          await deferredUsage;
         })
       );
     } else {
+      if (speculative?.outcome) {
+        const deferredUsage = recordDeferredUsage(speculative.outcome);
+        if (deferredUsage) c.executionCtx.waitUntil(deferredUsage);
+      }
       recordDecision(
         c.env,
         ctx,
@@ -995,9 +1070,11 @@ export async function runDecision(
     );
     return { response: emptyDecisionResponse(), routingTable, capabilities, constraints };
   }
+  let usageHandled = false;
   try {
     if (outcome.kind === 'error') throw outcome.error;
     const classifier = outcome.classifier;
+    const usageIdentity = outcome.usageIdentity;
     const decision = computeDecision(
       classifier.classification,
       routingTable,
@@ -1011,6 +1088,9 @@ export async function runDecision(
       }
     );
     if (pendingCacheRead !== null) {
+      const deferredUsage = recordDeferredUsage(outcome);
+      usageHandled = true;
+      if (deferredUsage) c.executionCtx.waitUntil(deferredUsage);
       c.executionCtx.waitUntil(
         putCachedClassification(
           c.env,
@@ -1041,30 +1121,50 @@ export async function runDecision(
         );
       }
     } else {
+      const stickyDecision = decision
+        ? {
+            model: decision.model,
+            variant: decisionVariant(decision),
+            routeKey: taxonomyRouteKey(classifier.classification),
+          }
+        : null;
+      usageHandled = true;
       c.executionCtx.waitUntil(
-        putConversationState(
-          c.env,
-          ctx.conversationKey,
-          ctx.hashes.exact,
-          classifier.classifierModel,
-          classifier.classification,
-          decision
-            ? {
-                model: decision.model,
-                variant: decisionVariant(decision),
-                routeKey: taxonomyRouteKey(classifier.classification),
-              }
-            : null,
-          generation,
-          scope
-        )
+        (async () => {
+          let usage: ClassifierUsageWire | undefined;
+          try {
+            usage =
+              (await buildClassifierUsageWire(
+                payload,
+                usageIdentity,
+                classifier.cost,
+                usageCreatedAt,
+                classifier.inferenceProvider
+              )) ?? undefined;
+          } catch {
+            // Keep the cache write independent of usage construction; retry usage separately.
+            const deferred = recordDeferredUsage({ kind: 'model', classifier, usageIdentity });
+            if (deferred) c.executionCtx.waitUntil(deferred);
+          }
+          await putConversationState(
+            c.env,
+            ctx.conversationKey,
+            ctx.hashes.exact,
+            classifier.classifierModel,
+            classifier.classification,
+            stickyDecision,
+            generation,
+            scope,
+            usage
+          );
+        })()
       );
     }
     recordDecision(
       c.env,
       ctx,
       performance.now() - startedAt,
-      { kind: 'model', classifier },
+      { kind: 'model', classifier, usageIdentity },
       routingMode,
       decision,
       sticky,
@@ -1094,6 +1194,10 @@ export async function runDecision(
       constraints,
     };
   } catch (error) {
+    if (outcome.kind === 'model' && !usageHandled) {
+      const deferredUsage = recordDeferredUsage(outcome);
+      if (deferredUsage) c.executionCtx.waitUntil(deferredUsage);
+    }
     recordDecision(
       c.env,
       ctx,

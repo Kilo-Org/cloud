@@ -166,9 +166,7 @@ test('a cyclic graph and an absent baseline block instead of throwing or admitti
   );
   assert.equal(cyclic.state, 'blocked');
   assert.equal(cyclic.reason, 'invalid-graph');
-  const absent = decideBatch(
-    input({ verifiedBaselineSha: sha(99), baselineState: 'expired' })
-  );
+  const absent = decideBatch(input({ verifiedBaselineSha: sha(99), baselineState: 'expired' }));
   assert.equal(absent.state, 'blocked');
   assert.equal(absent.reason, 'baseline-not-in-graph');
 });

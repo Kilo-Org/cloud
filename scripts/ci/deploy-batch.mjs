@@ -114,6 +114,26 @@ export function decideBatch(rawInput) {
   if (input.baselineState === 'known' && input.verifiedBaselineSha === null) {
     return blocked('baseline-known-without-sha');
   }
+  try {
+    firstParentChain(input.commits, candidateSha);
+  } catch (error) {
+    return blocked('invalid-graph', { problems: [error.message] });
+  }
+  if (input.verifiedBaselineSha !== null) {
+    let baselineGraph;
+    try {
+      baselineGraph = graphOf(input.commits);
+    } catch (error) {
+      return blocked('invalid-graph', { problems: [error.message] });
+    }
+    if (
+      !baselineGraph.has(input.verifiedBaselineSha) &&
+      !isAncestor(input.commits, input.verifiedBaselineSha, candidateSha) &&
+      !isAncestor(input.commits, candidateSha, input.verifiedBaselineSha)
+    ) {
+      return blocked('baseline-not-in-graph');
+    }
+  }
   if (
     input.verifiedBaselineSha !== null &&
     input.verifiedBaselineSha !== candidateSha &&

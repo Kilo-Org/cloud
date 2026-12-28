@@ -1072,6 +1072,20 @@ jobs:
             exit 1
           fi
 
+      - name: tRPC typecheck verified
+        if: >-
+          always() && !cancelled() &&
+          steps.plan.outputs.typecheck == 'true' &&
+          steps.trpc_run.outputs.typecheck == 'success'
+        run: 'true'
+
+      - name: tRPC lint verified
+        if: >-
+          always() && !cancelled() &&
+          steps.plan.outputs.lint == 'true' &&
+          steps.trpc_run.outputs.lint == 'success'
+        run: 'true'
+
       - name: Write typecheck check cache marker
         if: >-
           always() && !cancelled() &&

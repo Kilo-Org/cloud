@@ -1242,7 +1242,12 @@ test('a failed file is recovered only by a higher passed recovered attempt of th
   const other = passedFile('apps/web/src/b.test.ts');
   const skippedRetry = run([
     failed,
-    { ...passedFile('apps/web/src/a.test.ts'), attempt: 2, status: 'skipped', recovery: 'inconclusive' },
+    {
+      ...passedFile('apps/web/src/a.test.ts'),
+      attempt: 2,
+      status: 'skipped',
+      recovery: 'inconclusive',
+    },
     other,
   ]);
   assert.equal(skippedRetry.verdict, 'red');
@@ -1250,7 +1255,12 @@ test('a failed file is recovered only by a higher passed recovered attempt of th
   assert.equal(sameAttempt.verdict, 'red');
   const otherVariant = run([
     failed,
-    { ...passedFile('apps/web/src/a.test.ts'), variant: 'other', attempt: 2, recovery: 'recovered' },
+    {
+      ...passedFile('apps/web/src/a.test.ts'),
+      variant: 'other',
+      attempt: 2,
+      recovery: 'recovered',
+    },
     other,
   ]);
   assert.equal(otherVariant.verdict, 'red');
@@ -1414,7 +1424,11 @@ test('a setup-step failure is inconclusive for the review-listed step names', ()
 test('checkout matching requires the exact head and tree', () => {
   const dir = mkdtempSync(join(tmpdir(), 'full-verdict-git-'));
   const git = args =>
-    execFileSync('git', args, { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    execFileSync('git', args, {
+      cwd: dir,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
   git(['init', '-q']);
   writeFileSync(join(dir, 'file.txt'), 'one\n');
   git(['add', '.']);
@@ -1499,9 +1513,14 @@ function spawnFixture() {
   const jobs = [];
   const logs = {};
   for (const entry of byJob.values()) {
-    const created = job(entry.display, 'success', [...entry.steps].map(name => [name]), {
-      head_sha: headSha,
-    });
+    const created = job(
+      entry.display,
+      'success',
+      [...entry.steps].map(name => [name]),
+      {
+        head_sha: headSha,
+      }
+    );
     jobs.push(created);
     for (const expectation of entry.expectations) {
       if (expectation.kind === 'records' && expectation.family === 'web') {
@@ -1533,7 +1552,8 @@ function spawnFixture() {
           { sha: headSha, tree }
         );
       } else if (expectation.kind === 'cloud-agent-part') {
-        logs[created.id] = `${logs[created.id] ?? ''}Cloud Agent logical part ${expectation.part}: passed\n`;
+        logs[created.id] =
+          `${logs[created.id] ?? ''}Cloud Agent logical part ${expectation.part}: passed\n`;
       }
     }
   }
@@ -1566,15 +1586,24 @@ function spawnCli(dir, tree) {
     process.execPath,
     [
       join(process.cwd(), 'scripts/ci/full-verdict.mjs'),
-      '--run-id', '4242',
-      '--attempt', '1',
-      '--tree', tree,
-      '--mode', 'enforce',
-      '--mobile-qualifier', 'mobile-full',
-      '--extension-qualifier', 'extension-full',
-      '--jobs-file', join(dir, 'jobs.json'),
-      '--run-file', join(dir, 'run.json'),
-      '--logs-dir', join(dir, 'logs'),
+      '--run-id',
+      '4242',
+      '--attempt',
+      '1',
+      '--tree',
+      tree,
+      '--mode',
+      'enforce',
+      '--mobile-qualifier',
+      'mobile-full',
+      '--extension-qualifier',
+      'extension-full',
+      '--jobs-file',
+      join(dir, 'jobs.json'),
+      '--run-file',
+      join(dir, 'run.json'),
+      '--logs-dir',
+      join(dir, 'logs'),
     ],
     { encoding: 'utf8', env: { ...process.env, GITHUB_STEP_SUMMARY: join(dir, 'summary.md') } }
   );
@@ -1601,11 +1630,16 @@ test('spawned cli exits zero only for complete-green and prints the record other
     process.execPath,
     [
       join(process.cwd(), 'scripts/ci/full-verdict.mjs'),
-      '--run-id', '4242',
-      '--attempt', '1',
-      '--tree', fixture.tree,
-      '--mode', 'enforce',
-      '--jobs-file', join(errorDir, 'missing.json'),
+      '--run-id',
+      '4242',
+      '--attempt',
+      '1',
+      '--tree',
+      fixture.tree,
+      '--mode',
+      'enforce',
+      '--jobs-file',
+      join(errorDir, 'missing.json'),
     ],
     { encoding: 'utf8', env: { ...process.env, GITHUB_STEP_SUMMARY: join(errorDir, 'summary.md') } }
   );

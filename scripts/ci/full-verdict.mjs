@@ -48,8 +48,9 @@ const KNOWN_FAMILIES = new Set([
   'extension',
 ]);
 const STATE_RANK = { proven: 0, unproven: 1, missing: 2, inconclusive: 3, failed: 4 };
+export const FULL_SELECTION_STEP = 'Enforce full selection v1';
 const SETUP_STEP_RE =
-  /^(Set up job|Set up runner|Initialize containers|Fast warm checkout|Run useblacksmith\/checkout|Setup |Mount pnpm store|Install dependencies|Restore |Compute |Plan |Create the identity-store|Download |Resolve |Post |Stop containers|Complete )/;
+  /^(Set up job|Set up runner|Initialize containers|Fast warm checkout|Run useblacksmith\/checkout|Setup |Mount pnpm store|Install |Cache |Save |Populate |Restore |Compute |Plan |Create the identity-store|Create the manual|Build the SSH test server|Probe |Download |Resolve |Post |Stop containers|Complete )/;
 
 const stepSchema = z.object({
   name: z.string().min(1),
@@ -62,6 +63,7 @@ const jobSchema = z.object({
   run_id: z.number().int().positive(),
   run_attempt: z.number().int().positive(),
   head_sha: z.string().regex(SHA_RE),
+  started_at: z.string().min(1).nullable().optional(),
   name: z.string().min(1),
   status: z.string().min(1),
   conclusion: z.string().nullable().optional(),
@@ -78,6 +80,7 @@ const observationSchema = z.object({
     workflow: z.string().min(1).optional(),
     runId: z.string().min(1),
     runAttempt: z.string().min(1),
+    runStartedAt: z.string().min(1).optional(),
     headSha: z.string().regex(SHA_RE),
     tree: z.string().regex(SHA_RE),
   }),
@@ -107,10 +110,7 @@ export function inventoryDigest(inventory) {
 }
 
 function parseJobName(rawName, ciQualifier) {
-  if (
-    rawName === 'vercel-firewall-rules / verify' ||
-    rawName === 'vercel-firewall-rules / vercel-firewall-read'
-  ) {
+  if (rawName === 'vercel-firewall-rules / verify') {
     return { name: 'vercel-firewall-rules', qualifier: ciQualifier ?? '' };
   }
   const sep = rawName.indexOf(' / ');
@@ -140,8 +140,8 @@ const DEDICATED_STEPS = {
   'build-ai-gateway': ['Check ai-gateway Vercel config', 'Build ai-gateway'],
   'drizzle-check': ['Drizzle check'],
 };
-const TRPC_TYPECHECK_STEP = 'Write typecheck check cache marker';
-const TRPC_LINT_STEP = 'Write lint check cache marker';
+const TRPC_TYPECHECK_STEP = 'tRPC typecheck verified';
+const TRPC_LINT_STEP = 'tRPC lint verified';
 
 const DB_STEPS = {
   'container-usage': 'Run container usage Postgres tests',
@@ -386,7 +386,21 @@ export function parseCloudAgentTerminalLines(text) {
   return parts;
 }
 
-function recordProblems(records, candidate, expectation) {
+function recordAttemptAllowed(record, candidate, job) {
+  if (String(record.runAttempt) === candidate.runAttempt) return true;
+  const attempt = Number(record.runAttempt);
+  const current = Number(candidate.runAttempt);
+  return (
+    Boolean(candidate.runStartedAt) &&
+    Boolean(job?.started_at) &&
+    job.started_at < candidate.runStartedAt &&
+    Number.isInteger(attempt) &&
+    attempt >= 1 &&
+    attempt <= current
+  );
+}
+
+function recordProblems(records, candidate, expectation, job) {
   const problems = [];
   for (const record of records) {
     if (record.repo !== candidate.repo) problems.push('record-repo-mismatch');
@@ -395,8 +409,7 @@ function recordProblems(records, candidate, expectation) {
     if (record.testedSha !== candidate.headSha) problems.push('record-sha-mismatch');
     if (record.tree !== candidate.tree) problems.push('record-tree-mismatch');
     if (String(record.runId) !== candidate.runId) problems.push('record-run-mismatch');
-    if (String(record.runAttempt) !== candidate.runAttempt)
-      problems.push('record-attempt-mismatch');
+    if (!recordAttemptAllowed(record, candidate, job)) problems.push('record-attempt-mismatch');
     if (expectation.recordJob && record.job !== expectation.recordJob)
       problems.push('record-job-mismatch');
     if (expectation.recordProject && record.project !== expectation.recordProject)
@@ -417,36 +430,41 @@ function evaluateRecords(expectation, job, log, candidate, scriptCommands) {
     expectation.kind === 'script-records'
       ? records.filter(r => r.runner === 'script' && r.project === 'scripts')
       : records;
-  const provenance = recordProblems(matching, candidate, {
-    ...expectation,
-    recordShard:
-      expectation.kind === 'script-records' ? expectation.recordShard : expectation.recordShard,
-  });
+  const provenance = recordProblems(matching, candidate, expectation, job);
   if (provenance.length > 0) return { state: 'inconclusive', reason: provenance.join(',') };
-  const finalByFile = new Map();
+  const byKey = new Map();
   for (const record of matching) {
-    const key = record.file ?? record.commandId;
-    const current = finalByFile.get(key);
-    if (!current || (record.attempt ?? 1) >= (current.attempt ?? 1)) finalByFile.set(key, record);
+    const key = `${record.file ?? record.commandId}\x00${record.variant}`;
+    const list = byKey.get(key) ?? [];
+    list.push(record);
+    byKey.set(key, list);
   }
-  const finalRecords = [...finalByFile.values()];
-  if (finalRecords.some(r => r.status === 'failed'))
-    return { state: 'failed', reason: 'record-failed' };
+  const finalRecords = [];
+  const recovered = [];
+  for (const recordsForKey of byKey.values()) {
+    const maxAttempt = Math.max(...recordsForKey.map(r => r.attempt ?? 1));
+    const finals = recordsForKey.filter(r => (r.attempt ?? 1) === maxAttempt);
+    finalRecords.push(...finals);
+    const failed = recordsForKey.filter(r => r.status === 'failed');
+    if (failed.length > 0) {
+      const maxFailedAttempt = Math.max(...failed.map(r => r.attempt ?? 1));
+      const recoveredOk =
+        maxAttempt > maxFailedAttempt &&
+        finals.every(r => r.status === 'passed' && r.recovery === 'recovered');
+      if (!recoveredOk) return { state: 'failed', reason: 'record-failed' };
+      recovered.push(recordsForKey[0].file ?? recordsForKey[0].commandId);
+    } else if (recordsForKey.some(r => r.recovery && r.recovery !== 'none')) {
+      return { state: 'unproven', reason: 'record-recovery-unproven' };
+    }
+  }
   if (!decoded.complete) return { state: 'unproven', reason: 'records-incomplete' };
   if (log.truncated) return { state: 'unproven', reason: 'log-truncated' };
   if (matching.length === 0) return { state: 'unproven', reason: 'records-empty' };
-  const recovered = [
-    ...new Set(
-      matching
-        .filter(r => (r.recovery && r.recovery !== 'none') || r.status === 'failed')
-        .map(r => r.file ?? r.commandId)
-    ),
-  ];
   if (expectation.kind === 'script-records') {
     const expected = scriptCommands[expectation.recordShard];
     if (!expected) return { state: 'unproven', reason: 'script-commands-unknown' };
-    const seen = matching.map(r => r.commandId);
-    if (matching.some(r => r.status !== 'passed'))
+    const seen = finalRecords.map(r => r.commandId);
+    if (finalRecords.some(r => r.status !== 'passed'))
       return { state: 'unproven', reason: 'script-record-not-passed' };
     const missing = expected.filter(name => !seen.includes(name));
     const extra = seen.filter(name => !expected.includes(name));
@@ -636,6 +654,7 @@ export function reconcileFullRun(rawObservation) {
   }
   const expectedBaseNames = new Set(expectations.map(e => e.jobName));
   const candidatesByKey = new Map();
+  const changesJobs = [];
   const unexpected = [];
   const duplicates = [];
   const globalProblems = [];
@@ -653,20 +672,45 @@ export function reconcileFullRun(rawObservation) {
       provenanceProblems.push(`job-provenance:${job.name}`);
       continue;
     }
-    const { name, qualifier } = parseJobName(job.name, obs.ciQualifier);
-    if (name === 'full-tests' || name === 'deploy-gate') continue;
-    if (CONTROL_JOBS.has(name)) {
-      classifyLooseJob(job, globalProblems);
+    if (
+      (job.name === 'full-tests' || job.name === 'deploy-gate') &&
+      Object.hasOwn(EXCLUDED_JOBS, job.name)
+    ) {
       continue;
     }
-    if (name === 'uts-migrations' || qualifier === 'uts-migrations') {
-      if (job.status === 'completed') {
+    if (
+      (job.name === 'uts-migrations' || job.name.startsWith('uts-migrations / ')) &&
+      Object.hasOwn(EXCLUDED_JOBS, 'uts-migrations')
+    ) {
+      if (job.status === 'in_progress') {
+        globalProblems.push({
+          name: job.name,
+          state: 'inconclusive',
+          reason: 'migration-running-before-verdict',
+        });
+      } else if (job.status === 'completed') {
         if (job.conclusion === 'success') {
           unexpected.push({ name: job.name, reason: 'production-migration-ran' });
         } else if (job.conclusion !== 'skipped') {
           classifyLooseJob(job, globalProblems);
         }
       }
+      continue;
+    }
+    const { name, qualifier } = parseJobName(job.name, obs.ciQualifier);
+    if (
+      job.name === 'vercel-firewall-rules' &&
+      job.status === 'completed' &&
+      job.conclusion === 'success'
+    ) {
+      unexpected.push({ name: job.name, reason: 'firewall-caller-without-verify-child' });
+      continue;
+    }
+    if (CONTROL_JOBS.has(name)) {
+      if (name === 'changes' && qualifier === (obs.ciQualifier ?? '')) {
+        changesJobs.push(job);
+      }
+      classifyLooseJob(job, globalProblems);
       continue;
     }
     const key = jobKey(qualifier, name);
@@ -707,6 +751,12 @@ export function reconcileFullRun(rawObservation) {
   );
   if (extensionVerify && extensionWorkspace) ownership.push('duplicate-extension-owner');
   const inventoryProblems = inventoryProblemsOf(obs);
+  if (obs.mode === 'enforce') {
+    const selectionProven = changesJobs.some(
+      job => stepState(job, FULL_SELECTION_STEP) === 'success'
+    );
+    if (!selectionProven) inventoryProblems.push('full-selection-unproven');
+  }
   const hasProvenanceFailure =
     provenanceProblems.length > 0 ||
     results.some(
@@ -889,6 +939,13 @@ export function formatVerdictSummary(verdict) {
   if ((verdict.inventoryProblems ?? []).length > 0) {
     list('Inventory problems', sample(verdict.inventoryProblems));
   }
+  if ((verdict.samples.duplicate?.items ?? []).length > 0) {
+    list('Duplicate jobs', verdict.samples.duplicate);
+  }
+  if ((verdict.reasons ?? []).length > 0) list('Reasons', sample(verdict.reasons));
+  if ((verdict.provenanceProblems ?? []).length > 0) {
+    list('Provenance problems', sample(verdict.provenanceProblems));
+  }
   return `${lines.join('\n')}\n`;
 }
 
@@ -901,6 +958,9 @@ const runSchema = z.object({
   run_attempt: z.number().int().positive(),
   head_sha: z.string().regex(SHA_RE),
   name: z.string().min(1).optional(),
+  event: z.string().min(1).optional(),
+  head_branch: z.string().min(1).nullable().optional(),
+  run_started_at: z.string().min(1).optional(),
   status: z.string().min(1),
   conclusion: z.string().nullable().optional(),
 });
@@ -1037,6 +1097,13 @@ export async function collectObservation({
   logs: givenLogs,
 }) {
   const run = givenRun ?? (await fetchRunAttempt({ repo, runId, runAttempt, token, fetchImpl }));
+  if (mode === 'enforce' && !givenRun) {
+    if (run.event !== 'push' || run.head_branch !== 'main') {
+      throw new Error(
+        `run event ${run.event ?? 'unknown'} on ${run.head_branch ?? 'unknown'} is not a push to main`
+      );
+    }
+  }
   const jobs = givenJobs ?? (await fetchAttemptJobs({ repo, runId, runAttempt, token, fetchImpl }));
   const logs = givenLogs ?? {};
   if (!givenLogs) {
@@ -1072,6 +1139,7 @@ export async function collectObservation({
       workflow: run.name,
       runId: String(runId),
       runAttempt: String(runAttempt),
+      runStartedAt: run.run_started_at,
       headSha: run.head_sha,
       tree,
     },
@@ -1099,12 +1167,21 @@ function gitRevParse(rev, cwd) {
   }).trim();
 }
 
-export function assertCheckoutMatches({ headSha, tree, trustTree = false, cwd = process.cwd() }) {
+export function assertCheckoutMatches({
+  headSha,
+  tree,
+  trustTree = false,
+  strictHead = false,
+  cwd = process.cwd(),
+}) {
   let head = null;
   try {
     head = gitRevParse('HEAD', cwd);
   } catch {
     head = null;
+  }
+  if (strictHead && head !== headSha) {
+    throw new Error(`checkout HEAD (${head ?? 'unreadable'}) does not match run head ${headSha}`);
   }
   if (head === headSha) {
     const headTree = gitRevParse('HEAD^{tree}', cwd);
@@ -1142,7 +1219,9 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (!arg.startsWith('--')) throw new Error(`unknown argument: ${arg}`);
-    const [key, inline] = arg.slice(2).split('=', 2);
+    const eq = arg.indexOf('=');
+    const key = eq === -1 ? arg.slice(2) : arg.slice(2, eq);
+    const inline = eq === -1 ? undefined : arg.slice(eq + 1);
     args[key] = inline ?? argv[++i];
     if (args[key] === undefined) throw new Error(`missing value for --${key}`);
   }
@@ -1154,7 +1233,7 @@ export async function runFullVerdictCli({
   env = process.env,
   stdout = process.stdout,
 } = {}) {
-  if (argv.includes('--help')) {
+  if (argv.length === 1 && argv[0] === '--help') {
     stdout.write(`${FULL_VERDICT_CLI_USAGE}\n`);
     return null;
   }
@@ -1186,6 +1265,15 @@ async function computeVerdict(args, env) {
   const runAttempt = args.attempt ?? env.GITHUB_RUN_ATTEMPT ?? '1';
   if (!runId) throw new Error('--run-id is required');
   if (!args.tree) throw new Error('--tree is required');
+  const mode = args.mode ?? 'enforce';
+  if (!args['jobs-file'] && (args['trust-tree'] !== undefined || args['script-commands-file'])) {
+    throw new Error(
+      '--trust-tree and --script-commands-file require --jobs-file with --mode replay'
+    );
+  }
+  if (args['trust-tree'] !== undefined && mode !== 'replay') {
+    throw new Error('--trust-tree requires --mode replay');
+  }
   const inventory = fullInventory();
   let scriptCommands;
   if (args['script-commands-file']) {
@@ -1205,6 +1293,7 @@ async function computeVerdict(args, env) {
   if (args['jobs-file']) {
     const parsed = JSON.parse(readFileSync(args['jobs-file'], 'utf8'));
     jobs = Array.isArray(parsed) ? parsed : parsed.jobs;
+    if (!Array.isArray(jobs)) throw new Error('--jobs-file does not contain a jobs array');
     run = args['run-file']
       ? JSON.parse(readFileSync(args['run-file'], 'utf8'))
       : { head_sha: args['head-sha'] };
@@ -1220,12 +1309,19 @@ async function computeVerdict(args, env) {
       }
     }
   }
+  if (mode === 'enforce' && jobs) {
+    if (run.event !== undefined && run.event !== 'push')
+      throw new Error(`run event ${run.event} is not a push to main`);
+    if (run.head_branch !== undefined && run.head_branch !== null && run.head_branch !== 'main')
+      throw new Error(`run head branch ${run.head_branch} is not main`);
+  }
   const headSha = jobs ? run.head_sha : null;
   if (headSha) {
     assertCheckoutMatches({
       headSha,
       tree: args.tree,
       trustTree: args['trust-tree'] === 'true',
+      strictHead: !jobs,
     });
   }
   const observation = await collectObservation({
@@ -1236,7 +1332,7 @@ async function computeVerdict(args, env) {
     tree: args.tree,
     inventory,
     scriptCommands,
-    mode: args.mode ?? 'enforce',
+    mode,
     ciQualifier: args['ci-qualifier'] ?? null,
     mobileQualifier: args['mobile-qualifier'] ?? null,
     extensionQualifier: args['extension-qualifier'] ?? null,
@@ -1247,7 +1343,7 @@ async function computeVerdict(args, env) {
     assertCheckoutMatches({
       headSha: observation.candidate.headSha,
       tree: args.tree,
-      trustTree: args['trust-tree'] === 'true',
+      strictHead: true,
     });
   }
   return reconcileFullRun(observation);

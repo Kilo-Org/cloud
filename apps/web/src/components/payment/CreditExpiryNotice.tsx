@@ -1,6 +1,7 @@
 'use client';
 
 import { useQuery } from '@tanstack/react-query';
+import { Skeleton } from '@/components/ui/skeleton';
 import { useTRPC } from '@/lib/trpc/utils';
 
 export function usePaidCreditPolicy(options?: { enabled?: boolean }) {
@@ -21,22 +22,24 @@ export function CreditExpiryNotice({ purchase = 'credits' }: { purchase?: 'credi
   const expiryPolicy = purchase === 'pass' ? policy?.passExpiryPolicy : policy?.creditExpiryPolicy;
 
   if (!policyQuery.isSuccess || policy === undefined) {
+    if (!policyQuery.isError) {
+      return (
+        <div role="status" aria-label="Loading credit expiration terms">
+          <Skeleton className="h-5 w-full" data-testid="credit-expiry-loading" />
+          <span className="sr-only">Loading credit expiration terms</span>
+        </div>
+      );
+    }
     return (
       <p className="text-muted-foreground text-xs leading-5" role="status">
-        {policyQuery.isError ? (
-          <>
-            Credit expiration terms are unavailable.{' '}
-            <button
-              type="button"
-              className="underline underline-offset-4"
-              onClick={() => void policyQuery.refetch()}
-            >
-              Retry loading terms
-            </button>
-          </>
-        ) : (
-          'Loading credit expiration terms...'
-        )}
+        Credit expiration terms are unavailable.{' '}
+        <button
+          type="button"
+          className="underline underline-offset-4"
+          onClick={() => void policyQuery.refetch()}
+        >
+          Retry loading terms
+        </button>
       </p>
     );
   }

@@ -87,7 +87,9 @@ describe('AutoTopUpToggle expired-policy notice', () => {
   it('shows loading status when expiry notices are hidden and policy is pending', () => {
     setQueries({ data: undefined, isSuccess: false, isError: false, refetch: jest.fn() });
     const html = renderToStaticMarkup(<AutoTopUpToggle showExpiryNotice={false} />);
-    expect(html).toContain('Loading credit expiration terms...');
+    expect(html).toContain('data-testid="credit-expiry-loading"');
+    expect(html).toContain('data-slot="skeleton"');
+    expect(html).not.toContain('Loading credit expiration terms...');
     expect(html).not.toContain('Purchased credits expire one year after purchase.');
   });
 

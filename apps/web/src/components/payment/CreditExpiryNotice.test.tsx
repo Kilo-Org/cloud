@@ -42,7 +42,10 @@ describe('CreditExpiryNotice', () => {
       isSuccess: false,
     } as unknown as UseQueryResult);
     const html = renderToStaticMarkup(<CreditExpiryNotice />);
-    expect(html).toContain('Loading credit expiration terms...');
+    expect(html).toContain('data-testid="credit-expiry-loading"');
+    expect(html).toContain('data-slot="skeleton"');
+    expect(html).toContain('role="status"');
+    expect(html).not.toContain('Loading credit expiration terms...');
     expect(html).not.toContain('expire one year');
   });
 
@@ -52,7 +55,9 @@ describe('CreditExpiryNotice', () => {
       isSuccess: true,
     } as unknown as UseQueryResult);
     const html = renderToStaticMarkup(<CreditExpiryNotice />);
-    expect(html).toContain('Loading credit expiration terms...');
+    expect(html).toContain('data-testid="credit-expiry-loading"');
+    expect(html).toContain('data-slot="skeleton"');
+    expect(html).not.toContain('Loading credit expiration terms...');
     expect(html).not.toContain('expire one year');
   });
 

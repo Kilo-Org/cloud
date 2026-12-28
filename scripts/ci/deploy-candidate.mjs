@@ -28,7 +28,13 @@ function isRecord(value) {
  * use this reader at all. An invalid value never admits.
  */
 export function deployGateMode(rawValue) {
-  if (rawValue === undefined || rawValue === null || rawValue === '' || rawValue === 'off' || rawValue === 'shadow') {
+  if (
+    rawValue === undefined ||
+    rawValue === null ||
+    rawValue === '' ||
+    rawValue === 'off' ||
+    rawValue === 'shadow'
+  ) {
     return 'legacy';
   }
   if (rawValue === 'enforce') return 'enforce';
@@ -51,14 +57,17 @@ function admitted(sha, runId, runAttempt) {
 function validateRunShape(run) {
   if (!isRecord(run)) return 'workflow run is not an object';
   if (!Number.isSafeInteger(run.id) || run.id <= 0) return 'workflow run id is invalid';
-  if (!Number.isSafeInteger(run.workflow_id) || run.workflow_id <= 0) return 'workflow run workflow_id is invalid';
-  if (!Number.isSafeInteger(run.run_attempt) || run.run_attempt <= 0) return 'workflow run run_attempt is invalid';
+  if (!Number.isSafeInteger(run.workflow_id) || run.workflow_id <= 0)
+    return 'workflow run workflow_id is invalid';
+  if (!Number.isSafeInteger(run.run_attempt) || run.run_attempt <= 0)
+    return 'workflow run run_attempt is invalid';
   if (typeof run.path !== 'string' || run.path === '') return 'workflow run path is invalid';
   if (typeof run.event !== 'string' || run.event === '') return 'workflow run event is invalid';
   if (typeof run.head_branch !== 'string') return 'workflow run head_branch is invalid';
   if (!isSha(run.head_sha)) return 'workflow run head_sha is invalid';
   if (typeof run.status !== 'string' || run.status === '') return 'workflow run status is invalid';
-  if (run.conclusion !== null && typeof run.conclusion !== 'string') return 'workflow run conclusion is invalid';
+  if (run.conclusion !== null && typeof run.conclusion !== 'string')
+    return 'workflow run conclusion is invalid';
   if (!isRecord(run.repository) || typeof run.repository.full_name !== 'string') {
     return 'workflow run repository is invalid';
   }
@@ -83,13 +92,16 @@ function validateJobShape(job) {
   if (!isRecord(job)) return 'workflow job is not an object';
   if (typeof job.name !== 'string' || job.name === '') return 'workflow job name is invalid';
   if (typeof job.status !== 'string' || job.status === '') return 'workflow job status is invalid';
-  if (job.conclusion !== null && typeof job.conclusion !== 'string') return 'workflow job conclusion is invalid';
-  if (job.started_at !== null && typeof job.started_at !== 'string') return 'workflow job started_at is invalid';
+  if (job.conclusion !== null && typeof job.conclusion !== 'string')
+    return 'workflow job conclusion is invalid';
+  if (job.started_at !== null && typeof job.started_at !== 'string')
+    return 'workflow job started_at is invalid';
   if (!Array.isArray(job.steps)) return 'workflow job steps are invalid';
   for (const step of job.steps) {
     if (!isRecord(step)) return 'workflow job step is not an object';
     if (typeof step.name !== 'string') return 'workflow job step name is invalid';
-    if (typeof step.status !== 'string' || step.status === '') return 'workflow job step status is invalid';
+    if (typeof step.status !== 'string' || step.status === '')
+      return 'workflow job step status is invalid';
     if (step.conclusion !== null && typeof step.conclusion !== 'string') {
       return 'workflow job step conclusion is invalid';
     }
@@ -115,7 +127,9 @@ function classifyRun(run) {
       if (matches.length === 0) return 'ignored';
       const job = matches[0];
       if (job.status !== 'completed' || job.conclusion !== 'success') return 'ignored';
-      const marker = job.steps.filter(step => isRecord(step) && step.name === ENFORCING_MARKER_STEP);
+      const marker = job.steps.filter(
+        step => isRecord(step) && step.name === ENFORCING_MARKER_STEP
+      );
       if (marker.length !== 1) return 'ignored';
       if (marker[0].status !== 'completed' || marker[0].conclusion !== 'success') return 'ignored';
     }
@@ -159,7 +173,8 @@ function buildIndex(evidence) {
   for (const run of runs) {
     const shapeFailure = validateRunShape(run);
     if (shapeFailure) return { failure: error(shapeFailure) };
-    if (seenRunIds.has(run.id)) return { failure: error('workflow run list contains a duplicate run id') };
+    if (seenRunIds.has(run.id))
+      return { failure: error('workflow run list contains a duplicate run id') };
     seenRunIds.add(run.id);
     if (!isCanonicalRun(run, workflow.id)) continue;
     if (run.status === 'completed' && Array.isArray(run.jobs)) {
@@ -193,7 +208,8 @@ function decideWithIndex(index, sha, baselineSha) {
   if (baselineSha !== undefined && baselineSha !== null && baselineSha !== '') {
     if (!isSha(baselineSha)) return error('baseline SHA is invalid');
     const baselinePosition = index.position.get(baselineSha);
-    if (baselinePosition === undefined) return error('baseline SHA is not on the first-parent chain');
+    if (baselinePosition === undefined)
+      return error('baseline SHA is not on the first-parent chain');
     if (shaPosition > baselinePosition) return held('sha-older-than-deployed-baseline');
   }
   if (index.redPositions.some(redPosition => redPosition <= shaPosition)) {
@@ -242,7 +258,9 @@ export function decideLatestAdmitted(request) {
 }
 
 function boundedReason(value) {
-  return String(value).replaceAll(/[\r\n]+/g, ' ').slice(0, 200);
+  return String(value)
+    .replaceAll(/[\r\n]+/g, ' ')
+    .slice(0, 200);
 }
 
 async function fetchJson(fetchFn, url, token) {
@@ -258,7 +276,8 @@ async function fetchJson(fetchFn, url, token) {
   } catch {
     throw new Error('github-api-request-failed');
   }
-  if (!isRecord(response) || typeof response.status !== 'number') throw new Error('github-api-response-invalid');
+  if (!isRecord(response) || typeof response.status !== 'number')
+    throw new Error('github-api-response-invalid');
   if (response.status !== 200) throw new Error(`github-api-status-${response.status}`);
   try {
     return await response.json();
@@ -272,7 +291,8 @@ async function fetchAllPages(fetchFn, makeUrl, token, listKey, maxPages) {
   let total = null;
   for (let page = 1; page <= maxPages; page += 1) {
     const payload = await fetchJson(fetchFn, makeUrl(page), token);
-    if (!isRecord(payload) || !Array.isArray(payload[listKey])) throw new Error('github-api-list-invalid');
+    if (!isRecord(payload) || !Array.isArray(payload[listKey]))
+      throw new Error('github-api-list-invalid');
     if (!Number.isSafeInteger(payload.total_count) || payload.total_count < 0) {
       throw new Error('github-api-total-count-invalid');
     }
@@ -294,20 +314,38 @@ export function firstParentChainFromGit(cwd) {
     encoding: 'utf8',
     maxBuffer: 64 * 1024 * 1024,
   });
-  const chain = raw.split('\n').map(line => line.trim()).filter(Boolean);
-  if (chain.length === 0 || chain.some(sha => !isSha(sha))) throw new Error('first-parent-chain-invalid');
+  const chain = raw
+    .split('\n')
+    .map(line => line.trim())
+    .filter(Boolean);
+  if (chain.length === 0 || chain.some(sha => !isSha(sha)))
+    throw new Error('first-parent-chain-invalid');
   return chain;
 }
 
 /** Thin GitHub adapter. The token is only ever sent to api.github.com. */
-export async function collectEvidence({ fetchFn = globalThis.fetch, token, repository, firstParentChain, apiBase = 'https://api.github.com' } = {}) {
+export async function collectEvidence({
+  fetchFn = globalThis.fetch,
+  token,
+  repository,
+  firstParentChain,
+  apiBase = 'https://api.github.com',
+} = {}) {
   if (apiBase !== 'https://api.github.com') throw new Error('github-api-base-not-allowed');
   if (repository !== CANONICAL_REPOSITORY) throw new Error('repository-not-canonical');
   if (typeof token !== 'string' || token === '') throw new Error('github-token-missing');
   if (typeof fetchFn !== 'function') throw new Error('fetch-unavailable');
   const repoPath = `${apiBase}/repos/${CANONICAL_REPOSITORY}`;
-  const workflow = await fetchJson(fetchFn, `${repoPath}/actions/workflows/${CANONICAL_WORKFLOW_FILE}`, token);
-  if (!isRecord(workflow) || !Number.isSafeInteger(workflow.id) || workflow.path !== CANONICAL_WORKFLOW_PATH) {
+  const workflow = await fetchJson(
+    fetchFn,
+    `${repoPath}/actions/workflows/${CANONICAL_WORKFLOW_FILE}`,
+    token
+  );
+  if (
+    !isRecord(workflow) ||
+    !Number.isSafeInteger(workflow.id) ||
+    workflow.path !== CANONICAL_WORKFLOW_PATH
+  ) {
     throw new Error('canonical-workflow-lookup-invalid');
   }
   const runs = await fetchAllPages(
@@ -315,7 +353,7 @@ export async function collectEvidence({ fetchFn = globalThis.fetch, token, repos
     page => `${repoPath}/actions/workflows/${workflow.id}/runs?per_page=100&page=${page}`,
     token,
     'workflow_runs',
-    MAX_RUN_PAGES,
+    MAX_RUN_PAGES
   );
   for (const run of runs) {
     if (!isRecord(run) || run.status !== 'completed') continue;
@@ -323,13 +361,19 @@ export async function collectEvidence({ fetchFn = globalThis.fetch, token, repos
     if (!Number.isSafeInteger(run.id) || !Number.isSafeInteger(run.run_attempt)) continue;
     run.jobs = await fetchAllPages(
       fetchFn,
-      page => `${repoPath}/actions/runs/${run.id}/attempts/${run.run_attempt}/jobs?per_page=100&page=${page}`,
+      page =>
+        `${repoPath}/actions/runs/${run.id}/attempts/${run.run_attempt}/jobs?per_page=100&page=${page}`,
       token,
       'jobs',
-      MAX_JOB_PAGES,
+      MAX_JOB_PAGES
     );
   }
-  return { workflow: { id: workflow.id, path: workflow.path }, runs, runsComplete: true, firstParentChain };
+  return {
+    workflow: { id: workflow.id, path: workflow.path },
+    runs,
+    runsComplete: true,
+    firstParentChain,
+  };
 }
 
 export function parseCliArgs(argv) {
@@ -353,7 +397,9 @@ export function parseCliArgs(argv) {
 async function main(argv, env, cwd) {
   const parsed = parseCliArgs(argv);
   if (!parsed) {
-    process.stderr.write('usage: deploy-candidate.mjs require --sha <40hex> [--baseline <40hex>] | latest [--baseline <40hex>]\n');
+    process.stderr.write(
+      'usage: deploy-candidate.mjs require --sha <40hex> [--baseline <40hex>] | latest [--baseline <40hex>]\n'
+    );
     return 2;
   }
   const mode = env[DEPLOY_GATE_MODE_VARIABLE];
@@ -368,7 +414,9 @@ async function main(argv, env, cwd) {
         token: env.GITHUB_TOKEN ?? env.GH_TOKEN,
         repository: env.GITHUB_REPOSITORY,
         firstParentChain: firstParentChainFromGit(cwd),
-        apiBase: env.GITHUB_API_URL ? env.GITHUB_API_URL.replace(/\/$/, '') : 'https://api.github.com',
+        apiBase: env.GITHUB_API_URL
+          ? env.GITHUB_API_URL.replace(/\/$/, '')
+          : 'https://api.github.com',
       });
       decision =
         parsed.command === 'require'
@@ -381,7 +429,9 @@ async function main(argv, env, cwd) {
           : decideLatestAdmitted({ mode });
     }
   } catch (caught) {
-    process.stderr.write(`error: ${boundedReason(caught instanceof Error ? caught.message : 'unknown')}\n`);
+    process.stderr.write(
+      `error: ${boundedReason(caught instanceof Error ? caught.message : 'unknown')}\n`
+    );
     return 2;
   }
   if (decision.kind === 'admitted') {

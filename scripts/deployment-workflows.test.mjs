@@ -1093,7 +1093,10 @@ test('deploy gate replaces the success-only lookup outside legacy modes and rech
   const check = gate.jobs.check.steps.find(step => step.id === 'changes');
   assert.equal(check.env.CI_DEPLOY_GATE, '${{ vars.CI_DEPLOY_GATE }}');
   assert.match(check.run, /''\|off\|shadow\) return 0/);
-  assert.match(check.run, /if deploy_gate_legacy; then\s+if ! target_sha=\$\(find_latest_successful_main_push ci\.yml HEAD\)/);
+  assert.match(
+    check.run,
+    /if deploy_gate_legacy; then\s+if ! target_sha=\$\(find_latest_successful_main_push ci\.yml HEAD\)/
+  );
   assert.match(check.run, /elif target_sha=\$\(run_deploy_gate latest\)/);
   assert.match(check.run, /run_deploy_gate require --sha "\$target_sha" --baseline "\$base_sha"/);
   assert.match(check.run, /node scripts\/ci\/deploy-candidate\.mjs "\$@"/);
@@ -1119,9 +1122,11 @@ test('deploy gate steps are skipped in every legacy mode and run in enforce, hol
     assert.equal(step.if, DEPLOY_GATE_NONLEGACY_IF);
     for (const [value, expected] of cases) {
       assert.equal(
-        evaluateExpression(step.if.replace(/^\$\{\{|\}\}$/g, ''), { vars: { CI_DEPLOY_GATE: value } }),
+        evaluateExpression(step.if.replace(/^\$\{\{|\}\}$/g, ''), {
+          vars: { CI_DEPLOY_GATE: value },
+        }),
         expected,
-        `CI_DEPLOY_GATE=${value || '<absent>'}`,
+        `CI_DEPLOY_GATE=${value || '<absent>'}`
       );
     }
   }
@@ -1135,7 +1140,10 @@ test('production re-verifies admission from a trusted main checkout before the m
     const names = production.jobs[jobName].steps.map(step => step.name);
     const checkout = names.indexOf('Checkout trusted deploy gate reader');
     const requireStep = names.indexOf('Require deploy gate admission');
-    assert.ok(checkout > -1 && checkout < requireStep && requireStep < names.indexOf(firstMutation), jobName);
+    assert.ok(
+      checkout > -1 && checkout < requireStep && requireStep < names.indexOf(firstMutation),
+      jobName
+    );
     const checkoutStep = production.jobs[jobName].steps[checkout];
     assert.equal(checkoutStep.with.ref, '${{ github.sha }}');
     assert.equal(checkoutStep.with.path, '.deploy-gate-trusted');
@@ -1152,13 +1160,19 @@ test('manual Worker deploys re-verify admission after selection before any OIDC 
   const select = names.indexOf('Select CI-green commit');
   const requireStep = names.indexOf('Require deploy gate admission');
   assert.ok(select > -1 && select < requireStep);
-  assert.equal(workers.jobs['admit-manual'].steps[requireStep].with.sha, '${{ steps.select.outputs.source_sha }}');
+  assert.equal(
+    workers.jobs['admit-manual'].steps[requireStep].with.sha,
+    '${{ steps.select.outputs.source_sha }}'
+  );
   assert.ok([workers.jobs['deploy-manual-sts'].needs].flat().includes('admit-manual'));
 });
 
 test('the require-deploy-gate action verifies its trusted checkout and runs the reader from it', () => {
   const action = load(
-    readFileSync(new URL('../.github/actions/require-deploy-gate/action.yml', import.meta.url), 'utf8'),
+    readFileSync(
+      new URL('../.github/actions/require-deploy-gate/action.yml', import.meta.url),
+      'utf8'
+    )
   );
   assert.equal(action.runs.using, 'composite');
   assert.equal(action.inputs.sha.required, true);

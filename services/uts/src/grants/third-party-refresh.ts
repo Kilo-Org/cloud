@@ -28,6 +28,7 @@ import {
   browserSessionSatisfiesOrgSsoById,
   browserSessionSatisfiesOrgSsoLocked,
   orgAuthorityRole,
+  orgProofMatches,
   type OrgProof,
   preparedHoldSql,
   orgAuthorityUnavailable,
@@ -169,13 +170,7 @@ export async function lockCurrentSelectedOrgMcpGrant(
     source.authTime,
     orgId
   );
-  if (
-    browserProof === null ||
-    browserProof.connection !== source.connection ||
-    browserProof.organization !== source.organization ||
-    browserProof.activation !== source.activation
-  )
-    return null;
+  if (!orgProofMatches(browserProof, source)) return null;
   return {
     scopes: source.scopes,
     amr: source.amr,
@@ -230,12 +225,7 @@ export async function selectedOrgMcpGrantIsCurrent(
       source.authTime,
       orgId
     );
-    return (
-      browserProof !== null &&
-      browserProof.connection === source.connection &&
-      browserProof.organization === source.organization &&
-      browserProof.activation === source.activation
-    );
+    return orgProofMatches(browserProof, source);
   }
   const [source] = await tx
     .select({
@@ -270,12 +260,7 @@ export async function selectedOrgMcpGrantIsCurrent(
     authTimeMatches: source.sessionAuthTimeMatches,
     amr: source.sessionAmr,
   });
-  return (
-    browserProof !== null &&
-    browserProof.connection === source.connection &&
-    browserProof.organization === source.organization &&
-    browserProof.activation === source.activation
-  );
+  return orgProofMatches(browserProof, source);
 }
 
 async function rotatedFamily(tx: UtsDb, tokenHash: Uint8Array, lock: boolean) {
@@ -417,10 +402,11 @@ export async function refreshThirdParty(
       grant.orgId
     );
     if (
-      browserProof === null ||
-      browserProof.connection !== grant.connection ||
-      browserProof.organization !== grant.organization ||
-      browserProof.activation !== grant.consentActivation
+      !orgProofMatches(browserProof, {
+        connection: grant.connection,
+        organization: grant.organization,
+        activation: grant.consentActivation,
+      })
     ) {
       return { outcome: 'invalid_grant', feedEntries: [] };
     }

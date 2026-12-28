@@ -38,8 +38,10 @@ import {
 import {
   authorityForBoundRow,
   browserSessionSatisfiesOrgSsoLocked,
-  cliOrgAuthorityIsCurrent,
+  cliOrgProofMatches,
   isCliOrgPermissionPolicy,
+  orgAuthorityIsCurrent,
+  orgProofMatches,
   selectedCliOrgAuthority,
   selectedOrgAuthorityIsCurrent,
   originalConnectionLive,
@@ -233,10 +235,7 @@ export async function issueCode(
   )
     return { outcome: 'access_denied' };
   if (requiresProof && (orgId === null || proof === null)) return { outcome: 'access_denied' };
-  if (
-    cliOrg?.kind === 'required' &&
-    (proof?.connection !== cliOrg.connection || proof?.organization !== cliOrg.organization)
-  )
+  if (cliOrg?.kind === 'required' && !cliOrgProofMatches(cliOrg, proof))
     return { outcome: 'access_denied' };
   if (mcp && proof?.activation !== consentActivation) return { outcome: 'consent_required' };
 
@@ -378,6 +377,10 @@ export async function exchangeCode(
     .for('update', binding.kind === 'first_party' && orgId !== null ? { noWait: true } : undefined);
   if (!row) return { outcome: 'invalid_grant', feedEntries: [] };
   const { code, fresh } = row;
+  const codeOrg = {
+    connection: code.selectedSsoConnection,
+    organization: code.selectedSsoOrganization,
+  };
   // Reuse detection runs before the authority checks: a consumed code replayed after the org's
   // authority changed must still end its grant and record the reuse, not answer a quiet refusal.
   const retry = code.status === 'consumed';
@@ -465,26 +468,19 @@ export async function exchangeCode(
             code.orgId
           )
         : null;
-    if (
-      !proof ||
-      proof.connection !== code.selectedSsoConnection ||
-      proof.organization !== code.selectedSsoOrganization ||
-      proof.activation !== code.selectedSsoActivation
-    )
-      return { outcome: 'invalid_grant', feedEntries: [] };
+    const codeProof = { ...codeOrg, activation: code.selectedSsoActivation };
+    if (!orgProofMatches(proof, codeProof)) return { outcome: 'invalid_grant', feedEntries: [] };
     sessionLockedBySsoCheck = true;
   } else if (binding.kind === 'first_party' && code.clientId === clientId && code.orgId !== null) {
     // A CLI permission-policy code keeps the strict predicate it was issued under: one live
     // connection with a verified domain, not merely a proof that names a live one.
-    const current = isCliOrgPermissionPolicy(code.clientId, code.orgId, code.scopes)
-      ? cliOrgAuthorityIsCurrent(authority, {
-          connection: code.selectedSsoConnection,
-          organization: code.selectedSsoOrganization,
-        })
-      : selectedOrgAuthorityIsCurrent(authority, {
-          connection: code.selectedSsoConnection,
-          organization: code.selectedSsoOrganization,
-        });
+    const current = orgAuthorityIsCurrent(
+      code.clientId,
+      code.orgId,
+      code.scopes,
+      authority,
+      codeOrg
+    );
     if (!current) return { outcome: 'invalid_grant', feedEntries: [] };
   }
   if (!same) return { outcome: 'invalid_grant', feedEntries: [] };
@@ -519,24 +515,18 @@ export async function exchangeCode(
   // account's primary-email domain before copying that proof into the grant.
   if (
     code.orgId === null &&
-    !personalGrantSsoAllows(
-      personal,
-      {
-        connection: code.selectedSsoConnection,
-        organization: code.selectedSsoOrganization,
-      },
-      { flow: 'authorization_code', clientKind: binding.kind, grantId: input.grantId }
-    )
+    !personalGrantSsoAllows(personal, codeOrg, {
+      flow: 'authorization_code',
+      clientKind: binding.kind,
+      grantId: input.grantId,
+    })
   )
     return { outcome: 'invalid_grant', feedEntries: [] };
   authorityForBoundRow(code.orgId, authority);
   if (
     binding.kind === 'third_party' &&
     code.orgId !== null &&
-    !selectedOrgAuthorityIsCurrent(authority, {
-      connection: code.selectedSsoConnection,
-      organization: code.selectedSsoOrganization,
-    })
+    !selectedOrgAuthorityIsCurrent(authority, codeOrg)
   ) {
     return { outcome: 'invalid_grant', feedEntries: [] };
   }
@@ -551,12 +541,7 @@ export async function exchangeCode(
         : authority?.kind === 'member' && authority.sso.kind === 'ok'
           ? authority.sso
           : sessionSso;
-    if (
-      !originalConnectionLive(effectiveSessionSso, {
-        connection: code.selectedSsoConnection,
-        organization: code.selectedSsoOrganization,
-      })
-    )
+    if (!originalConnectionLive(effectiveSessionSso, codeOrg))
       return { outcome: 'invalid_grant', feedEntries: [] };
   }
   if (binding.kind === 'first_party' && !(await consumeProof(tx, binding.proof))) {

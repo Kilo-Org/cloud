@@ -16,6 +16,7 @@ import type { OrgAuthority, OrgAuthorityAnswer } from '../sso-authority/ports';
 import {
   authorityForBoundRow,
   cliOrgAuthorityIsCurrent,
+  cliOrgProofMatches,
   isCliOrgPermissionPolicy,
   orgAuthorityRole,
   orgAuthorityUnavailable,
@@ -309,8 +310,10 @@ export async function refreshFirstParty(
     if (
       cli.kind === 'required' &&
       (!grant.amr.includes('sso') ||
-        grant.selectedSsoConnection !== cli.connection ||
-        grant.selectedSsoOrganization !== cli.organization)
+        !cliOrgProofMatches(cli, {
+          connection: grant.selectedSsoConnection,
+          organization: grant.selectedSsoOrganization,
+        }))
     ) {
       return { outcome: 'interaction_required' };
     }

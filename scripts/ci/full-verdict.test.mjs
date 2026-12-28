@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   assertCheckoutMatches,
+  collectObservation,
   expectedJobs,
   fetchAttemptJobs,
   fetchJobLog,
@@ -16,8 +17,14 @@ import {
   parseCloudAgentTerminalLines,
   reconcileFullRun,
   runFullVerdictCli,
+  verdictExitCode,
 } from './full-verdict.mjs';
-import { fullInventory } from './full-inventory.mjs';
+import {
+  EXTENSION_JOB_EXCLUSIONS,
+  fullInventory,
+  JOB_EXCLUSIONS,
+  MOBILE_JOB_EXCLUSIONS,
+} from './full-inventory.mjs';
 import { expectedScriptCommands } from './run-test-scripts.mjs';
 
 const SHA = 'a'.repeat(40);
@@ -493,6 +500,25 @@ test('uts alternatives require exactly one successful execution step', () => {
     ],
   });
   assert.equal(neither.verdict, 'incomplete');
+  for (const steps of [
+    [
+      ['Run UTS identity-store tests'],
+      ['Run UTS identity-store tests against private Postgres'],
+      ['Run UTS identity-store tests against private Postgres', 'skipped'],
+    ],
+    [
+      ['Run UTS identity-store tests'],
+      ['Run UTS identity-store tests', 'skipped'],
+      ['Run UTS identity-store tests against private Postgres'],
+    ],
+  ]) {
+    const duplicated = observe({
+      inventory,
+      jobs: [job('uts-postgres (identity-store-1)', 'success', steps)],
+    });
+    assert.equal(duplicated.verdict, 'incomplete');
+    assert.match(duplicated.samples.unproven.items.join(','), /alternative-duplicate/);
+  }
   const one = observe({
     inventory,
     jobs: [
@@ -1251,6 +1277,29 @@ test('an unconfigured firewall check is excluded, recorded, and must stay skippe
     jobs: [format(), job('vercel-firewall-rules', 'failure')],
   });
   assert.equal(callerFailed.verdict, 'incomplete');
+  const callerAbsent = observe({ inventory, firewallConfigured: false, jobs: [format()] });
+  assert.equal(callerAbsent.verdict, 'incomplete');
+  assert.ok(callerAbsent.inventoryProblems.includes('firewall-skipped-caller-count:0'));
+  const callerTwice = observe({
+    inventory,
+    firewallConfigured: false,
+    jobs: [
+      format(),
+      job('vercel-firewall-rules', 'skipped'),
+      job('vercel-firewall-rules', 'skipped'),
+    ],
+  });
+  assert.equal(callerTwice.verdict, 'incomplete');
+  const wrongScope = observe({
+    inventory,
+    firewallConfigured: false,
+    ciQualifier: 'ci',
+    jobs: [
+      job('ci / format-check', 'success', [['Format check']]),
+      job('vercel-firewall-rules', 'skipped'),
+    ],
+  });
+  assert.equal(wrongScope.verdict, 'incomplete');
   const configured = observe({
     inventory,
     firewallConfigured: true,
@@ -1279,7 +1328,7 @@ test('cli usage carries the enforcing contract and help needs no run', async () 
     FULL_VERDICT_CLI_USAGE,
     /--mode enforce --firewall-configured <true\|false> --mobile-qualifier 'mobile-full' --extension-qualifier 'extension-full'/
   );
-  assert.match(FULL_VERDICT_CLI_USAGE, /--replay-exit-zero-on-green/);
+  assert.doesNotMatch(FULL_VERDICT_CLI_USAGE, /exit-zero/);
   assert.match(FULL_VERDICT_CLI_USAGE, /0 only for a live enforce complete-green/);
   const chunks = [];
   const result = await runFullVerdictCli({
@@ -1466,6 +1515,59 @@ test('the firewall check proves only through its verify child job', () => {
   assert.equal(legacy.verdict, 'incomplete');
   const child = observe({ inventory, jobs: [job('vercel-firewall-rules / verify')] });
   assert.equal(child.verdict, 'complete-green');
+  for (const [ciQualifier, name] of [
+    ['ci', 'ci / vercel-firewall-rules'],
+    ['ci', 'vercel-firewall-rules / verify'],
+    ['ci', 'mobile-full / vercel-firewall-rules / verify'],
+    [null, 'ci / vercel-firewall-rules / verify'],
+    [null, 'mobile-full / vercel-firewall-rules'],
+  ]) {
+    const wrong = observe({ inventory, ciQualifier, jobs: [job(name)] });
+    assert.equal(wrong.verdict, 'incomplete', name);
+    assert.equal(wrong.totals.proven, 0, name);
+  }
+  const callerFailed = observe({ inventory, jobs: [job('vercel-firewall-rules', 'failure')] });
+  assert.equal(callerFailed.verdict, 'red');
+});
+
+test('only exact excluded names and nested migrations are excluded', () => {
+  nextJobId = 3750;
+  const inventory = miniInventory({ dedicated: ['format-check'] });
+  for (const name of ['full-tests-extra', 'deploy-gate-extra', 'uts-migrations-extra']) {
+    const verdict = observe({
+      inventory,
+      jobs: [
+        job('format-check', 'success', [['Format check']]),
+        job(name, null, [], { status: 'queued' }),
+      ],
+    });
+    assert.equal(verdict.verdict, 'inconclusive', name);
+  }
+});
+
+test('a passed retry without the recovered label does not clear a failure', () => {
+  nextJobId = 3775;
+  const web = job('web-test (1/1)');
+  const verdict = observe({
+    inventory: miniInventory({ web: ['web-shard-1'] }),
+    jobs: [web],
+    logs: {
+      [web.id]: {
+        available: true,
+        text: webLog(1, {
+          rows: [
+            {
+              ...passedFile('apps/web/src/a.test.ts'),
+              status: 'failed',
+              failureFingerprint: 'c'.repeat(64),
+            },
+            { ...passedFile('apps/web/src/a.test.ts'), attempt: 2, recovery: 'none' },
+          ],
+        }),
+      },
+    },
+  });
+  assert.equal(verdict.verdict, 'red');
 });
 
 test('a setup-step failure is inconclusive for the review-listed step names', () => {
@@ -1569,17 +1671,43 @@ test('pagination fails when the page limit leaves rows unread', async () => {
   );
 });
 
-function spawnFixture() {
+const CONTROL_ROWS = [
+  'changes',
+  'typecheck',
+  'lint',
+  'test',
+  'mobile-full / mobile-changes',
+  'mobile-full / mobile-test-result',
+  'extension-full / changes',
+  'extension-full / e2e-chrome',
+];
+
+test('the spawned fixture carries every control row of the three workflows', () => {
+  assert.deepEqual(
+    [...CONTROL_ROWS].sort(),
+    [
+      ...Object.keys(JOB_EXCLUSIONS).filter(name => name !== 'uts-migrations'),
+      ...Object.keys(MOBILE_JOB_EXCLUSIONS).map(name => `mobile-full / ${name}`),
+      ...Object.keys(EXTENSION_JOB_EXCLUSIONS).map(name => `extension-full / ${name}`),
+    ].sort()
+  );
+});
+
+function spawnFixture({ firewall = 'true' } = {}) {
   const headSha = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
   const tree = execFileSync('git', ['rev-parse', 'HEAD^{tree}'], { encoding: 'utf8' }).trim();
   const candidate = { ...CANDIDATE, headSha, tree };
   const inventory = fullInventory();
-  const qualifiers = { mobileQualifier: 'mobile-full', extensionQualifier: 'extension-full' };
+  const qualifiers = {
+    mobileQualifier: 'mobile-full',
+    extensionQualifier: 'extension-full',
+    firewallConfigured: firewall === 'true',
+  };
   const expectations = expectedJobs(inventory, qualifiers);
   const byJob = new Map();
   for (const expectation of expectations) {
     const display =
-      expectation.jobName === 'vercel-firewall-rules'
+      expectation.identity === 'vercel-firewall-rules'
         ? 'vercel-firewall-rules / verify'
         : expectation.qualifier
           ? `${expectation.qualifier} / ${expectation.jobName}`
@@ -1639,34 +1767,83 @@ function spawnFixture() {
       }
     }
   }
-  jobs.push(job('changes', 'success', [[FULL_SELECTION_STEP]], { head_sha: headSha }));
-  jobs.push(job('test', 'success', [], { head_sha: headSha }));
-  return { headSha, tree, candidate, jobs, logs };
+  for (const name of CONTROL_ROWS) {
+    jobs.push(
+      job(name, 'success', name === 'changes' ? [[FULL_SELECTION_STEP]] : [], {
+        head_sha: headSha,
+      })
+    );
+  }
+  if (firewall === 'false') {
+    jobs.push(job('vercel-firewall-rules', 'skipped', [], { head_sha: headSha }));
+  }
+  jobs.push(job('full-tests', null, [], { head_sha: headSha, status: 'in_progress' }));
+  jobs.push(job('uts-migrations', null, [], { head_sha: headSha, status: 'queued' }));
+  return { headSha, tree, candidate, jobs, logs, run: {} };
 }
 
-function writeSpawnFiles({ headSha, jobs, logs }) {
+const FETCH_STUB = `
+import { readFileSync } from 'node:fs';
+const root = new URL('./', import.meta.url);
+const { jobs } = JSON.parse(readFileSync(new URL('jobs.json', root), 'utf8'));
+const run = JSON.parse(readFileSync(new URL('run.json', root), 'utf8'));
+globalThis.fetch = async (input, options = {}) => {
+  const url = new URL(input);
+  if (url.hostname === 'productionresults.blob.core.windows.net') {
+    if (new Headers(options.headers).has('authorization')) throw new Error('token leaked');
+    return new Response(readFileSync(new URL('logs' + url.pathname + '.log', root)));
+  }
+  if (url.pathname.endsWith('/actions/runs/4242/attempts/1')) return Response.json(run);
+  if (url.pathname.endsWith('/actions/runs/4242/attempts/1/jobs')) {
+    const page = Number(url.searchParams.get('page'));
+    return Response.json({
+      total_count: jobs.length,
+      jobs: jobs.slice((page - 1) * 100, page * 100),
+    });
+  }
+  const log = /\\/actions\\/jobs\\/(\\d+)\\/logs$/.exec(url.pathname);
+  if (!log) throw new Error('unexpected request');
+  return new Response(null, {
+    status: 302,
+    headers: { location: 'https://productionresults.blob.core.windows.net/' + log[1] },
+  });
+};
+`;
+
+function writeSpawnFiles({ headSha, jobs, logs, run }) {
   const dir = mkdtempSync(join(tmpdir(), 'full-verdict-spawn-'));
   const logsDir = join(dir, 'logs');
   mkdirSync(logsDir);
   for (const [id, text] of Object.entries(logs)) writeFileSync(join(logsDir, `${id}.log`), text);
   writeFileSync(join(dir, 'jobs.json'), JSON.stringify({ total_count: jobs.length, jobs }));
+  writeFileSync(join(dir, 'stub.mjs'), FETCH_STUB);
   writeFileSync(
     join(dir, 'run.json'),
     JSON.stringify({
+      id: 4242,
+      run_attempt: 1,
+      status: 'in_progress',
+      conclusion: null,
       head_sha: headSha,
       name: 'CI',
       event: 'push',
       head_branch: 'main',
       run_started_at: CANDIDATE.runStartedAt,
+      ...run,
     })
   );
   return dir;
 }
 
-function spawnCli(dir, tree, extra = []) {
-  return spawnSync(
+function spawnVerdict(dir, { tree, headSha }, mode, { firewall = 'true', extra = [], env } = {}) {
+  const inherited = Object.fromEntries(
+    Object.entries(process.env).filter(([key]) => !/^(GITHUB_|GH_)/.test(key))
+  );
+  const result = spawnSync(
     process.execPath,
     [
+      '--import',
+      join(dir, 'stub.mjs'),
       join(process.cwd(), 'scripts/ci/full-verdict.mjs'),
       '--run-id',
       '4242',
@@ -1675,34 +1852,234 @@ function spawnCli(dir, tree, extra = []) {
       '--tree',
       tree,
       '--mode',
-      'replay',
+      mode,
       '--firewall-configured',
-      'true',
+      firewall,
       '--mobile-qualifier',
       'mobile-full',
       '--extension-qualifier',
       'extension-full',
-      '--jobs-file',
-      join(dir, 'jobs.json'),
-      '--run-file',
-      join(dir, 'run.json'),
-      '--logs-dir',
-      join(dir, 'logs'),
       ...extra,
     ],
-    { encoding: 'utf8', env: { ...process.env, GITHUB_STEP_SUMMARY: join(dir, 'summary.md') } }
+    {
+      encoding: 'utf8',
+      env: {
+        ...inherited,
+        GITHUB_STEP_SUMMARY: join(dir, 'summary.md'),
+        ...(mode === 'enforce'
+          ? {
+              GH_TOKEN: 'stub-token',
+              GITHUB_REPOSITORY: 'Kilo-Org/cloud',
+              GITHUB_RUN_ID: '4242',
+              GITHUB_RUN_ATTEMPT: '1',
+              GITHUB_SHA: headSha,
+            }
+          : {}),
+        ...env,
+      },
+    }
   );
+  const records = result.stdout.split('\n').filter(line => line.startsWith('full-verdict '));
+  assert.equal(records.length, 1, result.stderr);
+  return { ...result, record: JSON.parse(records[0].slice('full-verdict '.length)) };
 }
 
-test('spawned cli exits zero only for complete-green and prints the record otherwise', () => {
+const replayFiles = dir => [
+  '--jobs-file',
+  join(dir, 'jobs.json'),
+  '--run-file',
+  join(dir, 'run.json'),
+  '--logs-dir',
+  join(dir, 'logs'),
+];
+
+function spawnCli(dir, tree, extra = []) {
+  return spawnVerdict(dir, { tree }, 'replay', { extra: [...replayFiles(dir), ...extra] });
+}
+
+function liveVerdict(change = () => {}, options = {}) {
+  const fixture = spawnFixture({ firewall: options.firewall });
+  change(fixture);
+  return spawnVerdict(writeSpawnFiles(fixture), fixture, 'enforce', options);
+}
+const rowNamed = (fixture, name) => fixture.jobs.find(row => row.name === name);
+
+test('a healthy full run of the real inventory is a live complete-green with exit zero', () => {
+  for (const firewall of ['true', 'false']) {
+    const green = liveVerdict(undefined, { firewall });
+    assert.deepEqual(green.record.reasons, []);
+    assert.equal(green.record.verdict, 'complete-green');
+    assert.equal(green.record.mode, 'enforce');
+    assert.equal(green.record.totals.unexpected, 0);
+    assert.equal(green.status, 0, green.stderr);
+  }
+});
+
+test('the extension selection row never proves full selection and its failure is red', () => {
+  const misplaced = liveVerdict(fixture => {
+    const step = rowNamed(fixture, 'changes').steps;
+    rowNamed(fixture, 'changes').steps = [];
+    rowNamed(fixture, 'extension-full / changes').steps = step;
+  });
+  assert.equal(misplaced.record.verdict, 'incomplete');
+  assert.ok(misplaced.record.inventoryProblems.includes('full-selection-unproven'));
+  assert.equal(misplaced.status, 1);
+  const failed = liveVerdict(fixture => {
+    rowNamed(fixture, 'extension-full / changes').conclusion = 'failure';
+  });
+  assert.equal(failed.record.verdict, 'red');
+  assert.equal(failed.status, 1);
+});
+
+test('live enforce rejects every run that is not the checked-out push to main', () => {
+  for (const [run, options, code] of [
+    [{ event: 'merge_group' }, {}, 'run-not-main-push'],
+    [{ head_branch: 'feature' }, {}, 'run-not-main-push'],
+    [{}, { env: { GITHUB_SHA: 'f'.repeat(40) } }, 'environment-mismatch'],
+    [{}, { env: { GITHUB_REPOSITORY: 'Kilo-Org/other' } }, 'environment-mismatch'],
+    [{}, { env: { GITHUB_RUN_ATTEMPT: '2' } }, 'environment-mismatch'],
+  ]) {
+    const result = liveVerdict(fixture => Object.assign(fixture.run, run), options);
+    assert.deepEqual(result.record.reasons, [`error:${code}`]);
+    assert.equal(result.status, 1);
+  }
+});
+
+test('live enforce rejects another commit even when it has the same tree', () => {
+  const objects = mkdtempSync(join(tmpdir(), 'full-verdict-objects-'));
+  const store = execFileSync(
+    'git',
+    ['rev-parse', '--path-format=absolute', '--git-path', 'objects'],
+    { encoding: 'utf8' }
+  ).trim();
+  const objectEnv = { GIT_OBJECT_DIRECTORY: objects, GIT_ALTERNATE_OBJECT_DIRECTORIES: store };
+  const fixture = spawnFixture();
+  const other = execFileSync('git', ['commit-tree', fixture.tree, '-m', 'same tree'], {
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      ...objectEnv,
+      GIT_AUTHOR_NAME: 'fixture',
+      GIT_AUTHOR_EMAIL: 'fixture@example.test',
+      GIT_COMMITTER_NAME: 'fixture',
+      GIT_COMMITTER_EMAIL: 'fixture@example.test',
+    },
+  }).trim();
+  assert.notEqual(other, fixture.headSha);
+  for (const row of fixture.jobs) row.head_sha = other;
+  const moved = { ...fixture, headSha: other };
+  const result = spawnVerdict(writeSpawnFiles(moved), moved, 'enforce', { env: objectEnv });
+  assert.deepEqual(result.record.reasons, ['error:checkout-mismatch']);
+  assert.equal(result.status, 1);
+});
+
+test('replay and live inputs never mix and unknown flags are rejected', () => {
   const fixture = spawnFixture();
   const dir = writeSpawnFiles(fixture);
-  const greenNoFlag = spawnCli(dir, fixture.tree);
-  assert.equal(greenNoFlag.status, 1, greenNoFlag.stderr);
-  assert.match(greenNoFlag.stdout, /"verdict":"complete-green"/);
-  const green = spawnCli(dir, fixture.tree, ['--replay-exit-zero-on-green']);
-  assert.equal(green.status, 0, green.stderr);
-  assert.match(green.stdout, /"verdict":"complete-green"/);
+  for (const [mode, extra, code] of [
+    ['enforce', ['--jobs-file', join(dir, 'jobs.json')], 'mode-mismatch'],
+    ['enforce', ['--run-file', join(dir, 'run.json')], 'mode-mismatch'],
+    ['enforce', ['--logs-dir', join(dir, 'logs')], 'mode-mismatch'],
+    ['replay', [], 'mode-mismatch'],
+    ['enforce', ['--bogus', '1'], 'invalid-arguments'],
+    ['enforce', ['--mobile-qualifer=mobile-full'], 'invalid-arguments'],
+    ['enforce', ['--head-sha', fixture.headSha], 'invalid-arguments'],
+    ['replay', [...replayFiles(dir), '--replay-exit-zero-on-green=true'], 'invalid-arguments'],
+  ]) {
+    const result = spawnVerdict(dir, fixture, mode, { extra });
+    assert.deepEqual(result.record.reasons, [`error:${code}`], extra.join(' '));
+    assert.equal(result.status, 1);
+  }
+});
+
+test('a green verdict whose output cannot be written is not green', () => {
+  for (const options of [
+    { extra: ['--summary-file', '/nonexistent-full-verdict/summary.md'] },
+    { env: { GITHUB_STEP_SUMMARY: '/nonexistent-full-verdict/summary.md' } },
+  ]) {
+    const result = liveVerdict(undefined, options);
+    assert.equal(result.record.verdict, 'inconclusive');
+    assert.deepEqual(result.record.reasons, ['error:output-unwritable']);
+    assert.equal(result.status, 1);
+  }
+});
+
+test('only an enforcing complete-green maps to exit zero', () => {
+  assert.equal(verdictExitCode({ verdict: 'complete-green', mode: 'enforce' }), 0);
+  assert.equal(verdictExitCode({ verdict: 'complete-green', mode: 'replay' }), 1);
+  assert.equal(verdictExitCode({ verdict: 'complete-green' }), 1);
+  for (const verdict of ['red', 'incomplete', 'inconclusive'])
+    assert.equal(verdictExitCode({ verdict, mode: 'enforce' }), 1);
+  assert.equal(verdictExitCode(null), 1);
+});
+
+test('a failed log download is recorded by a fixed code', async () => {
+  nextJobId = 4500;
+  const web = job('web-test (1/1)');
+  const observation = await collectObservation({
+    repo: 'Kilo-Org/cloud',
+    runId: '4242',
+    runAttempt: '1',
+    token: 't',
+    tree: TREE,
+    inventory: miniInventory({ web: ['web-shard-1'] }),
+    scriptCommands: {},
+    mode: 'replay',
+    run: { head_sha: SHA, name: 'CI' },
+    jobs: [web],
+    fetchImpl: async () => {
+      throw new Error('https://user:hunter2@storage.example.test/?sig=abc');
+    },
+  });
+  assert.deepEqual(observation.logs, {
+    [web.id]: { available: false, reason: 'log-download-failed' },
+  });
+  assert.equal('missingObligations' in observation, false);
+  const verdict = reconcileFullRun(observation);
+  assert.ok(!`${formatVerdictRecord(verdict)}${formatVerdictSummary(verdict)}`.includes('hunter2'));
+});
+
+test('job log redirects accept only storage subdomains without credentials or ports', async () => {
+  const follow = location => {
+    const seen = [];
+    return fetchJobLog({
+      repo: 'Kilo-Org/cloud',
+      jobId: 42,
+      token: 'secret-token',
+      fetchImpl: async url => {
+        seen.push(String(url));
+        return seen.length === 1
+          ? new Response(null, { status: 302, headers: { location } })
+          : new Response('log body');
+      },
+    });
+  };
+  for (const host of [
+    'productionresultssa4.blob.core.windows.net',
+    'pipelines.actions.githubusercontent.com',
+  ]) {
+    assert.equal((await follow(`https://${host}/log`)).text, 'log body');
+  }
+  for (const location of [
+    'https://blob.core.windows.net/log',
+    'https://actions.githubusercontent.com/log',
+    'https://evilblob.core.windows.net/log',
+    'https://store.blob.core.windows.net.example.test/log',
+    'https://user@store.blob.core.windows.net/log',
+    'https://:pass@store.blob.core.windows.net/log',
+    'https://store.blob.core.windows.net:8443/log',
+  ]) {
+    await assert.rejects(follow(location), /not allowed/, location);
+  }
+});
+
+test('spawned replay never exits zero and prints the record for every verdict', () => {
+  const fixture = spawnFixture();
+  const dir = writeSpawnFiles(fixture);
+  const green = spawnCli(dir, fixture.tree);
+  assert.equal(green.status, 1, green.stderr);
+  assert.equal(green.record.verdict, 'complete-green');
+  assert.equal(green.record.mode, 'replay');
   const redFixture = spawnFixture();
   const formatJob = redFixture.jobs.find(j => j.name === 'format-check');
   formatJob.conclusion = 'failure';
@@ -1726,6 +2103,8 @@ test('spawned cli exits zero only for complete-green and prints the record other
       fixture.tree,
       '--mode',
       'enforce',
+      '--firewall-configured',
+      'true',
       '--jobs-file',
       join(errorDir, 'missing.json'),
     ],
@@ -1733,6 +2112,7 @@ test('spawned cli exits zero only for complete-green and prints the record other
   );
   assert.equal(errored.status, 1);
   assert.match(errored.stdout, /^full-verdict \{.*"verdict":"inconclusive"/);
+  assert.match(errored.stdout, /"error:mode-mismatch"/);
 });
 
 test('a green job with a final failed record and no failed step is red', () => {
@@ -1829,6 +2209,9 @@ test('record frames, wrapper attempts, execution steps, and one run attempt per 
   assert.equal(dupHeader.verdict, 'inconclusive');
   const dupTrailer = run([...lines, lines.at(-1)].join('\n'));
   assert.equal(dupTrailer.verdict, 'inconclusive');
+  const colored = run([`${lines[0]}\x1b[0m`, ...lines].join('\n'));
+  assert.equal(colored.verdict, 'inconclusive');
+  assert.match(colored.samples.inconclusive.items.join(','), /record-duplicate-frame/);
   const attempt3 = run(
     webLog(1, {
       rows: [

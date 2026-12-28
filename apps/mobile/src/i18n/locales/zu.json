@@ -5076,7 +5076,9 @@
       "largeSandbox": "Isandbox enkulu",
       "earlierActivity": "Umsebenzi wangaphambilini",
       "now": "manje",
-      "loadFailed": "Izindleko ze-Compute azikwazanga ukulayishwa."
+      "loadFailed": "Izindleko ze-Compute azikwazanga ukulayishwa.",
+      "noCharge": "Akukhokhwa lutho",
+      "additionalUncharged": "I-compute eyengeziwe isebenze ngaphandle kwenkokhelo."
     },
     "preview": {
       "title": "Vula ukubuka kuqala",

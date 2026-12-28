@@ -5264,7 +5264,9 @@
       "largeSandbox": "Duża piaskownica",
       "earlierActivity": "Wcześniejsza aktywność",
       "now": "teraz",
-      "loadFailed": "Nie udało się wczytać opłat za moc obliczeniową."
+      "loadFailed": "Nie udało się wczytać opłat za moc obliczeniową.",
+      "noCharge": "Brak opłat",
+      "additionalUncharged": "Dodatkowa moc obliczeniowa została wykorzystana bez opłat."
     },
     "preview": {
       "title": "Otwórz podgląd",

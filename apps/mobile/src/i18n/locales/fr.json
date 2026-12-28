@@ -5170,7 +5170,9 @@
       "largeSandbox": "Grand bac à sable",
       "earlierActivity": "Activité antérieure",
       "now": "maintenant",
-      "loadFailed": "Impossible de charger les frais de Compute."
+      "loadFailed": "Impossible de charger les frais de Compute.",
+      "noCharge": "Aucun frais",
+      "additionalUncharged": "Des ressources Compute supplémentaires ont été exécutées sans frais."
     },
     "preview": {
       "title": "Ouvrir l'aperçu",

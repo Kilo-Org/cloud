@@ -5076,7 +5076,9 @@
       "largeSandbox": "Үлкен құмсәт",
       "earlierActivity": "Бұрынғы белсенділік",
       "now": "қазір",
-      "loadFailed": "Compute төлемдерін жүктеу мүмкін болмады."
+      "loadFailed": "Compute төлемдерін жүктеу мүмкін болмады.",
+      "noCharge": "Ақы алынбайды",
+      "additionalUncharged": "Қосымша Compute ақысыз іске қосылды."
     },
     "preview": {
       "title": "Алдын ала қарауды ашу",

@@ -4989,7 +4989,9 @@
       "largeSandbox": "Sandbox ធំ",
       "earlierActivity": "សកម្មភាពមុនៗ",
       "now": "ឥឡូវនេះ",
-      "loadFailed": "មិនអាចផ្ទុកថ្លៃ Compute បានទេ។"
+      "loadFailed": "មិនអាចផ្ទុកថ្លៃ Compute បានទេ។",
+      "noCharge": "មិនគិតថ្លៃ",
+      "additionalUncharged": "Compute បន្ថែមបានដំណើរការដោយមិនគិតថ្លៃ។"
     },
     "preview": {
       "title": "បើកការមើលជាមុន",

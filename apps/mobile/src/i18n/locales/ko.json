@@ -4987,7 +4987,9 @@
       "largeSandbox": "대형 샌드박스",
       "earlierActivity": "이전 활동",
       "now": "현재",
-      "loadFailed": "컴퓨팅 요금을 불러올 수 없습니다."
+      "loadFailed": "컴퓨팅 요금을 불러올 수 없습니다.",
+      "noCharge": "요금 없음",
+      "additionalUncharged": "추가 컴퓨팅은 요금 없이 실행되었습니다."
     },
     "preview": {
       "title": "미리보기 열기",

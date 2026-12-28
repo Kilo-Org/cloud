@@ -5076,7 +5076,9 @@
       "largeSandbox": "Sandbox cỡ lớn",
       "earlierActivity": "Hoạt động trước đó",
       "now": "hiện tại",
-      "loadFailed": "Không thể tải phí Compute."
+      "loadFailed": "Không thể tải phí Compute.",
+      "noCharge": "Không tính phí",
+      "additionalUncharged": "Compute bổ sung đã chạy không tính phí."
     },
     "preview": {
       "title": "Mở bản xem trước",

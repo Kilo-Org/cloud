@@ -5170,7 +5170,9 @@
       "largeSandbox": "Entorn aïllat gran",
       "earlierActivity": "Activitat anterior",
       "now": "ara",
-      "loadFailed": "No s'han pogut carregar els càrrecs de computació."
+      "loadFailed": "No s'han pogut carregar els càrrecs de computació.",
+      "noCharge": "Sense càrrec",
+      "additionalUncharged": "La computació addicional es va executar sense càrrec."
     },
     "preview": {
       "title": "Obre la previsualització",

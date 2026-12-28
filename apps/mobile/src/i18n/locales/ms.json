@@ -4990,7 +4990,9 @@
       "largeSandbox": "Kotak pasir besar",
       "earlierActivity": "Aktiviti terdahulu",
       "now": "sekarang",
-      "loadFailed": "Caj pengkomputeran tidak dapat dimuatkan."
+      "loadFailed": "Caj pengkomputeran tidak dapat dimuatkan.",
+      "noCharge": "Tiada caj",
+      "additionalUncharged": "Pengkomputeran tambahan berjalan tanpa caj."
     },
     "preview": {
       "title": "Buka pratonton",

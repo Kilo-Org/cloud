@@ -5076,7 +5076,9 @@
       "largeSandbox": "Malaking sandbox",
       "earlierActivity": "Naunang aktibidad",
       "now": "ngayon",
-      "loadFailed": "Hindi ma-load ang mga singil sa Compute."
+      "loadFailed": "Hindi ma-load ang mga singil sa Compute.",
+      "noCharge": "Walang singil",
+      "additionalUncharged": "Tumakbo ang karagdagang compute nang walang singil."
     },
     "preview": {
       "title": "Buksan ang preview",

@@ -5452,7 +5452,9 @@
       "largeSandbox": "Blwch tywod mawr",
       "earlierActivity": "Gweithgarwch cynharach",
       "now": "nawr",
-      "loadFailed": "Nid oedd modd llwytho'r taliadau cyfrifiadura."
+      "loadFailed": "Nid oedd modd llwytho'r taliadau cyfrifiadura.",
+      "noCharge": "Dim tâl",
+      "additionalUncharged": "Rhedodd cyfrifiadura ychwanegol heb dâl."
     },
     "preview": {
       "title": "Agor rhagolwg",

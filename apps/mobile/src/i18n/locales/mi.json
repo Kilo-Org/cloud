@@ -5076,7 +5076,9 @@
       "largeSandbox": "Sandbox nui",
       "earlierActivity": "Ngā mahi o mua",
       "now": "ināianei",
-      "loadFailed": "Kāore i taea te uta i ngā utu tātaitanga."
+      "loadFailed": "Kāore i taea te uta i ngā utu tātaitanga.",
+      "noCharge": "Kāore he utu",
+      "additionalUncharged": "I rere tātaitanga anō i runga i te kore utu."
     },
     "preview": {
       "title": "Whakatuwhera arokite",

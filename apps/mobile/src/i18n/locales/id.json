@@ -4992,7 +4992,9 @@
       "largeSandbox": "Sandbox besar",
       "earlierActivity": "Aktivitas sebelumnya",
       "now": "sekarang",
-      "loadFailed": "Biaya compute gagal dimuat."
+      "loadFailed": "Biaya compute gagal dimuat.",
+      "noCharge": "Tanpa biaya",
+      "additionalUncharged": "Compute tambahan berjalan tanpa biaya."
     },
     "preview": {
       "title": "Buka pratinjau",

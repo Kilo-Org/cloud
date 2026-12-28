@@ -5358,7 +5358,9 @@
       "largeSandbox": "Bosca gainimh mór",
       "earlierActivity": "Gníomhaíocht níos luaithe",
       "now": "anois",
-      "loadFailed": "Níorbh fhéidir na táillí ríomhaireachta a lódáil."
+      "loadFailed": "Níorbh fhéidir na táillí ríomhaireachta a lódáil.",
+      "noCharge": "Gan táille",
+      "additionalUncharged": "Rinneadh ríomhaireacht bhreise gan táille."
     },
     "preview": {
       "title": "Oscail réamhamharc",

@@ -9,6 +9,53 @@ const CAPACITY_POLL_INTERVAL_MS = 50;
 const IDLE_POLL_INTERVAL_MS = 250;
 const HEARTBEAT_INTERVAL_MS = 15_000;
 
+// Closed vocabularies for attribution on the termination diagnostic. Raw backend
+// messages, stacks, and arbitrary names or codes are never logged.
+const READ_FAILURE_CODES = new Set([
+  'not_ready',
+  'unavailable',
+  'not_found',
+  'protocol_error',
+  'busy',
+  'timeout',
+  'operation_outcome_unknown',
+  'wrapper_upgrade_required',
+]);
+const STANDARD_ERROR_NAMES = new Set([
+  'Error',
+  'EvalError',
+  'RangeError',
+  'ReferenceError',
+  'SyntaxError',
+  'TypeError',
+  'URIError',
+  'AggregateError',
+  'AbortError',
+  'TimeoutError',
+  'DOMException',
+]);
+
+function boundedReadErrorName(error: unknown): string {
+  if (!(error instanceof Error)) return 'unknown';
+  return STANDARD_ERROR_NAMES.has(error.name) ? error.name : 'unknown';
+}
+
+function boundedReadErrorCode(error: unknown): string {
+  const code =
+    typeof error === 'object' && error !== null ? (error as { code?: unknown }).code : undefined;
+  return typeof code === 'string' && READ_FAILURE_CODES.has(code) ? code : 'unknown';
+}
+
+class StreamReadFailure extends Error {
+  readonly fields: Record<string, string>;
+
+  constructor(fields: Record<string, string>) {
+    super('Process output unavailable');
+    this.name = 'StreamReadFailure';
+    this.fields = fields;
+  }
+}
+
 type LimitedResult<T> =
   | { kind: 'value'; value: T }
   | { kind: 'error'; error: unknown }
@@ -178,6 +225,9 @@ export function streamExec(
             remainingMs > 0 ? Math.min(OUTPUT_READ_TIMEOUT_MS, remainingMs) : OUTPUT_READ_TIMEOUT_MS
           );
           if (cancelled || read.kind === 'cancelled') return null;
+          if (read.kind === 'error') {
+            throw new StreamReadFailure({ errorName: boundedReadErrorName(read.error) });
+          }
           if (read.kind === 'timeout' && Date.now() >= auth.previewCredential.exp * 1000) {
             if (!(await authorized())) return null;
             throw new Error('Process output unavailable');
@@ -185,7 +235,9 @@ export function streamExec(
           if (read.kind !== 'value') throw new Error('Process output unavailable');
           if (!(await authorized())) return null;
           const output = read.value;
-          if (!output.ok) throw new Error('Process output unavailable');
+          if (!output.ok) {
+            throw new StreamReadFailure({ errorCode: boundedReadErrorCode(output.error) });
+          }
           const previous = from;
           for (const chunk of output.chunks) {
             if (chunk.seq < from) continue;
@@ -232,10 +284,14 @@ export function streamExec(
           if (page.progressed) continue;
           await sleep(IDLE_POLL_INTERVAL_MS);
         }
-      } catch {
+      } catch (error) {
         logControlDiagnostic(
           'cloud_agent_sandbox_v1_stream_terminated',
-          { route: 'exec', reason: 'stream_unavailable' },
+          {
+            route: 'exec',
+            reason: 'stream_unavailable',
+            ...(error instanceof StreamReadFailure ? error.fields : {}),
+          },
           'warn'
         );
         send({ type: 'exit', exitCode: null, error: 'stream_unavailable' });

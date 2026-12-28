@@ -16,6 +16,7 @@ import {
   userErasure,
 } from '../db/tenant-sqlite-schema';
 import type { Env } from '../env';
+import type { TraceContext } from '../trace';
 import {
   LIMITS,
   createdSessionListInputSchema,
@@ -234,7 +235,7 @@ export class SessionSyncTenantDO extends DurableObject<Env> {
     return ok(null);
   }
 
-  async listCreatedSessions(input: unknown) {
+  async listCreatedSessions(input: unknown, _traceContext?: TraceContext) {
     const parsed = createdSessionListInputSchema.safeParse(input);
     if (!parsed.success) return fail('invalid_request', 'Invalid session list page');
     if (this.db.select().from(userErasure).get()) {

@@ -37,7 +37,12 @@ import {
   mintTicket,
 } from './ticket';
 import { phase } from '../metrics';
-import { parseTraceContext, sanitizeTraceRequest, traceLogFields } from '../trace';
+import {
+  parseTraceContext,
+  sanitizeTraceRequest,
+  traceLogFields,
+  type TraceContext,
+} from '../trace';
 import { honoExecutionCtx } from '@kilocode/worker-utils/sts-sender';
 
 type C = Context<{ Bindings: Env }>;
@@ -64,17 +69,20 @@ async function body(c: C, max: number): Promise<unknown> {
 async function authorizeSession(
   env: Env,
   auth: Principal,
-  sessionID: string
+  sessionID: string,
+  traceContext?: TraceContext
 ): Promise<Response | undefined> {
   const allowed = await phase(
     env,
     'authorizeLive',
     'rpc',
-    async () =>
-      await getSessionSyncDOStub(env, { tenant: auth.tenant, sessionID }).authorizeLive({
-        principal: auth,
-        sessionID,
-      }),
+    async () => {
+      const stub = getSessionSyncDOStub(env, { tenant: auth.tenant, sessionID });
+      const input = { principal: auth, sessionID };
+      return traceContext
+        ? await stub.authorizeLive(input, traceContext)
+        : await stub.authorizeLive(input);
+    },
     auth.tenant.type
   );
   if (!allowed.ok) return failureResponse(allowed.error);
@@ -85,8 +93,9 @@ async function sessionAuth(c: C) {
   if (auth instanceof Response) return auth;
   const id = sessionIDSchema.safeParse(c.req.param('id'));
   if (!id.success) return error('invalid_request', 'Invalid session ID');
-  const denied = await authorizeSession(c.env, auth.principal, id.data);
-  return denied ?? { ...auth, sessionID: id.data };
+  const traceContext = parseTraceContext(c.req.raw.headers);
+  const denied = await authorizeSession(c.env, auth.principal, id.data, traceContext);
+  return denied ?? { ...auth, sessionID: id.data, traceContext };
 }
 
 live.post('/sessions/:id/live-ticket', async c => {
@@ -110,6 +119,7 @@ live.post('/sessions/:id/live-ticket', async c => {
 });
 
 live.get('/sessions/:id/live', async c => {
+  const traceContext = parseTraceContext(c.req.raw.headers);
   const authorized = await authorizeSocketTicket(c.req.raw, c.env, {
     audience: 'session-relay',
     invalidMessage: 'A valid session ticket is required',
@@ -125,7 +135,8 @@ live.get('/sessions/:id/live', async c => {
       authorizeSession(
         c.env,
         { userID: ticket.userID, tenant: ticket.tenant },
-        ticket.sessionID as string
+        ticket.sessionID as string,
+        traceContext
       ),
     ctx: honoExecutionCtx(c),
   });
@@ -155,10 +166,9 @@ live.post('/sessions/:id/commands', async c => {
     auth.sessionID,
     honoExecutionCtx(c)
   );
-  return getRelayStub(c.env, auth.principal.tenant, auth.sessionID).command({
-    ticket,
-    command,
-  });
+  const stub = getRelayStub(c.env, auth.principal.tenant, auth.sessionID);
+  const input = { ticket, command };
+  return auth.traceContext ? stub.command(input, auth.traceContext) : stub.command(input);
 });
 
 live.get('/sessions/:id/commands/:commandID', async c => {
@@ -173,10 +183,11 @@ live.get('/sessions/:id/commands/:commandID', async c => {
     auth.sessionID,
     honoExecutionCtx(c)
   );
-  return getRelayStub(c.env, auth.principal.tenant, auth.sessionID).commandStatus({
-    ticket,
-    commandID: commandID.data,
-  });
+  const stub = getRelayStub(c.env, auth.principal.tenant, auth.sessionID);
+  const input = { ticket, commandID: commandID.data };
+  return auth.traceContext
+    ? stub.commandStatus(input, auth.traceContext)
+    : stub.commandStatus(input);
 });
 
 live.post('/presence/ticket', async c => {
@@ -256,6 +267,7 @@ live.get('/presence', async c => {
 });
 
 live.post('/presence/instances/:instanceID/commands', async c => {
+  const traceContext = parseTraceContext(c.req.raw.headers);
   const auth = await liveAuth(c);
   if (auth instanceof Response) return auth;
   const instanceID = liveInstanceIDSchema.safeParse(c.req.param('instanceID'));
@@ -286,11 +298,14 @@ live.post('/presence/instances/:instanceID/commands', async c => {
       c.env,
       'presenceCommand',
       'rpc',
-      () =>
-        getPresenceStub(c.env, auth.principal.userID).command({
+      () => {
+        const stub = getPresenceStub(c.env, auth.principal.userID);
+        const input = {
           ticket,
           command: { ...parsed.data, channel: 'commands', instanceID: instanceID.data },
-        }),
+        };
+        return traceContext ? stub.command(input, traceContext) : stub.command(input);
+      },
       auth.principal.tenant.type
     );
   } catch (err) {
@@ -302,7 +317,7 @@ live.post('/presence/instances/:instanceID/commands', async c => {
       cause: failureCause(err),
       errorClass: err instanceof Error ? err.name : typeof err,
       retryable: isRetryableDurableObjectFailure(err),
-      ...traceLogFields(parseTraceContext(c.req.raw.headers)),
+      ...traceLogFields(traceContext),
     });
     return json(
       {
@@ -338,13 +353,19 @@ live.get('/sessions', async c => {
       return error('invalid_request', 'Invalid session cursor');
     }
   }
+  const traceContext = parseTraceContext(c.req.raw.headers);
+  const listInput = {
+    tenant: auth.tenant,
+    limit: limit.data,
+    before,
+  };
+  const tenantStub = getTenantStub(c.env, { type: 'user', id: auth.userID });
+  const presenceStub = getPresenceStub(c.env, auth.userID);
   const [listed, presence] = await Promise.allSettled([
-    getTenantStub(c.env, { type: 'user', id: auth.userID }).listCreatedSessions({
-      tenant: auth.tenant,
-      limit: limit.data,
-      before,
-    }),
-    getPresenceStub(c.env, auth.userID).list(auth.tenant),
+    traceContext
+      ? tenantStub.listCreatedSessions(listInput, traceContext)
+      : tenantStub.listCreatedSessions(listInput),
+    traceContext ? presenceStub.list(auth.tenant, traceContext) : presenceStub.list(auth.tenant),
   ]);
   if (listed.status === 'rejected') throw listed.reason;
   const result = listed.value;

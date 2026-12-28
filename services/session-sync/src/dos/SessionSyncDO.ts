@@ -21,6 +21,7 @@ import { z } from 'zod';
 
 import migrations from '../../drizzle/migrations';
 import type { Env } from '../env';
+import type { TraceContext } from '../trace';
 import { DataRateLimit } from '../data-rate-limit';
 import { blobs as blobRows, session as sessionTable } from '../db/sqlite-schema';
 import { toHex } from '../hex';
@@ -600,7 +601,10 @@ export class SessionSyncDO extends DurableObject<Env> {
   }
 
   /** Live tickets can only be minted for a non-deleted, owner-authorized session. */
-  async authorizeLive(input: unknown): Promise<Result<{ role: 'owner' }>> {
+  async authorizeLive(
+    input: unknown,
+    _traceContext?: TraceContext
+  ): Promise<Result<{ role: 'owner' }>> {
     const parsed = parse(stateInput, input);
     if (!parsed.ok) return parsed;
     const { principal, sessionID } = parsed.value;

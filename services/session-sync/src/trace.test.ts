@@ -269,6 +269,299 @@ describe('trace propagation across Worker boundaries', () => {
   });
 });
 
+describe('trace propagation across live Durable Object RPC hops', () => {
+  const cases: Array<{
+    label: string;
+    headers: Record<string, string>;
+    expected: { traceparent: string; tracestate?: string; traceId: string } | undefined;
+  }> = [
+    {
+      label: 'valid traceparent and tracestate',
+      headers: { traceparent: VALID_TRACEPARENT, tracestate: VALID_TRACESTATE },
+      expected: { traceparent: VALID_TRACEPARENT, tracestate: VALID_TRACESTATE, traceId: TRACE_ID },
+    },
+    {
+      label: 'valid traceparent with malformed tracestate',
+      headers: { traceparent: VALID_TRACEPARENT, tracestate: '\x7f' },
+      expected: { traceparent: VALID_TRACEPARENT, traceId: TRACE_ID },
+    },
+    {
+      label: 'malformed traceparent with valid tracestate',
+      headers: { traceparent: MALFORMED_TRACEPARENT, tracestate: VALID_TRACESTATE },
+      expected: undefined,
+    },
+    {
+      label: 'untraced request',
+      headers: {},
+      expected: undefined,
+    },
+  ];
+
+  function expectForwardedTrace(
+    calls: unknown[][],
+    expected: { traceparent: string; tracestate?: string; traceId: string } | undefined
+  ) {
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toEqual([expect.any(Object), ...(expected === undefined ? [] : [expected])]);
+  }
+
+  it('forwards trace context from command submission to authorizeLive and relay.command', async () => {
+    for (const testCase of cases) {
+      const principal = personal(`trace-rpc-command-${crypto.randomUUID()}`);
+      const authorize: unknown[][] = [];
+      const command: unknown[][] = [];
+      const env = {
+        ...testEnv,
+        SESSION_SYNC_DO: {
+          idFromName: testEnv.SESSION_SYNC_DO.idFromName.bind(testEnv.SESSION_SYNC_DO),
+          get: () => ({
+            authorizeLive: async (...args: unknown[]) => {
+              authorize.push(args);
+              return { ok: true, value: { role: 'owner' } };
+            },
+          }),
+        } as unknown as Env['SESSION_SYNC_DO'],
+        SESSION_RELAY_DO: {
+          idFromName: testEnv.SESSION_RELAY_DO.idFromName.bind(testEnv.SESSION_RELAY_DO),
+          get: () => ({
+            command: async (...args: unknown[]) => {
+              command.push(args);
+              return Response.json({ commandID: 'command', status: 'accepted' });
+            },
+          }),
+        } as unknown as Env['SESSION_RELAY_DO'],
+      };
+      const response = await app.fetch(
+        new Request(`https://session-sync.test/v1/sessions/${newSessionID()}/commands`, {
+          method: 'POST',
+          headers: {
+            authorization: `Bearer ${await grant(principal)}`,
+            'content-type': 'application/json',
+            ...testCase.headers,
+          },
+          body: JSON.stringify({ type: 'create_session', commandID: crypto.randomUUID() }),
+        }),
+        env
+      );
+      expect(response.status, testCase.label).toBe(200);
+      expectForwardedTrace(authorize, testCase.expected);
+      expectForwardedTrace(command, testCase.expected);
+    }
+  });
+
+  it('forwards trace context from command status to authorizeLive and relay.commandStatus', async () => {
+    for (const testCase of cases) {
+      const principal = personal(`trace-rpc-status-${crypto.randomUUID()}`);
+      const authorize: unknown[][] = [];
+      const commandStatus: unknown[][] = [];
+      const env = {
+        ...testEnv,
+        SESSION_SYNC_DO: {
+          idFromName: testEnv.SESSION_SYNC_DO.idFromName.bind(testEnv.SESSION_SYNC_DO),
+          get: () => ({
+            authorizeLive: async (...args: unknown[]) => {
+              authorize.push(args);
+              return { ok: true, value: { role: 'owner' } };
+            },
+          }),
+        } as unknown as Env['SESSION_SYNC_DO'],
+        SESSION_RELAY_DO: {
+          idFromName: testEnv.SESSION_RELAY_DO.idFromName.bind(testEnv.SESSION_RELAY_DO),
+          get: () => ({
+            commandStatus: async (...args: unknown[]) => {
+              commandStatus.push(args);
+              return Response.json({ commandID: 'command', status: 'accepted' });
+            },
+          }),
+        } as unknown as Env['SESSION_RELAY_DO'],
+      };
+      const response = await app.fetch(
+        new Request(
+          `https://session-sync.test/v1/sessions/${newSessionID()}/commands/${crypto.randomUUID()}`,
+          {
+            headers: {
+              authorization: `Bearer ${await grant(principal)}`,
+              ...testCase.headers,
+            },
+          }
+        ),
+        env
+      );
+      expect(response.status, testCase.label).toBe(200);
+      expectForwardedTrace(authorize, testCase.expected);
+      expectForwardedTrace(commandStatus, testCase.expected);
+    }
+  });
+
+  it('forwards trace context from the live socket route to authorizeLive', async () => {
+    for (const testCase of cases) {
+      const principal = personal(`trace-rpc-live-${crypto.randomUUID()}`);
+      const sessionID = newSessionID();
+      const { ticket } = await mintTicket(
+        new Request('https://session-sync.test/ticket', {
+          headers: { authorization: `Bearer ${await grant(principal)}` },
+        }),
+        testEnv,
+        principal,
+        'session-relay',
+        'viewer',
+        sessionID
+      );
+      const authorize: unknown[][] = [];
+      const env = {
+        ...testEnv,
+        SESSION_SYNC_DO: {
+          idFromName: testEnv.SESSION_SYNC_DO.idFromName.bind(testEnv.SESSION_SYNC_DO),
+          get: () => ({
+            authorizeLive: async (...args: unknown[]) => {
+              authorize.push(args);
+              return { ok: true, value: { role: 'owner' } };
+            },
+          }),
+        } as unknown as Env['SESSION_SYNC_DO'],
+        SESSION_RELAY_DO: {
+          idFromName: testEnv.SESSION_RELAY_DO.idFromName.bind(testEnv.SESSION_RELAY_DO),
+          get: () => ({ fetch: async () => new Response('ok') }),
+        } as unknown as Env['SESSION_RELAY_DO'],
+      };
+      const response = await app.fetch(
+        new Request(`https://session-sync.test/v1/sessions/${sessionID}/live`, {
+          headers: {
+            upgrade: 'websocket',
+            authorization: `Bearer ${ticket}`,
+            ...testCase.headers,
+          },
+        }),
+        env
+      );
+      expect(response.status, testCase.label).toBe(200);
+      expectForwardedTrace(authorize, testCase.expected);
+    }
+  });
+
+  it('forwards trace context from presence commands to presence.command', async () => {
+    for (const testCase of cases) {
+      const principal = personal(`trace-rpc-presence-${crypto.randomUUID()}`);
+      const command: unknown[][] = [];
+      const env = {
+        ...testEnv,
+        SESSION_PRESENCE_DO: {
+          idFromName: testEnv.SESSION_PRESENCE_DO.idFromName.bind(testEnv.SESSION_PRESENCE_DO),
+          get: () => ({
+            command: async (...args: unknown[]) => {
+              command.push(args);
+              return Response.json({ commandID: 'command', status: 'accepted' });
+            },
+          }),
+        } as unknown as Env['SESSION_PRESENCE_DO'],
+      };
+      const response = await app.fetch(
+        new Request('https://session-sync.test/v1/presence/instances/host/commands', {
+          method: 'POST',
+          headers: {
+            authorization: `Bearer ${await grant(principal)}`,
+            'content-type': 'application/json',
+            ...testCase.headers,
+          },
+          body: JSON.stringify({ type: 'create_session', commandID: crypto.randomUUID() }),
+        }),
+        env
+      );
+      expect(response.status, testCase.label).toBe(200);
+      expectForwardedTrace(command, testCase.expected);
+    }
+  });
+
+  it('forwards trace context from session listing to both list RPCs', async () => {
+    for (const testCase of cases) {
+      const principal = personal(`trace-rpc-list-${crypto.randomUUID()}`);
+      const tenantList: unknown[][] = [];
+      const presenceList: unknown[][] = [];
+      const env = {
+        ...testEnv,
+        SESSION_SYNC_TENANT_DO: {
+          idFromName: testEnv.SESSION_SYNC_TENANT_DO.idFromName.bind(
+            testEnv.SESSION_SYNC_TENANT_DO
+          ),
+          get: () => ({
+            listCreatedSessions: async (...args: unknown[]) => {
+              tenantList.push(args);
+              return { ok: true, value: { items: [], next: null } };
+            },
+          }),
+        } as unknown as Env['SESSION_SYNC_TENANT_DO'],
+        SESSION_PRESENCE_DO: {
+          idFromName: testEnv.SESSION_PRESENCE_DO.idFromName.bind(testEnv.SESSION_PRESENCE_DO),
+          get: () => ({
+            list: async (...args: unknown[]) => {
+              presenceList.push(args);
+              return [];
+            },
+          }),
+        } as unknown as Env['SESSION_PRESENCE_DO'],
+      };
+      const response = await app.fetch(
+        new Request('https://session-sync.test/v1/sessions', {
+          headers: {
+            authorization: `Bearer ${await grant(principal)}`,
+            ...testCase.headers,
+          },
+        }),
+        env
+      );
+      expect(response.status, testCase.label).toBe(200);
+      expectForwardedTrace(tenantList, testCase.expected);
+      expectForwardedTrace(presenceList, testCase.expected);
+    }
+  });
+
+  it('round-trips traced live and presence requests through real Durable Object bindings', async () => {
+    const principal = personal(`trace-rpc-real-${crypto.randomUUID()}`);
+    const api = client(principal);
+    const sessionID = newSessionID();
+    expect((await api.register(sessionID, crypto.randomUUID())).status).toBe(201);
+    const headers = {
+      authorization: `Bearer ${await grant(principal)}`,
+      traceparent: VALID_TRACEPARENT,
+      tracestate: VALID_TRACESTATE,
+    };
+
+    const listed = await app.fetch(
+      new Request('https://session-sync.test/v1/sessions', { headers }),
+      testEnv
+    );
+    expect(listed.status).toBe(200);
+
+    const presence = await app.fetch(
+      new Request('https://session-sync.test/v1/presence/instances/offline-host/commands', {
+        method: 'POST',
+        headers: { ...headers, 'content-type': 'application/json' },
+        body: JSON.stringify({ type: 'create_session', commandID: crypto.randomUUID() }),
+      }),
+      testEnv
+    );
+    expect(presence.status).toBe(409);
+
+    const commandID = crypto.randomUUID();
+    const command = await app.fetch(
+      new Request(`https://session-sync.test/v1/sessions/${sessionID}/commands`, {
+        method: 'POST',
+        headers: { ...headers, 'content-type': 'application/json' },
+        body: JSON.stringify({ channel: 'commands', type: 'create_session', commandID }),
+      }),
+      testEnv
+    );
+    expect(command.status).toBe(200);
+    const status = await app.fetch(
+      new Request(`https://session-sync.test/v1/sessions/${sessionID}/commands/${commandID}`, {
+        headers,
+      }),
+      testEnv
+    );
+    expect(status.status).toBe(200);
+  });
+});
+
 describe('trace metric cardinality', () => {
   it('keeps trace ids out of Analytics Engine indexes and blobs', async () => {
     const writeDataPoint = vi.fn();

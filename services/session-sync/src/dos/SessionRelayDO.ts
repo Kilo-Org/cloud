@@ -7,6 +7,7 @@ import { z } from 'zod';
 import migrations from '../../drizzle-relay/migrations';
 import { relayCommands, relayRates, relayState, relayWatches } from '../db/relay-sqlite-schema';
 import type { Env } from '../env';
+import type { TraceContext } from '../trace';
 import { encodeLiveEnvelope } from '@kilocode/session-ingest-contracts';
 import { withTimeout } from '@kilocode/worker-utils';
 import { commandFrame } from '../live/command-frame';
@@ -284,7 +285,10 @@ export class SessionRelayDO extends DurableObject<Env> {
     }
   }
 
-  async command(input: { ticket: string; command: unknown }): Promise<Response> {
+  async command(
+    input: { ticket: string; command: unknown },
+    _traceContext?: TraceContext
+  ): Promise<Response> {
     const ticket = await this.authorize(input.ticket, 'command');
     if (this.purged || !ticket || ticket.role !== 'controller')
       return error(403, 'forbidden', 'A controller ticket is required');
@@ -297,7 +301,10 @@ export class SessionRelayDO extends DurableObject<Env> {
     return Response.json(outcome.body);
   }
 
-  async commandStatus(input: { ticket: string; commandID: string }): Promise<Response> {
+  async commandStatus(
+    input: { ticket: string; commandID: string },
+    _traceContext?: TraceContext
+  ): Promise<Response> {
     const ticket = await this.authorize(input.ticket, 'command');
     if (this.purged || !ticket || ticket.role === 'runner')
       return error(403, 'forbidden', 'A viewer or controller ticket is required');

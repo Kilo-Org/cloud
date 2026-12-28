@@ -14,6 +14,7 @@ import {
 } from '../db/presence-sqlite-schema';
 import { encodeLiveEnvelope } from '@kilocode/session-ingest-contracts';
 import type { Env } from '../env';
+import type { TraceContext } from '../trace';
 import { closeWebSocketQuietly as closeSocketQuietly } from '@kilocode/worker-utils/websocket-close';
 import {
   LIVE_LIMITS,
@@ -711,7 +712,10 @@ export class SessionPresenceDO extends DurableObject<Env> {
     });
   }
 
-  async command(input: { ticket: string; command: unknown }): Promise<Response> {
+  async command(
+    input: { ticket: string; command: unknown },
+    _traceContext?: TraceContext
+  ): Promise<Response> {
     const ticket = await verifyTicket(
       input.ticket,
       this.env,
@@ -1103,7 +1107,7 @@ export class SessionPresenceDO extends DurableObject<Env> {
     await phase(this.env, 'relayWatch', 'schedule', () => this.schedule(), tenant.type);
   }
 
-  async list(tenant?: Tenant): Promise<Instance[]> {
+  async list(tenant?: Tenant, _traceContext?: TraceContext): Promise<Instance[]> {
     await this.sweep();
     return this.instances(tenant);
   }

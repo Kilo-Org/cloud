@@ -22,6 +22,9 @@ export const ADMIN_ONLY_TRPC_PROCEDURES = [
 const GUARDED_MCP_TARGETS: Record<string, true> = {
   ...Object.fromEntries(ADMIN_ONLY_TRPC_PROCEDURES.map(name => [name, true] as const)),
   'stepUp.getStatus': true,
+  // Organization and personal audit-log exports disclose full account history.
+  'organizations.securityAuditLog.export': true,
+  'securityAuditLog.export': true,
   // Credentials usable outside the delegated call, and account-wide credential changes.
   // Legacy/native callers keep their existing paths.
   'activeSessions.createWebTicket': true,

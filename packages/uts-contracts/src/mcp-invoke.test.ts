@@ -187,6 +187,8 @@ describe('MCP invoke tenant binding', () => {
       'user.registerPushToken',
       'user.unregisterPushToken',
       'moderation.acceptTerms',
+      'organizations.securityAuditLog.export',
+      'securityAuditLog.export',
       'userExports.request',
       'userExports.requestOrganization',
       'userExports.createDownload',
@@ -221,7 +223,15 @@ describe('MCP invoke tenant binding', () => {
       expect(isGuardedMcpTarget(path)).toBe(true);
     });
 
-    it.each(['user.getMe', 'codeReviews.get'])('leaves %s unguarded', path => {
+    it.each([
+      'user.getMe',
+      'codeReviews.get',
+      'organizations.securityAuditLog.list',
+      'organizations.securityAuditLog.getSummary',
+      'organizations.securityAuditLog.getActionTypes',
+      'securityAuditLog.list',
+      'organizations.auditLogs.list',
+    ])('leaves %s unguarded', path => {
       expect(isGuardedMcpTarget(path)).toBe(false);
     });
 

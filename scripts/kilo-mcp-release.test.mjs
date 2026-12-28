@@ -469,7 +469,7 @@ test('the release jobs run on Blacksmith and use the pinned checkout', () => {
     ['prepare', 1],
     // Candidate, STS action, and the trusted deploy-gate side checkout.
     ['tag', 3],
-    ['publish', 2],
+    ['publish', 3],
   ]) {
     assert.equal(jobs[name]['runs-on'], 'blacksmith-2vcpu-ubuntu-2404');
     assert.deepEqual(

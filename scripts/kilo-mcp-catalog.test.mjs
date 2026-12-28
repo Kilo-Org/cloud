@@ -474,8 +474,8 @@ function webTestFilterPaths() {
 function validate(workflow) {
   assert.deepEqual(
     Object.keys(workflow.jobs),
-    [detectJobName, prJobName, prResultJobName, prepareJobName, mergeJobName, stsIndexJobName],
-    'exactly the fast detection job, the PR jobs, preparation, merge job and the index job'
+    [detectJobName, prJobName, prResultJobName, prepareJobName, mergeJobName, 'catalog-index-admission', stsIndexJobName],
+    'exactly the fast detection job, the PR jobs, preparation, merge job, index admission and the index job'
   );
   const detect = workflow.jobs[detectJobName];
   const pr = workflow.jobs[prJobName];
@@ -856,14 +856,14 @@ function validate(workflow) {
   const indexJob = workflow.jobs[stsIndexJobName];
   // Needing the merge job means a failed drift check (or dump) skips the upsert, so the index
   // never takes a catalog the Worker bundle does not carry.
-  assert.equal(
+  assert.deepEqual(
     indexJob.needs,
-    mergeJobName,
+    [mergeJobName, 'catalog-index-admission'],
     `${stsIndexJobName} runs only after the merge job passed`
   );
   assert.equal(
     indexJob.if,
-    "needs.catalog-merge.outputs.catalog == 'true'",
+    "!cancelled() && needs.catalog-merge.result == 'success' && needs.catalog-merge.outputs.catalog == 'true' && ((needs.catalog-index-admission.result == 'skipped' && vars.CI_DEPLOY_GATE != 'enforce' && vars.CI_DEPLOY_GATE != 'hold') || (needs.catalog-index-admission.result == 'success' && needs.catalog-index-admission.outputs.upsert == 'true'))",
     `${stsIndexJobName} runs on catalog-relevant main pushes`
   );
   const upsert = findStep(

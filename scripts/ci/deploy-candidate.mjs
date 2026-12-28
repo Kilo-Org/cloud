@@ -264,7 +264,14 @@ function decide(request, target) {
     for (const sha of firstParentChain) {
       const decision = decidePosition(groups.get(sha) ?? [], target === null || target === sha);
       if (decision) return decision;
-      if (sha === target || sha === baseline) break;
+      if (sha === target) {
+        const runsAtTarget = groups.get(sha);
+        if (runsAtTarget?.length === 1 && ['queued', 'in_progress'].includes(runsAtTarget[0].status)) {
+          return held('main-run-pending');
+        }
+        break;
+      }
+      if (sha === baseline) break;
     }
     return held('no-admitted-sha-on-main-first-parent-chain');
   } catch (caught) {

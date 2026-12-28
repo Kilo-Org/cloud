@@ -771,15 +771,6 @@ jobs:
           printf '%s\n' "$IDENTITY"
           printf '%s\n' "$IDENTITY" | sed -n 's/^\(ios_build\|android_build\)=/\1=/p' >> "$GITHUB_OUTPUT"
 
-      # Both tag pushes use a kilo-maintainer GitHub App token minted by STS
-      # (POST /v1/ci/github-app-token) with Contents: write and Workflows: write:
-      # GitHub refuses a GITHUB_TOKEN tag push when the tagged commit's
-      # .github/workflows differs from every branch tip, which happens whenever a
-      # workflow change merges while this job runs. The App private key stays in
-      # STS. A token never reaches .git/config or a later step's environment, but
-      # it stays valid until revoked, so the marker step revokes its token before
-      # eas submit runs. That revoked token cannot serve Tag release, so the
-      # release tag push mints a second one after both submissions.
       # Re-admitted immediately before the upload marker and the store
       # submissions, so a red main landing during the build blocks the marker,
       # every submission and the release tag.
@@ -803,6 +794,15 @@ jobs:
           mode: ${{ vars.CI_DEPLOY_GATE }}
           sha: ${{ github.sha }}
 
+      # Both tag pushes use a kilo-maintainer GitHub App token minted by STS
+      # (POST /v1/ci/github-app-token) with Contents: write and Workflows: write:
+      # GitHub refuses a GITHUB_TOKEN tag push when the tagged commit's
+      # .github/workflows differs from every branch tip, which happens whenever a
+      # workflow change merges while this job runs. The App private key stays in
+      # STS. A token never reaches .git/config or a later step's environment, but
+      # it stays valid until revoked, so the marker step revokes its token before
+      # eas submit runs. That revoked token cannot serve Tag release, so the
+      # release tag push mints a second one after both submissions.
       - name: Mint the iOS upload marker token
         id: marker-token
         uses: ./.github/actions/sts-github-app-token

@@ -88,6 +88,20 @@ function admit(sha, runs, extra = {}) {
   return decideAdmission({ mode: 'enforce', sha, evidence: evidence(runs), ...extra });
 }
 
+test('only an unambiguous active exact push can request another catalog check', () => {
+  for (const status of ['queued', 'in_progress']) {
+    const pending = run(C, null, { status });
+    assert.deepEqual(admit(C, [pending]), { kind: 'held', reason: 'main-run-pending' });
+    for (const sha of [C,D]) assert.equal(admit(C, [pending, run(sha, 'failure')]).reason, 'newer-or-equal-main-run-is-red');
+    assert.equal(decideLatestAdmitted({mode:'enforce',evidence:evidence([pending,run(B,'success')])}).sha,B);
+  }
+  for (const runs of [[],[run(C,'cancelled')],[run(C,'cancelled',{jobs:[]})],[run(C,'success',{jobs:[]})],[run(C,null,{status:'waiting'})]]) {
+    const result = admit(C,runs);
+    assert.notEqual(result.kind,'admitted');
+    assert.notEqual(result.reason,'main-run-pending');
+  }
+});
+
 test('mode mapping keeps off, absent and shadow on the legacy path and never admits invalid values', () => {
   assert.equal(deployGateMode(undefined), 'legacy');
   assert.equal(deployGateMode(''), 'legacy');

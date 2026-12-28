@@ -25,9 +25,6 @@ jobs:
   # Scheduled coalesced deploys (unless paused via vars.DEPLOY_RECONCILER_PAUSED)
   # and manual dispatches look up the latest CI-green canonical main push.
   check-changes:
-    permissions:
-      actions: read
-      contents: read
     # Guard: privileged workflow — only the canonical repo may run it.
     if: >-
       github.repository == 'Kilo-Org/cloud' &&

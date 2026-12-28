@@ -260,6 +260,7 @@ jobs:
     steps:
       - name: Classify deploy gate mode
         id: deploy_gate_mode
+        if: inputs.mode == 'apply' && inputs.kind == 'vercel'
         shell: bash
         env:
           CI_DEPLOY_GATE: ${{ vars.CI_DEPLOY_GATE }}

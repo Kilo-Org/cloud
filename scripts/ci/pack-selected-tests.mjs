@@ -39,6 +39,12 @@ const ALWAYS_ISOLATED = new Set([
   'kilo-extension',
 ]);
 
+// Rows whose measured wall time at the packed worker cap exceeds the lane
+// target stay in their own legacy job. Measured at cap 4 on a 16-vCPU
+// merge-pool-shaped host: cloudflare-uts#repo-script 90s (cap 2: 174s).
+// Every other measured heavy row is at most 51s at cap 4.
+export const UNPACKED_CAPPED = new Set(['cloudflare-uts#repo-script']);
+
 // Measured successful command-step durations (seconds) from the broad run.
 export const WEIGHTS = {};
 {
@@ -51,29 +57,29 @@ export const WEIGHTS = {};
   [53, 27, 40, 40, 34, 61, 32, 40, 32, 44, 49, 23].forEach((s, i) =>
     put('cloudflare-uts', `shard-${i + 1}`, s)
   );
-  put('cloudflare-uts', 'repo-script', 80);
-  [54, 88, 63, 21].forEach((s, i) => put('auto-routing-benchmark', `vitest-${i + 1}`, s));
+  put('cloudflare-uts', 'repo-script', 90);
+  [54, 48, 63, 21].forEach((s, i) => put('auto-routing-benchmark', `vitest-${i + 1}`, s));
   put('auto-routing-benchmark', 'deploy', 59);
   [50, 55, 34].forEach((s, i) => put('kilo-chat', `shard-${i + 1}`, s));
   put('cloudflare-session-sync', 'shard-1', 48);
-  put('cloudflare-session-sync', 'shard-2', 80);
+  put('cloudflare-session-sync', 'shard-2', 49);
   put('cloudflare-session-sync', 'scripts', 14);
   for (const [name, s] of Object.entries({
     '@kilocode/db': 35,
     '@kilocode/cloud-agent-profile': 13,
     'event-service': 31,
     'cloudflare-ai-attribution': 5,
-    '@kilocode/worker-utils': 29,
-    'cloudflare-audit-relay': 71,
+    '@kilocode/worker-utils': 12,
+    'cloudflare-audit-relay': 31,
     'kilo-code-review-worker': 39,
     'container-usage-meter': 5,
     'auto-routing': 21,
     'cloudflare-gmail-push': 6,
     'cloudflare-git-token-service': 34,
-    'cloudflare-internal-read-proxy': 85,
+    'cloudflare-internal-read-proxy': 51,
     'kiloclaw-billing': 11,
     'cloudflare-model-eval-ingest': 6,
-    kiloclaw: 36,
+    kiloclaw: 24,
     'cloudflare-o11y': 35,
     notifications: 40,
     'github-app-relay': 24,
@@ -81,7 +87,7 @@ export const WEIGHTS = {};
     'cloudflare-security-auto-analysis': 18,
     'kiloclaw-inbound-email': 4,
     'cloudflare-security-sync': 6,
-    'cloudflare-session-ingest': 63,
+    'cloudflare-session-ingest': 24,
     'cloudflare-models-health-check': 2,
     'cloudflare-scim-sync': 3,
     'cloudflare-usage-ingest': 24,
@@ -252,6 +258,7 @@ export function isPackable(member, ctx = {}) {
   if (member.suite === 'python') return false;
   if (ALWAYS_ISOLATED.has(member.name)) return false;
   if (member.name === 'cloudflare-session-ingest' && ctx.heartbeatResponsible) return false;
+  if (UNPACKED_CAPPED.has(logicalId(member))) return false;
   const suites = SPECIAL_SUITES[member.name];
   if (suites) {
     if (!member.suite || !suites.includes(member.suite)) return false;

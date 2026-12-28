@@ -114,7 +114,11 @@ export function installFiltersFor(names) {
   return filters;
 }
 
-export const PACKED_WORKER_CAP = 2;
+// Measured on a 16-vCPU merge-pool-shaped host: cap 4 halves the heavy rows
+// versus cap 2 (kiloclaw 44s -> 24s, session-ingest 46s -> 24s) while two
+// lanes stay at 8 test workers total, far inside the process budget. Cap 8
+// was rejected: it only rescues one row and saturates the host.
+export const PACKED_WORKER_CAP = 4;
 // Runner command files belong to the executor step, never to a member: a
 // test writing to them could forge step outputs. No legacy workspace test
 // command reads them (the legacy steps run the same test commands, and the

@@ -1,5 +1,6 @@
 import { describe, expect, test } from '@jest/globals';
 import {
+  FILTERED_VALUE,
   MAX_REDACTED_TEXT_LENGTH,
   redactSecretValues,
   scrubSecretRecord,
@@ -518,6 +519,27 @@ describe('redactSecretValues', () => {
     (prefix: string, unit = 'a'): Build =>
     size =>
       prefix + unit.repeat(Math.ceil(size / unit.length));
+  // The exact marker count each transforming case produces at LARGE_SIZE: a
+  // function of how many secret-shaped fragments its builder lays down, so a
+  // pattern that stops matching (or starts over-matching) at scale fails here
+  // by count, not by timing. Cases absent from this table must not transform.
+  const EXPECTED_MARKERS: Record<string, number> = {
+    'JSON pair: repeated number pairs': 12_500,
+    'escaped JSON pair: repeated number pairs': 10_000,
+    'header line: one unterminated quoted authorization value': 1,
+    'header line: one unterminated quoted value after a scheme': 1,
+    'header line: repeated credential names': 4_545,
+    'header line: repeated inline authorization fields': 1,
+    'header line: repeated inline cookie fields': 1,
+    'header line: repeated schemes': 6_667,
+    'inspect pair: repeated credential keys': 5_000,
+    'parameter: repeated sensitive pairs': 12_500,
+    'private key: headers with short bodies': 3_125,
+    'private key: repeated headers': 3_704,
+    'webhook: a long Slack path': 1,
+    'webhook: repeated Discord URLs': 1_515,
+    'webhook: repeated Slack URLs': 2_083,
+  };
   test.each<[string, Build]>([
     ['value: repeated JWT starts', nearMatches('eyJ-')],
     ['value: repeated JWT starts after one dot', longValue('eyJ.', 'eyJ-')],
@@ -581,9 +603,19 @@ describe('redactSecretValues', () => {
       'header line: one unterminated quoted value after a scheme',
       longValue(' authorization: Bearer "'),
     ],
-  ])('redacts %s at scale to a fixed point', (_name, build) => {
+  ])('redacts %s at scale to a fixed point', (name, build) => {
     const large = build(LARGE_SIZE);
     const redacted = redactSecretValues(large, large.length);
+    // Completion alone does not show redaction happened: a pass that returned
+    // its input (or skipped large inputs) would also finish and be a fixed
+    // point. Cases whose near-miss fragments do form secrets at scale must
+    // carry exactly the markers those fragments produce; every other case
+    // must come through byte-identical, so no pattern fires on near misses.
+    const markers = redacted.split(FILTERED_VALUE).length - 1;
+    expect(markers).toBe(EXPECTED_MARKERS[name] ?? 0);
+    if (markers === 0) {
+      expect(redacted).toBe(large);
+    }
     expect(redactSecretValues(redacted, redacted.length)).toBe(redacted);
   });
 });

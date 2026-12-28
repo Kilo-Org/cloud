@@ -56,10 +56,9 @@ as unsafe for 10 minutes after the deploy.
 
 ### 1b. UTS access-token `kid`
 
-The operator route is `POST /internal/keys/revoke-kid` on `uts.kiloapps.io`. It **lands in PR
-#14255 and is not live until that PR is merged and deployed**; until then this branch of the
-runbook is unavailable and the STS `kid` revocation (1a) is the only signing-key kill switch. Once
-live, the route removes the key from its signer object at once, writes the revocation-feed entry
+For a compromised UTS access-token signer, use `POST /internal/keys/revoke-kid` on
+`uts.kiloapps.io`, not the STS service-token procedure in 1a or the shared-secret rotation in
+3a. The route removes the key from its signer object at once, writes the revocation-feed entry
 (`revokeUntil`), audits the removal, and alerts. It accepts a public `kid` only, and the caller
 must hold the staff scope `uts:keys.revoke-kid` (audience `uts`), which is minted after a passkey
 step-up and held only by a browser session of the admin console. No static secret can call it.
@@ -105,7 +104,7 @@ other ring unchanged.
    keys first, wait once, then remove both `current` keys.
 
    ```sh
-   # Direct UTS call; the guarded Web admin path from PR #14255 makes this call for you.
+   # Direct UTS call; the guarded Web admin path makes this call for you.
    # Both credentials are required: the STS web token proves the Web workload, and the
    # UTS staff header proves the stepped-up operator. One without the other is refused.
    curl -fsS -X POST https://uts.kiloapps.io/internal/keys/revoke-kid \
@@ -274,10 +273,14 @@ Rotate in this order for each secret: **new value live â†’ consumers verified â†
 Never delete the old value first: that is a self-inflicted outage. Record the propagation window
 in the incident.
 
-### 3a. `NEXTAUTH_SECRET` (session signing)
+### 3a. `NEXTAUTH_SECRET` (legacy HS256 credentials)
 
-Blast radius: every NextAuth session cookie minted by `apps/web`. Rotating it signs every user out.
-That is expected and acceptable during a compromise.
+Blast radius: legacy cookies, API tokens and assertions that still use this shared secret.
+Rotation invalidates those signatures and can require affected users to sign in again.
+That is expected and acceptable during a compromise. Rotation does not revoke UTS access tokens,
+STS service tokens or their signing keys. Use 1b or 1a respectively for a compromised asymmetric
+signer. Keep any deployed Worker fallback copies in sync with the STS bundle during rotation;
+do not roll back to the compromised value.
 
 1. Rotate through the approved Infisical EU workflow. The value is generated into a pipe, never
    printed, and never placed on a command line. The project, environment and path are explicit:
@@ -312,8 +315,8 @@ That is expected and acceptable during a compromise.
 3. Wait for the STS refresher: the `*/5` cron and the deploy webhook publish within 10 minutes.
    `web` revalidates its bundle with `If-None-Match`; a bundle older than 8 minutes is served
    marked stale, so a 10-minute wait covers every isolate.
-4. Verify: a fresh sign-in sets a cookie with a new signature; an old cookie is rejected with a
-   redirect to sign-in. No 500s appear on `/api/auth/*` in Axiom.
+4. Verify that legacy verifiers reject an old signature and accept a fresh credential. Check
+   that unaffected UTS and STS callers still authenticate and `/api/auth/*` shows no new 500s.
 5. Revoke the old value from Infisical (it is now unused). Rotate `CRON_SECRET` and
    `INTERNAL_API_SECRET` too if the same exposure could read them.
 6. Revoke every device session the old signing key protected, not only the browser cookies:

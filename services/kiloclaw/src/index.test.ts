@@ -95,7 +95,8 @@ describe('platform route env validation', () => {
       {
         WORKER_ENV: 'development',
         HYPERDRIVE: { connectionString: 'postgresql://fake' },
-        NEXTAUTH_SECRET: 'nextauth-secret',
+        STS: { getBundle: vi.fn() },
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-kiloclaw-test-broker-key',
         GATEWAY_TOKEN_SECRET: 'gateway-secret',
         KILOCLAW_INSTANCE_HOST_SUFFIX: '.kiloclaw.ai',
         KILOCLAW_INSTANCE_URL_SCHEME: 'https',
@@ -107,6 +108,30 @@ describe('platform route env validation', () => {
     expect(response.status).toBe(401);
     expect(console.error).not.toHaveBeenCalled();
   });
+
+  it.each(['/api/platform/provision', '/api/status'])(
+    'rejects %s before auth when the only signer source lacks its broker key',
+    async path => {
+      const getBundle = vi.fn();
+      const response = await app.fetch(
+        new Request(`https://example.com${path}`, { method: 'POST' }),
+        {
+          HYPERDRIVE: { connectionString: 'postgresql://fake' },
+          STS: { getBundle },
+          GATEWAY_TOKEN_SECRET: 'gateway-secret',
+          KILOCLAW_INSTANCE_HOST_SUFFIX: '.kiloclaw.ai',
+          KILOCLAW_INSTANCE_URL_SCHEME: 'https',
+        } as never,
+        { waitUntil: vi.fn() } as never
+      );
+
+      expect(response.status).toBe(503);
+      expect(response.headers.get('Retry-After')).toBe('5');
+      await expect(response.json()).resolves.toEqual({ error: 'Configuration error' });
+      expect(console.error).toHaveBeenCalledWith(expect.any(String), 'STS_BROKER_CALLER_HMAC_KEY');
+      expect(getBundle).not.toHaveBeenCalled();
+    }
+  );
 
   it('rejects platform routes when NEXTAUTH_SECRET is missing', async () => {
     const response = await app.fetch(

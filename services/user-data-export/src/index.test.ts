@@ -458,7 +458,12 @@ describe('export service and user credentials', () => {
       });
       return token;
     }
-    const dispatchTarget = (bearer: string, exportId: string, generation: number) => {
+    const dispatchTarget = (
+      bearer: string,
+      exportId: string,
+      generation: number,
+      secret = nextAuth
+    ) => {
       const { sub: kiloUserId, jti: utsJti } = decodeJwt(bearer);
       if (!kiloUserId || !utsJti) throw new Error('Fixture bearer is missing its subject or jti');
       return mintExportDispatchTarget({
@@ -466,13 +471,17 @@ describe('export service and user credentials', () => {
         utsJti,
         exportId,
         generation,
-        secret: nextAuth,
+        secret,
       });
     };
     const sharedKey = 'synthetic-shared-key';
     const legacyRead = vi.fn().mockResolvedValue(sharedKey);
     const retiredBinding = { INTERNAL_API_SECRET: { get: legacyRead } };
-    const sts = testSts({ INTERNAL_API_SECRET: sharedKey, NEXTAUTH_SECRET: nextAuth });
+    const sts = testSts({
+      INTERNAL_API_SECRET: sharedKey,
+      NEXTAUTH_SECRET: nextAuth,
+      USER_DATA_EXPORT_DISPATCH_SECRET: 'synthetic-dedicated-dispatch-secret',
+    });
     const bundleRead = vi.spyOn(sts, 'getBundle');
     const env = exportEnv({
       ...retiredBinding,
@@ -758,10 +767,12 @@ describe('export service and user credentials', () => {
     expect(enqueue).not.toHaveBeenCalled();
 
     const ownerBearer = await token('uts-owner');
+    const dedicated = 'synthetic-dedicated-dispatch-secret';
     const right = await send('dispatch', webDispatch, ownerBearer, {
       ...options,
+      env: { ...options.env, STS: testSts({ USER_DATA_EXPORT_DISPATCH_SECRET: dedicated }) },
       headers: {
-        [EXPORT_DISPATCH_TARGET_HEADER]: await dispatchTarget(ownerBearer, exportId, 0),
+        [EXPORT_DISPATCH_TARGET_HEADER]: await dispatchTarget(ownerBearer, exportId, 0, dedicated),
       },
     });
     expect(right.status).toBe(202);

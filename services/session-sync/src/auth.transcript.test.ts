@@ -126,13 +126,16 @@ async function legacyRequest(payload: SessionTranscriptClaims): Promise<Request>
 }
 
 describe('authorizeTranscript', () => {
-  it('admits an STS bearer whose claims match the path session and organization', async () => {
-    const principal = await authorizeTranscript(await stsRequest(claims()), env());
-    expect(principal).toEqual({
-      userID: USER,
-      tenant: { type: 'organization', id: ORGANIZATION },
-    });
-  });
+  it.each(['session-ingest', 'web'])(
+    'admits %s with claims matching the path session and organization',
+    async workload => {
+      const principal = await authorizeTranscript(await stsRequest(claims(), { workload }), env());
+      expect(principal).toEqual({
+        userID: USER,
+        tenant: { type: 'organization', id: ORGANIZATION },
+      });
+    }
+  );
 
   it('refuses STS claims for another session', async () => {
     const result = await authorizeTranscript(
@@ -178,7 +181,7 @@ describe('authorizeTranscript', () => {
   it('refuses an STS token with the wrong scope or workload', async () => {
     for (const request of [
       await stsRequest(claims(), { scope: STS_SESSION_SYNC_INTERNAL_CALL.scope }),
-      await stsRequest(claims(), { workload: 'web' }),
+      await stsRequest(claims(), { workload: 'cloud-agent-next' }),
     ]) {
       const result = await authorizeTranscript(request, env());
       expect(result).toBeInstanceOf(Response);

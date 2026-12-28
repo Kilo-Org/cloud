@@ -2,11 +2,13 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from '@jest/glob
 import { randomUUID } from 'crypto';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
+  organizations,
   security_findings,
   security_analysis_owner_state,
   security_analysis_queue,
 } from '@kilocode/db/schema';
 import { and, eq, inArray } from 'drizzle-orm';
+import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import type { SecurityReviewOwner } from '../core/types';
 import {
@@ -20,16 +22,18 @@ import { SECURITY_ANALYSIS_OWNER_CAP } from '../core/constants';
 let owner: SecurityReviewOwner;
 let userId: string;
 const findingIds: string[] = [];
+const organizationIds: string[] = [];
 
 async function insertFinding(overrides: {
   analysisStatus?: 'pending' | 'running' | 'completed' | 'failed' | null;
   status?: 'open' | 'fixed' | 'ignored';
   organizationId?: string;
+  ownerUserId?: string;
 }): Promise<string> {
   const [row] = await db
     .insert(security_findings)
     .values({
-      owned_by_user_id: overrides.organizationId ? null : userId,
+      owned_by_user_id: overrides.organizationId ? null : (overrides.ownerUserId ?? userId),
       owned_by_organization_id: overrides.organizationId ?? null,
       repo_full_name: 'test-org/reservation-repo',
       source: 'dependabot',
@@ -45,6 +49,29 @@ async function insertFinding(overrides: {
   if (!row) throw new Error('Finding insert returned no row');
   findingIds.push(row.id);
   return row.id;
+}
+
+async function insertQueueRow(
+  findingId: string,
+  options: {
+    queueStatus?: 'queued' | 'pending' | 'running' | 'failed' | 'completed';
+    ownerUserId?: string;
+    ownerOrganizationId?: string;
+  } = {}
+): Promise<void> {
+  const queueStatus = options.queueStatus ?? 'pending';
+  const claimed = queueStatus === 'pending' || queueStatus === 'running';
+  await db.insert(security_analysis_queue).values({
+    finding_id: findingId,
+    owned_by_user_id: options.ownerOrganizationId ? null : (options.ownerUserId ?? userId),
+    owned_by_organization_id: options.ownerOrganizationId ?? null,
+    queue_status: queueStatus,
+    severity_rank: 1,
+    claim_token: claimed ? randomUUID() : null,
+    queued_at: new Date().toISOString(),
+    claimed_at: claimed ? new Date().toISOString() : null,
+    claimed_by_job_id: claimed ? 'test-job' : null,
+  });
 }
 
 beforeAll(async () => {
@@ -64,6 +91,13 @@ afterEach(async () => {
   await db
     .delete(security_analysis_owner_state)
     .where(eq(security_analysis_owner_state.owned_by_user_id, userId));
+  if (organizationIds.length > 0) {
+    const ids = organizationIds.splice(0, organizationIds.length);
+    await db
+      .delete(security_analysis_owner_state)
+      .where(inArray(security_analysis_owner_state.owned_by_organization_id, ids));
+    await db.delete(organizations).where(inArray(organizations.id, ids));
+  }
 });
 
 afterAll(async () => {
@@ -163,6 +197,125 @@ describe('tryReserveAnalysisStartSlot', () => {
     const findingId = await insertFinding({ analysisStatus: 'failed' });
 
     const reservation = await tryReserveAnalysisStartSlot(owner, findingId);
+
+    expect(reservation).toEqual({ reserved: true });
+  });
+});
+
+describe('inflight analysis counting under the owner lock', () => {
+  it('counts a finding with both an active status and active queue row once', async () => {
+    const running = await insertFinding({ analysisStatus: 'running' });
+    await insertQueueRow(running, { queueStatus: 'pending' });
+    const target = await insertFinding({});
+
+    const reservation = await tryReserveAnalysisStartSlot(owner, target, 1);
+
+    expect(reservation).toEqual({
+      reserved: false,
+      reason: 'cap',
+      currentCount: 1,
+      limit: 1,
+    });
+  });
+
+  it('counts an active queue claim while the finding status is still null', async () => {
+    const queued = await insertFinding({});
+    await insertQueueRow(queued, { queueStatus: 'running' });
+    const target = await insertFinding({});
+
+    const reservation = await tryReserveAnalysisStartSlot(owner, target, 1);
+
+    expect(reservation).toEqual({
+      reserved: false,
+      reason: 'cap',
+      currentCount: 1,
+      limit: 1,
+    });
+  });
+
+  it.each(['completed', 'failed'] as const)(
+    'does not count a %s finding with an active queue row',
+    async analysisStatus => {
+      const done = await insertFinding({ analysisStatus });
+      await insertQueueRow(done, { queueStatus: 'pending' });
+      const target = await insertFinding({});
+
+      const reservation = await tryReserveAnalysisStartSlot(owner, target, 1);
+
+      expect(reservation).toEqual({ reserved: true });
+    }
+  );
+
+  it.each(['queued', 'completed', 'failed'] as const)(
+    'does not count a null finding whose queue row is %s',
+    async queueStatus => {
+      const finding = await insertFinding({});
+      await insertQueueRow(finding, { queueStatus });
+      const target = await insertFinding({});
+
+      const reservation = await tryReserveAnalysisStartSlot(owner, target, 1);
+
+      expect(reservation).toEqual({ reserved: true });
+    }
+  );
+
+  it('counts active findings for organization owners once', async () => {
+    const organization = await createTestOrganization(`Reservation ${randomUUID()}`, userId, 0);
+    organizationIds.push(organization.id);
+    const running = await insertFinding({
+      analysisStatus: 'running',
+      organizationId: organization.id,
+    });
+    await insertQueueRow(running, { queueStatus: 'pending', ownerOrganizationId: organization.id });
+    const target = await insertFinding({ organizationId: organization.id });
+
+    const reservation = await tryReserveAnalysisStartSlot(
+      { organizationId: organization.id },
+      target,
+      1
+    );
+
+    expect(reservation).toEqual({
+      reserved: false,
+      reason: 'cap',
+      currentCount: 1,
+      limit: 1,
+    });
+  });
+
+  it('ignores queue rows owned by another owner', async () => {
+    const otherUser = await insertTestUser();
+    const otherFinding = await insertFinding({ ownerUserId: otherUser.id });
+    await insertQueueRow(otherFinding, { queueStatus: 'pending', ownerUserId: otherUser.id });
+    const ownedFinding = await insertFinding({});
+    await insertQueueRow(ownedFinding, { queueStatus: 'pending', ownerUserId: otherUser.id });
+    const target = await insertFinding({});
+
+    const reservation = await tryReserveAnalysisStartSlot(owner, target, 1);
+
+    expect(reservation).toEqual({ reserved: true });
+  });
+
+  it('excludes a running restarted finding from the inflight count', async () => {
+    const restarted = await insertFinding({ analysisStatus: 'running' });
+    await insertQueueRow(restarted, { queueStatus: 'pending' });
+    await insertFinding({ analysisStatus: 'running' });
+
+    const reservation = await tryReserveAnalysisRestartSlot(owner, restarted, 1);
+
+    expect(reservation).toEqual({
+      reserved: false,
+      reason: 'cap',
+      currentCount: 1,
+      limit: 1,
+    });
+  });
+
+  it('excludes a queue-only restarted finding', async () => {
+    const restarted = await insertFinding({});
+    await insertQueueRow(restarted, { queueStatus: 'pending' });
+
+    const reservation = await tryReserveAnalysisRestartSlot(owner, restarted, 1);
 
     expect(reservation).toEqual({ reserved: true });
   });

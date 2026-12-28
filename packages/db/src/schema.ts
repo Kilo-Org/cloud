@@ -972,6 +972,10 @@ export const internal_read_proxy_revocations = pgTable(
       table.created_at
     ),
     index('IDX_internal_read_proxy_revocations_user_id').on(table.user_id),
+    index('IDX_internal_read_proxy_revocations_pending_attempt_created')
+      .on(table.attempt_count, table.created_at)
+      .where(isNull(table.delivered_at))
+      .concurrently(),
   ]
 );
 

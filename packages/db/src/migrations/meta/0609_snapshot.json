@@ -8032,40 +8032,6 @@
           "concurrently": false,
           "method": "btree",
           "with": {}
-        },
-        "idx_cloud_agent_code_review_attempts_analytics_completed_at": {
-          "name": "idx_cloud_agent_code_review_attempts_analytics_completed_at",
-          "columns": [
-            {
-              "expression": "completed_at",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "code_review_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "attempt_number",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"cloud_agent_code_review_attempts\".\"status\" = 'completed' AND \"cloud_agent_code_review_attempts\".\"analytics_enabled_at_dispatch\" IS TRUE AND \"cloud_agent_code_review_attempts\".\"completed_at\" IS NOT NULL",
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
         }
       },
       "foreignKeys": {
@@ -21836,6 +21802,28 @@
           ],
           "isUnique": false,
           "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "IDX_internal_read_proxy_revocations_pending_attempt_created": {
+          "name": "IDX_internal_read_proxy_revocations_pending_attempt_created",
+          "columns": [
+            {
+              "expression": "attempt_count",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": true,
+          "where": "\"internal_read_proxy_revocations\".\"delivered_at\" is null",
           "method": "btree",
           "with": {}
         }

@@ -14,7 +14,7 @@ import {
   readSnapshot,
 } from './__tests__/migration-test-helpers';
 
-const MIGRATION_TAG = '0609_cloud_agent_code_review_attempts_analytics_completed_at_index';
+const MIGRATION_TAG = '0610_cloud_agent_code_review_attempts_analytics_completed_at_index';
 const INDEX_NAME = 'idx_cloud_agent_code_review_attempts_analytics_completed_at';
 const INDEX_WHERE =
   '"cloud_agent_code_review_attempts"."status" = \'completed\' AND "cloud_agent_code_review_attempts"."analytics_enabled_at_dispatch" IS TRUE AND "cloud_agent_code_review_attempts"."completed_at" IS NOT NULL';
@@ -187,15 +187,18 @@ describe('cloud_agent_code_review_attempts analytics completion index migration'
     const entry = journal.entries.find(candidate => candidate.tag === MIGRATION_TAG);
     expect(entry).toBeDefined();
     if (!entry) throw new Error('missing journal entry');
-    expect(entry.idx).toBe(609);
+    expect(entry.idx).toBe(610);
     const previous = journal.entries.find(candidate => candidate.idx === entry.idx - 1);
-    expect(previous).toMatchObject({ idx: 608, tag: '0608_service_fee_rollback_partial_indexes' });
+    expect(previous).toMatchObject({
+      idx: 609,
+      tag: '0609_internal_read_proxy_revocations_pending_index',
+    });
     if (!previous) throw new Error('missing previous journal entry');
     expect(entry.when).toBeGreaterThan(previous.when);
 
     const previousSnapshot = readSnapshot(previous.idx);
     const snapshot = readSnapshot(entry.idx);
-    expect(snapshot.id).toBe('00000000-0000-4000-8000-000000000609');
+    expect(snapshot.id).toBe('00000000-0000-4000-8000-000000000610');
     expect(snapshot.prevId).toBe(previousSnapshot.id);
     const indexes = snapshot.tables['public.cloud_agent_code_review_attempts']?.indexes;
     expect(indexes?.[INDEX_NAME]).toMatchObject({

@@ -970,8 +970,7 @@ async function handleMintRequest(
 
   const secrets = requestSecrets(env, config, ctx);
   let oauth: OAuthService | null = null;
-  const oauthOf = (): OAuthService =>
-    (oauth ??= oauthService(env, ctx, config, mintOf(), secrets));
+  const oauthOf = (): OAuthService => (oauth ??= oauthService(env, ctx, config, mintOf(), secrets));
   // The non-OAuth routes' ports: the same isolate-wide memo the OAuth service reads, without
   // constructing the OAuth service (and its secret deps) for a selected-org current, workflow,
   // sandbox, runtime-handle, preview or work-grant request.
@@ -1140,12 +1139,14 @@ async function handleMintRequest(
     const importContinuity = importContinuityFor(env, config, secrets);
     const internal = await handleInternalRequest(request, pathname, {
       bulkRequested: config.accountImportBulkReceiver === true,
-      selectedOrganizationMcpCurrent: pathname === UTS_SELECTED_ORGANIZATION_MCP_CURRENT_PATH
-        ? selectedOrganizationMcpCurrent(env, ctx, lightPorts())
-        : undefined,
-      selectedOrganizationMobileCurrent: pathname === UTS_SELECTED_ORGANIZATION_MOBILE_CURRENT_PATH
-        ? selectedOrganizationMobileCurrent(env, ctx, lightPorts())
-        : undefined,
+      selectedOrganizationMcpCurrent:
+        pathname === UTS_SELECTED_ORGANIZATION_MCP_CURRENT_PATH
+          ? selectedOrganizationMcpCurrent(env, ctx, lightPorts())
+          : undefined,
+      selectedOrganizationMobileCurrent:
+        pathname === UTS_SELECTED_ORGANIZATION_MOBILE_CURRENT_PATH
+          ? selectedOrganizationMobileCurrent(env, ctx, lightPorts())
+          : undefined,
       bulk:
         pathname === UTS_ACCOUNT_IMPORT_PATH ||
         pathname === UTS_AUTHORITY_READINESS_CHECK_PATH ||

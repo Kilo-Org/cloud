@@ -9,6 +9,17 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import {
+  decodeUtf8,
+  isPlainObject,
+  MAX_POLICY_BYTES,
+  MAX_REQUEST_BYTES,
+  parseStrictJson,
+  POLICY_PARSE_LIMITS,
+  REQUEST_PARSE_LIMITS,
+  validatePolicy,
+  validateRequestAgainstPolicy,
+} from './check-cloudflare-request.mjs';
 
 export function collectHclKeys(root) {
   const keys = new Set();
@@ -143,7 +154,186 @@ function requestDetail(type, address, requests) {
   return parts.length > 0 ? ` ${parts.join(' ')}` : '';
 }
 
-export function checkPlanNoDestroy(plan, { importOnly = false, createOnly = false } = {}) {
+const sameJson = (left, right) => {
+  if (left === right) return true;
+  if (Array.isArray(left) && Array.isArray(right)) {
+    return left.length === right.length && left.every((value, index) => sameJson(value, right[index]));
+  }
+  if (isPlainObject(left) && isPlainObject(right)) {
+    const keys = new Set([...Object.keys(left), ...Object.keys(right)]);
+    for (const key of keys) {
+      if (!Object.hasOwn(left, key) || !Object.hasOwn(right, key)) return false;
+      if (!sameJson(left[key], right[key])) return false;
+    }
+    return true;
+  }
+  return false;
+};
+
+const changedLeaves = (before, after, prefix = '') => {
+  if (isPlainObject(before) && isPlainObject(after)) {
+    const paths = [];
+    const keys = new Set([...Object.keys(before), ...Object.keys(after)]);
+    for (const key of keys) {
+      const path = prefix ? `${prefix}.${key}` : key;
+      if (!Object.hasOwn(before, key) || !Object.hasOwn(after, key)) paths.push(path);
+      else paths.push(...changedLeaves(before[key], after[key], path));
+    }
+    return paths;
+  }
+  return sameJson(before, after) ? [] : [prefix];
+};
+
+const readPath = (object, path) => {
+  let current = object;
+  for (const segment of path.split('.')) {
+    if (!isPlainObject(current) || !Object.hasOwn(current, segment)) return { found: false };
+    current = current[segment];
+  }
+  return { found: true, value: current };
+};
+
+const hasTrue = value => {
+  if (value === true) return true;
+  if (Array.isArray(value)) return value.some(hasTrue);
+  if (isPlainObject(value)) return Object.values(value).some(hasTrue);
+  return false;
+};
+
+const malformedPlan = message => ({ ok: false, violations: [], error: message });
+
+function checkPolicyPlan(
+  plan,
+  { request, policy, allowedKeys = new Set() } = {}
+) {
+  if (!isPlainObject(plan)) {
+    return malformedPlan('Invalid plan JSON: expected top-level object');
+  }
+  if (
+    typeof plan.format_version !== 'string' ||
+    plan.errored === true ||
+    !Array.isArray(plan.resource_changes)
+  ) {
+    return malformedPlan(
+      'Invalid plan JSON: the plan must have a format_version, no error and a resource_changes array'
+    );
+  }
+  if (plan.resource_drift !== undefined && !Array.isArray(plan.resource_drift)) {
+    return malformedPlan('Invalid plan JSON: resource_drift must be an array when present');
+  }
+  if (Array.isArray(plan.resource_drift) && plan.resource_drift.length > 0) {
+    return malformedPlan('Refusing plan with resource drift; inspect and reconcile drift first');
+  }
+  const policyCheck = validatePolicy(policy);
+  if (!policyCheck.ok) return malformedPlan(policyCheck.error);
+  const requestCheck = validateRequestAgainstPolicy(request, policy);
+  if (!requestCheck.ok) return malformedPlan(requestCheck.error);
+  const { resolved } = requestCheck;
+  const { resource, attribute, from, to } = resolved;
+  const addresses = new Set();
+  let target = null;
+  for (const rc of plan.resource_changes) {
+    const actions = rc?.change?.actions;
+    if (typeof rc?.address !== 'string' || !areKnownActions(actions)) {
+      return malformedPlan('Invalid plan JSON: a resource change has no valid address or actions');
+    }
+    if (addresses.has(rc.address)) {
+      return malformedPlan('Refusing plan with duplicate resource addresses');
+    }
+    addresses.add(rc.address);
+    if (rc.address === resource.address) {
+      target = rc;
+      continue;
+    }
+    const labels = [...actions];
+    if (rc.change.importing !== undefined) labels.push('import');
+    if (rc.previous_address !== undefined) labels.push('move');
+    const harmless = labels.length === 1 && (labels[0] === 'no-op' || labels[0] === 'read');
+    if (!harmless) {
+      return malformedPlan(
+        `Refusing plan with a change outside the approved request: ${sanitizeAddress(
+          rc.address,
+          allowedKeys
+        )} (${labels.join(',')})`
+      );
+    }
+  }
+  if (!target) return malformedPlan('Refusing plan: the requested change is missing');
+  if (target.type !== resource.type) {
+    return malformedPlan('Refusing plan: the resource type does not match the change policy');
+  }
+  if (target.previous_address !== undefined || target.change.importing !== undefined) {
+    return malformedPlan('Refusing plan: the requested change must not import or move resources');
+  }
+  if (target.change.actions.length !== 1 || target.change.actions[0] !== 'update') {
+    return malformedPlan('Refusing plan: the requested change must be a single in-place update');
+  }
+  if (Array.isArray(target.change.replace_paths) && target.change.replace_paths.length > 0) {
+    return malformedPlan('Refusing plan: the requested change must not replace the resource');
+  }
+  if (!isPlainObject(target.change.before) || !isPlainObject(target.change.after)) {
+    return malformedPlan('Invalid plan JSON: the requested change has no before and after objects');
+  }
+  for (const field of ['before_unknown', 'after_unknown', 'before_sensitive', 'after_sensitive']) {
+    const map = target.change[field];
+    if (map === undefined) continue;
+    if (!isPlainObject(map)) {
+      return malformedPlan(`Invalid plan JSON: ${field} must be an object when present`);
+    }
+    if (hasTrue(map)) {
+      return malformedPlan(
+        'Refusing plan: the requested change has unknown or sensitive writable values'
+      );
+    }
+  }
+  const { before, after } = target.change;
+  for (const [field, expected] of Object.entries(resource.identity)) {
+    if (
+      !Object.hasOwn(before, field) ||
+      !Object.hasOwn(after, field) ||
+      !sameJson(before[field], expected) ||
+      !sameJson(after[field], expected)
+    ) {
+      return malformedPlan(
+        `Refusing plan: resource identity field ${field} does not match the change policy`
+      );
+    }
+  }
+  const beforeLeaf = readPath(before, attribute);
+  const afterLeaf = readPath(after, attribute);
+  if (!beforeLeaf.found || !afterLeaf.found) {
+    return malformedPlan('Refusing plan: the requested attribute is missing from the plan change');
+  }
+  if (!sameJson(beforeLeaf.value, from)) {
+    return malformedPlan('Refusing plan: the plan before value does not match the request');
+  }
+  if (!sameJson(afterLeaf.value, to)) {
+    return malformedPlan('Refusing plan: the plan after value does not match the request');
+  }
+  const leaves = changedLeaves(before, after);
+  if (leaves.length !== 1 || leaves[0] !== attribute) {
+    return malformedPlan('Refusing plan: the plan changes fields other than the requested attribute');
+  }
+  return {
+    ok: true,
+    violations: [],
+    error: null,
+    summary: `Cloudflare change policy guard passed: ${resolved.resourceAlias} ${attribute} ${JSON.stringify(from)} -> ${JSON.stringify(to)}`,
+  };
+}
+
+export function checkPlanNoDestroy(
+  plan,
+  { importOnly = false, createOnly = false, changePolicy = null } = {}
+) {
+  const modeCount =
+    (importOnly ? 1 : 0) + (createOnly ? 1 : 0) + (changePolicy !== null ? 1 : 0);
+  if (modeCount > 1) {
+    return malformedPlan(
+      'Invalid guard options: --import-only, --create-only and --change-policy are mutually exclusive'
+    );
+  }
+  if (changePolicy !== null) return checkPolicyPlan(plan, changePolicy);
   if (!plan || typeof plan !== 'object' || Array.isArray(plan)) {
     return {
       ok: false,
@@ -212,28 +402,54 @@ export function checkPlanNoDestroy(plan, { importOnly = false, createOnly = fals
 
 function usage() {
   console.error(
-    'Usage: node infra/scripts/check-plan-no-destroy.mjs <plan.json> [--import-only | --create-only] [--root <dir>]'
+    'Usage: node infra/scripts/check-plan-no-destroy.mjs <plan.json> [--import-only | --create-only | --change-policy <request.json> [--policy <policy.json>]] [--root <dir>]'
   );
   process.exit(2);
+}
+
+function readBoundedJsonFile(path, maxBytes, limits, label) {
+  let buffer;
+  try {
+    buffer = readFileSync(path);
+  } catch {
+    return { ok: false, error: `Failed to read the ${label} file` };
+  }
+  if (buffer.length > maxBytes) return { ok: false, error: `The ${label} file is too large` };
+  const decoded = decodeUtf8(buffer);
+  if (!decoded.ok) return { ok: false, error: `The ${label} file is not valid UTF-8` };
+  if (decoded.text.trim() === '') return { ok: false, error: `The ${label} file is empty` };
+  const parsed = parseStrictJson(decoded.text, limits);
+  if (!parsed.ok) return { ok: false, error: `Invalid ${label} file: ${parsed.error}` };
+  return { ok: true, value: parsed.value };
 }
 
 function main() {
   const args = process.argv.slice(2);
   let importOnly = false;
   let createOnly = false;
+  let changePolicyPath = null;
+  let policyPath = null;
   let root = process.env.TF_ROOT;
   let planPath;
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
     if (arg === '--import-only') importOnly = true;
     else if (arg === '--create-only') createOnly = true;
-    else if (arg === '--root') {
+    else if (arg === '--change-policy') {
+      changePolicyPath = args[++index];
+      if (!changePolicyPath || changePolicyPath.startsWith('--')) usage();
+    } else if (arg === '--policy') {
+      policyPath = args[++index];
+      if (!policyPath || policyPath.startsWith('--')) usage();
+    } else if (arg === '--root') {
       root = args[++index];
       if (!root || root.startsWith('--')) usage();
     } else if (arg.startsWith('--') || planPath) usage();
     else planPath = arg;
   }
-  if (!planPath || (importOnly && createOnly)) usage();
+  const modeCount =
+    (importOnly ? 1 : 0) + (createOnly ? 1 : 0) + (changePolicyPath !== null ? 1 : 0);
+  if (!planPath || modeCount > 1 || (policyPath !== null && changePolicyPath === null)) usage();
 
   let parsed;
   try {
@@ -242,6 +458,44 @@ function main() {
     // The parse error can quote plan content, so it is never printed.
     console.error('::error::Failed to read or parse the plan JSON');
     process.exit(1);
+  }
+
+  if (changePolicyPath !== null) {
+    const resolvedPolicy =
+      policyPath ?? (root ? join(resolve(root), 'change-policy.json') : join(process.cwd(), 'infra/change-policy.json'));
+    const policyResult = readBoundedJsonFile(
+      resolvedPolicy,
+      MAX_POLICY_BYTES,
+      POLICY_PARSE_LIMITS,
+      'change policy'
+    );
+    if (!policyResult.ok) {
+      console.error(`::error::${policyResult.error}`);
+      process.exit(1);
+    }
+    const requestResult = readBoundedJsonFile(
+      changePolicyPath,
+      MAX_REQUEST_BYTES,
+      REQUEST_PARSE_LIMITS,
+      'change request'
+    );
+    if (!requestResult.ok) {
+      console.error(`::error::${requestResult.error}`);
+      process.exit(1);
+    }
+    const result = checkPlanNoDestroy(parsed, {
+      changePolicy: {
+        request: requestResult.value,
+        policy: policyResult.value,
+        allowedKeys: collectHclKeys(root),
+      },
+    });
+    if (!result.ok) {
+      console.error(`::error::${result.error}`);
+      process.exit(1);
+    }
+    console.log(result.summary);
+    return;
   }
 
   const result = checkPlanNoDestroy(parsed, { importOnly, createOnly });

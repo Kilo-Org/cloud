@@ -383,3 +383,325 @@ test('CLI prints sanitized addresses for refused plans', () => {
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+const changePolicy = {
+  schema_version: 1,
+  request_path: 'infra/requests/cloudflare.json',
+  areas: {
+    d1: {
+      enabled: true,
+      attributes: { 'read_replication.mode': { kind: 'enum', values: ['disabled', 'auto'] } },
+      resources: {
+        'approved-replica-pilot': {
+          type: 'cloudflare_d1_database',
+          address: 'cloudflare_d1_database.all["pages_dev_auth"]',
+          identity: {
+            id: '13db1af4-e01e-447d-ae51-cc37625d5f77',
+            account_id: 'account-placeholder',
+            name: 'pages-dev-auth',
+          },
+        },
+      },
+    },
+    queue: {
+      enabled: true,
+      attributes: {
+        'settings.message_retention_period': {
+          kind: 'integer',
+          min: 60,
+          max: 1209600,
+          transition: 'increase',
+        },
+        'settings.delivery_delay': {
+          kind: 'integer',
+          min: 0,
+          max: 86400,
+          transition: 'any',
+        },
+      },
+      resources: {
+        'long-retention': {
+          type: 'cloudflare_queue',
+          address: 'cloudflare_queue.all["kilo-audit"]',
+          identity: { queue_name: 'kilo-audit', account_id: 'account-placeholder' },
+        },
+      },
+    },
+  },
+};
+
+const d1Request = {
+  resource: 'approved-replica-pilot',
+  attribute: 'read_replication.mode',
+  from: 'disabled',
+  to: 'auto',
+};
+
+const queueRequest = attribute => ({
+  resource: 'long-retention',
+  attribute,
+  from: attribute === 'settings.delivery_delay' ? 0 : 345600,
+  to: attribute === 'settings.delivery_delay' ? 60 : 1209600,
+});
+
+const d1Before = () => ({
+  id: '13db1af4-e01e-447d-ae51-cc37625d5f77',
+  account_id: 'account-placeholder',
+  name: 'pages-dev-auth',
+  read_replication: { mode: 'disabled' },
+  preserved: 'unchanged',
+});
+const d1After = () => ({
+  ...d1Before(),
+  read_replication: { mode: 'auto' },
+});
+const queueBefore = attribute => ({
+  queue_name: 'kilo-audit',
+  account_id: 'account-placeholder',
+  settings:
+    attribute === 'settings.delivery_delay'
+      ? { delivery_delay: 0, message_retention_period: 345600 }
+      : { delivery_delay: 0, message_retention_period: 345600 },
+});
+const queueAfter = attribute => ({
+  ...queueBefore(attribute),
+  settings:
+    attribute === 'settings.delivery_delay'
+      ? { delivery_delay: 60, message_retention_period: 345600 }
+      : { delivery_delay: 0, message_retention_period: 1209600 },
+});
+const updateChange = (resource, before, after) => ({
+  address: resource.address,
+  type: resource.type,
+  change: { actions: ['update'], before, after },
+});
+const policyPlan = (changes, extra = {}) => ({
+  format_version: '1.2',
+  resource_changes: Array.isArray(changes) ? changes : [changes],
+  ...extra,
+});
+const guardPolicy = (plan, request = d1Request, policy = changePolicy) =>
+  checkPlanNoDestroy(plan, { changePolicy: { request, policy } });
+
+test('change-policy mode admits one exact D1 or Queue update and is mutually exclusive', () => {
+  const d1Resource = changePolicy.areas.d1.resources['approved-replica-pilot'];
+  const queueResource = changePolicy.areas.queue.resources['long-retention'];
+  const d1 = guardPolicy(policyPlan(updateChange(d1Resource, d1Before(), d1After())));
+  assert.equal(d1.ok, true, d1.error);
+  assert.equal(
+    d1.summary,
+    'Cloudflare change policy guard passed: approved-replica-pilot read_replication.mode "disabled" -> "auto"'
+  );
+  for (const attribute of ['settings.message_retention_period', 'settings.delivery_delay']) {
+    const accepted = guardPolicy(
+      policyPlan(updateChange(queueResource, queueBefore(attribute), queueAfter(attribute))),
+      queueRequest(attribute)
+    );
+    assert.equal(accepted.ok, true, accepted.error);
+  }
+  const decrease = guardPolicy(
+    policyPlan(updateChange(queueResource, queueBefore('settings.delivery_delay'), queueAfter('settings.delivery_delay'))),
+    { ...queueRequest('settings.delivery_delay'), to: -1 }
+  );
+  assert.equal(decrease.ok, false);
+  assert.match(decrease.error, /outside the allowed range/);
+
+  const plan = policyPlan(updateChange(d1Resource, d1Before(), d1After()));
+  for (const option of [{ importOnly: true }, { createOnly: true }]) {
+    const result = checkPlanNoDestroy(plan, {
+      ...option,
+      changePolicy: { request: d1Request, policy: changePolicy },
+    });
+    assert.equal(result.ok, false);
+    assert.match(result.error, /mutually exclusive/);
+  }
+});
+
+test('change-policy mode refuses substituted objects, nested siblings and multiple updates', () => {
+  const resource = changePolicy.areas.d1.resources['approved-replica-pilot'];
+  const wrongIdentityBefore = { ...d1Before(), name: 'other-db' };
+  const wrongIdentityAfter = { ...d1After(), name: 'other-db' };
+  const cases = [
+    [
+      policyPlan(updateChange(resource, wrongIdentityBefore, wrongIdentityAfter)),
+      /identity field name/,
+    ],
+    [
+      policyPlan({ ...updateChange(resource, d1Before(), d1After()), type: 'cloudflare_queue' }),
+      /resource type/,
+    ],
+    [
+      policyPlan({
+        ...updateChange(resource, d1Before(), d1After()),
+        address: 'cloudflare_d1_database.all["other"]',
+      }),
+      /requested change is missing/,
+    ],
+    [
+      policyPlan(
+        updateChange(
+          resource,
+          { ...d1Before(), read_replication: { mode: 'disabled', sibling: 'a' } },
+          { ...d1After(), read_replication: { mode: 'auto', sibling: 'b' } }
+        )
+      ),
+      /fields other than/,
+    ],
+    [
+      policyPlan([
+        updateChange(resource, d1Before(), d1After()),
+        {
+          address: 'cloudflare_queue.all["kilo-audit"]',
+          type: 'cloudflare_queue',
+          change: { actions: ['update'], before: {}, after: {} },
+        },
+      ]),
+      /outside the approved request/,
+    ],
+    [
+      policyPlan([updateChange(resource, d1Before(), d1After()), updateChange(resource, d1Before(), d1After())]),
+      /duplicate resource addresses/,
+    ],
+    [
+      policyPlan([
+        updateChange(resource, d1Before(), d1After()),
+        { address: 'cloudflare_queue.new', type: 'cloudflare_queue', change: { actions: ['create'] } },
+      ]),
+      /outside the approved request/,
+    ],
+    [
+      policyPlan({
+        ...updateChange(resource, d1Before(), d1After()),
+        change: {
+          actions: ['delete', 'create'],
+          before: d1Before(),
+          after: d1After(),
+        },
+      }),
+      /single in-place update/,
+    ],
+    [
+      policyPlan({
+        ...updateChange(resource, d1Before(), d1After()),
+        change: {
+          actions: ['update'],
+          before: d1Before(),
+          after: d1After(),
+          after_unknown: { read_replication: { mode: true } },
+        },
+      }),
+      /unknown or sensitive/,
+    ],
+  ];
+  for (const [plan, pattern] of cases) {
+    const result = guardPolicy(plan);
+    assert.equal(result.ok, false);
+    assert.match(result.error, pattern);
+  }
+});
+
+test('change-policy mode refuses drift, malformed or empty plans and missing preimages', () => {
+  const resource = changePolicy.areas.d1.resources['approved-replica-pilot'];
+  const valid = policyPlan(updateChange(resource, d1Before(), d1After()));
+  const drift = guardPolicy(
+    policyPlan(updateChange(resource, d1Before(), d1After()), {
+      resource_drift: [{ address: resource.address }],
+    })
+  );
+  assert.equal(drift.ok, false);
+  assert.match(drift.error, /drift/);
+
+  const stale = guardPolicy(
+    policyPlan(updateChange(resource, { ...d1Before(), read_replication: { mode: 'auto' } }, d1After()))
+  );
+  assert.equal(stale.ok, false);
+  assert.match(stale.error, /fields other than|does not match/);
+
+  const wrongAfter = guardPolicy(
+    policyPlan(updateChange(resource, d1Before(), { ...d1After(), read_replication: { mode: 'disabled' } }))
+  );
+  assert.equal(wrongAfter.ok, false);
+  assert.match(wrongAfter.error, /after value|fields other than/);
+
+  for (const malformed of [
+    {},
+    [],
+    { format_version: '1.2' },
+    { format_version: '1.2', resource_changes: 'bad' },
+    { format_version: '1.2', errored: true, resource_changes: [] },
+    { format_version: '1.2', resource_changes: [] },
+    { ...valid, resource_drift: 'bad' },
+  ]) {
+    const result = guardPolicy(malformed);
+    assert.equal(result.ok, false, JSON.stringify(malformed));
+  }
+});
+
+test('CLI change-policy mode prints safe summaries, refuses disabled areas and redacts sentinels', () => {
+  const root = mkdtempSync(join(tmpdir(), 'guard-policy-'));
+  const script = fileURLToPath(new URL('./check-plan-no-destroy.mjs', import.meta.url));
+  try {
+    const resource = changePolicy.areas.d1.resources['approved-replica-pilot'];
+    const planPath = join(root, 'plan.json');
+    const requestPath = join(root, 'request.json');
+    const policyPath = join(root, 'policy.json');
+    writeFileSync(planPath, JSON.stringify(policyPlan(updateChange(resource, d1Before(), d1After()))));
+    writeFileSync(requestPath, JSON.stringify(d1Request));
+    writeFileSync(policyPath, JSON.stringify(changePolicy));
+    const accepted = spawnSync(
+      process.execPath,
+      [script, planPath, '--change-policy', requestPath, '--policy', policyPath],
+      { encoding: 'utf8' }
+    );
+    assert.equal(accepted.status, 0, accepted.stderr);
+    assert.match(accepted.stdout, /Cloudflare change policy guard passed/);
+
+    const conflicts = [
+      ['--import-only'],
+      ['--create-only'],
+    ];
+    for (const conflict of conflicts) {
+      const result = spawnSync(
+        process.execPath,
+        [script, planPath, '--change-policy', requestPath, '--policy', policyPath, ...conflict],
+        { encoding: 'utf8' }
+      );
+      assert.equal(result.status, 2);
+    }
+    assert.equal(
+      spawnSync(process.execPath, [script, planPath, '--policy', policyPath], { encoding: 'utf8' })
+        .status,
+      2
+    );
+
+    const realPolicyPath = fileURLToPath(new URL('../change-policy.json', import.meta.url));
+    const disabled = spawnSync(
+      process.execPath,
+      [script, planPath, '--change-policy', requestPath, '--policy', realPolicyPath],
+      { encoding: 'utf8' }
+    );
+    assert.equal(disabled.status, 1);
+    assert.match(disabled.stderr, /d1 is not switched on yet/);
+
+    const sentinel = 'sentinel-secret-key';
+    const hostile = policyPlan([
+      updateChange(resource, d1Before(), d1After()),
+      {
+        address: `cloudflare_queue.all["${sentinel}"]`,
+        type: 'cloudflare_queue',
+        change: { actions: ['create'] },
+      },
+    ]);
+    writeFileSync(planPath, JSON.stringify(hostile));
+    const refused = spawnSync(
+      process.execPath,
+      [script, planPath, '--change-policy', requestPath, '--policy', policyPath],
+      { encoding: 'utf8' }
+    );
+    assert.equal(refused.status, 1);
+    assert.match(refused.stderr, /cloudflare_queue\.all\["<redacted>"\] \(create\)/);
+    assert.equal(`${refused.stdout}${refused.stderr}`.includes(sentinel), false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

@@ -363,11 +363,17 @@
     "removePasskeyMessage": "لن تتمكن بعد الآن من تسجيل الدخول بمفتاح المرور هذا.",
     "editProfile": {
       "title": "تعديل الملف الشخصي",
-      "rowSubtitle": "روابط LinkedIn وGitHub",
+      "rowSubtitle": "الاسم وروابط LinkedIn وGitHub",
       "linkedinLabel": "رابط LinkedIn",
       "githubLabel": "رابط GitHub",
       "invalidUrl": "أدخل رابطًا يبدأ بـ http:// أو https://",
-      "saved": "تم تحديث الملف الشخصي"
+      "saved": "تم تحديث الملف الشخصي",
+      "displayNameLabel": "اسم العرض (اختياري)",
+      "displayNamePlaceholder": "Ada Lovelace",
+      "displayNameRequired": "اسم العرض مطلوب",
+      "displayNameTooLong": "يجب ألا يزيد اسم العرض على 100 حرف",
+      "displayNameContainsAt": "لا يمكن أن يحتوي اسم العرض على @",
+      "displayNameInvalid": "أدخل اسم عرض صالحًا"
     },
     "signInMethods": {
       "title": "طرق تسجيل الدخول",

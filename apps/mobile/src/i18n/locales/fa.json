@@ -359,11 +359,17 @@
     "removePasskeyMessage": "دیگر نمی‌توانید با این کلید عبور وارد شوید.",
     "editProfile": {
       "title": "ویرایش نمایه",
-      "rowSubtitle": "پیوندهای LinkedIn و GitHub",
+      "rowSubtitle": "نام، لینک‌های LinkedIn و GitHub",
       "linkedinLabel": "نشانی LinkedIn",
       "githubLabel": "نشانی GitHub",
       "invalidUrl": "نشانی‌ای وارد کنید که با http:// یا https:// شروع شود",
-      "saved": "نمایه به‌روزرسانی شد"
+      "saved": "نمایه به‌روزرسانی شد",
+      "displayNameLabel": "نام نمایشی (اختیاری)",
+      "displayNamePlaceholder": "آدا لاولیس",
+      "displayNameRequired": "نام نمایشی الزامی است",
+      "displayNameTooLong": "نام نمایشی باید حداکثر ۱۰۰ نویسه باشد",
+      "displayNameContainsAt": "نام نمایشی نمی‌تواند شامل @ باشد",
+      "displayNameInvalid": "یک نام نمایشی معتبر وارد کنید"
     },
     "signInMethods": {
       "title": "روش‌های ورود",

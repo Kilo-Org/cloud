@@ -362,11 +362,17 @@
     "removePasskeyMessage": "Ma tkunx tista' tidħol aktar b'din iċ-ċavetta tal-aċċess.",
     "editProfile": {
       "title": "Editja l-profil",
-      "rowSubtitle": "Links ta' LinkedIn u GitHub",
+      "rowSubtitle": "Isem, links ta' LinkedIn u GitHub",
       "linkedinLabel": "URL ta' LinkedIn",
       "githubLabel": "URL ta' GitHub",
       "invalidUrl": "Daħħal URL li jibda b'http:// jew https://",
-      "saved": "Il-profil ġie aġġornat"
+      "saved": "Il-profil ġie aġġornat",
+      "displayNameLabel": "Isem li jidher (mhux obbligatorju)",
+      "displayNamePlaceholder": "Ada Lovelace",
+      "displayNameRequired": "L-isem li jidher huwa meħtieġ",
+      "displayNameTooLong": "L-isem li jidher irid ikun fih 100 karattru jew inqas",
+      "displayNameContainsAt": "L-isem li jidher ma jistax ikun fih @",
+      "displayNameInvalid": "Daħħal isem li jidher validu"
     },
     "signInMethods": {
       "title": "Metodi ta' dħul",

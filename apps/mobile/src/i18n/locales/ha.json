@@ -359,11 +359,17 @@
     "removePasskeyMessage": "Ba za ka iya shiga da wannan maɓallin shiga ba kuma.",
     "editProfile": {
       "title": "Gyara bayanin martaba",
-      "rowSubtitle": "Hanyoyin LinkedIn da GitHub",
+      "rowSubtitle": "Suna, hanyoyin haɗin LinkedIn da GitHub",
       "linkedinLabel": "URL na LinkedIn",
       "githubLabel": "URL na GitHub",
       "invalidUrl": "Shigar da URL da ya fara da http:// ko https://",
-      "saved": "An sabunta bayanin martaba"
+      "saved": "An sabunta bayanin martaba",
+      "displayNameLabel": "Sunan nuni (na zaɓi)",
+      "displayNamePlaceholder": "Ada Lovelace",
+      "displayNameRequired": "Ana buƙatar sunan nuni",
+      "displayNameTooLong": "Dole sunan nuni ya kasance haruffa 100 ko ƙasa da haka",
+      "displayNameContainsAt": "Sunan nuni ba zai iya ƙunsar @ ba",
+      "displayNameInvalid": "Shigar da ingantaccen sunan nuni"
     },
     "signInMethods": {
       "title": "Hanyoyin shiga",

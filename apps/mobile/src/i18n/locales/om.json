@@ -359,11 +359,17 @@
     "removePasskeyMessage": "Kana booda furtuu seenii kanaan seenuu hin dandeessu.",
     "editProfile": {
       "title": "Piroofaayilii gulaali",
-      "rowSubtitle": "Liinkii LinkedIn fi GitHub",
+      "rowSubtitle": "Maqaa, liinkii LinkedIn fi GitHub",
       "linkedinLabel": "URL LinkedIn",
       "githubLabel": "URL GitHub",
       "invalidUrl": "URL http:// ykn https:// jedhee jalqabu galchi",
-      "saved": "Piroofaayiliin haaromfameera"
+      "saved": "Piroofaayiliin haaromfameera",
+      "displayNameLabel": "Maqaa agarsiisaa (filannoo)",
+      "displayNamePlaceholder": "Ada Lovelace",
+      "displayNameRequired": "Maqaan agarsiisaa barbaachisaadha",
+      "displayNameTooLong": "Maqaan agarsiisaa qubee 100 fi isaa gadii ta'uu qaba",
+      "displayNameContainsAt": "Maqaan agarsiisaa @ qabaachuu hin danda'u",
+      "displayNameInvalid": "Maqaa agarsiisaa sirrii galchi"
     },
     "signInMethods": {
       "title": "Malawwan seensaa",

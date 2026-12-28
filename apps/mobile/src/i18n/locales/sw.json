@@ -359,11 +359,17 @@
     "removePasskeyMessage": "Hutaweza tena kuingia kwa ufunguo huu wa kuingia.",
     "editProfile": {
       "title": "Hariri wasifu",
-      "rowSubtitle": "Viungo vya LinkedIn na GitHub",
+      "rowSubtitle": "Jina, viungo vya LinkedIn na GitHub",
       "linkedinLabel": "URL ya LinkedIn",
       "githubLabel": "URL ya GitHub",
       "invalidUrl": "Weka URL inayoanza na http:// au https://",
-      "saved": "Wasifu umesasishwa"
+      "saved": "Wasifu umesasishwa",
+      "displayNameLabel": "Jina la kuonyesha (si lazima)",
+      "displayNamePlaceholder": "Ada Lovelace",
+      "displayNameRequired": "Jina la kuonyesha linahitajika",
+      "displayNameTooLong": "Jina la kuonyesha lazima liwe na herufi 100 au chini",
+      "displayNameContainsAt": "Jina la kuonyesha haliwezi kuwa na @",
+      "displayNameInvalid": "Weka jina la kuonyesha halali"
     },
     "signInMethods": {
       "title": "Njia za kuingia",

@@ -362,11 +362,17 @@
     "removePasskeyMessage": "Ní bheidh tú in ann síniú isteach leis an eochair rochtana seo a thuilleadh.",
     "editProfile": {
       "title": "Cuir an phróifíl in eagar",
-      "rowSubtitle": "Naisc LinkedIn agus GitHub",
+      "rowSubtitle": "Ainm, naisc LinkedIn agus GitHub",
       "linkedinLabel": "URL LinkedIn",
       "githubLabel": "URL GitHub",
       "invalidUrl": "Cuir isteach URL a thosaíonn le http:// nó https://",
-      "saved": "Nuashonraíodh an phróifíl"
+      "saved": "Nuashonraíodh an phróifíl",
+      "displayNameLabel": "Ainm taispeána (roghnach)",
+      "displayNamePlaceholder": "Ada Lovelace",
+      "displayNameRequired": "Tá ainm taispeána riachtanach",
+      "displayNameTooLong": "Ní mór ainm taispeána a bheith 100 carachtar nó níos lú",
+      "displayNameContainsAt": "Ní féidir @ a bheith in ainm taispeána",
+      "displayNameInvalid": "Cuir isteach ainm taispeána bailí"
     },
     "signInMethods": {
       "title": "Modhanna sínithe isteach",

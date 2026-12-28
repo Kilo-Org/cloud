@@ -358,11 +358,17 @@
     "removePasskeyMessage": "ဤပက်စ်ကီးဖြင့် နောက်ထပ် အကောင့်ဝင်၍ မရတော့ပါ။",
     "editProfile": {
       "title": "ပရိုဖိုင် တည်းဖြတ်ရန်",
-      "rowSubtitle": "LinkedIn နှင့် GitHub လင့်ခ်များ",
+      "rowSubtitle": "အမည်၊ LinkedIn နှင့် GitHub လင့်ခ်များ",
       "linkedinLabel": "LinkedIn URL",
       "githubLabel": "GitHub URL",
       "invalidUrl": "http:// သို့မဟုတ် https:// ဖြင့် စတင်သော URL ကို ထည့်ပါ",
-      "saved": "ပရိုဖိုင်ကို အပ်ဒိတ်လုပ်ပြီးပါပြီ"
+      "saved": "ပရိုဖိုင်ကို အပ်ဒိတ်လုပ်ပြီးပါပြီ",
+      "displayNameLabel": "ပြသအမည် (ရွေးချယ်နိုင်)",
+      "displayNamePlaceholder": "Ada Lovelace",
+      "displayNameRequired": "ပြသအမည် လိုအပ်ပါသည်",
+      "displayNameTooLong": "ပြသအမည်သည် စာလုံး ၁၀၀ သို့မဟုတ် ထိုထက်နည်းရပါမည်",
+      "displayNameContainsAt": "ပြသအမည်တွင် @ ပါဝင်၍ မရပါ",
+      "displayNameInvalid": "မှန်ကန်သော ပြသအမည်ကို ထည့်ပါ"
     },
     "signInMethods": {
       "title": "အကောင့်ဝင်နည်းလမ်းများ",

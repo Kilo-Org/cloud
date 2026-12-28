@@ -359,11 +359,17 @@
     "removePasskeyMessage": "Endi bu kirish kaliti bilan kira olmaysiz.",
     "editProfile": {
       "title": "Profilni tahrirlash",
-      "rowSubtitle": "LinkedIn va GitHub havolalari",
+      "rowSubtitle": "Ism, LinkedIn va GitHub havolalari",
       "linkedinLabel": "LinkedIn URL manzili",
       "githubLabel": "GitHub URL manzili",
       "invalidUrl": "http:// yoki https:// bilan boshlanadigan URL kiriting",
-      "saved": "Profil yangilandi"
+      "saved": "Profil yangilandi",
+      "displayNameLabel": "Ko'rsatiladigan ism (ixtiyoriy)",
+      "displayNamePlaceholder": "Ada Lovelace",
+      "displayNameRequired": "Ko'rsatiladigan ism majburiy",
+      "displayNameTooLong": "Ko'rsatiladigan ism 100 ta belgidan oshmasligi kerak",
+      "displayNameContainsAt": "Ko'rsatiladigan ismda @ bo'lishi mumkin emas",
+      "displayNameInvalid": "To'g'ri ko'rsatiladigan ism kiriting"
     },
     "signInMethods": {
       "title": "Kirish usullari",

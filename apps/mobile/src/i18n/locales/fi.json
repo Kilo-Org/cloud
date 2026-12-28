@@ -359,11 +359,17 @@
     "removePasskeyMessage": "Et voi enää kirjautua tällä pääsyavaimella.",
     "editProfile": {
       "title": "Muokkaa profiilia",
-      "rowSubtitle": "LinkedIn- ja GitHub-linkit",
+      "rowSubtitle": "Nimi, LinkedIn- ja GitHub-linkit",
       "linkedinLabel": "LinkedIn-URL",
       "githubLabel": "GitHub-URL",
       "invalidUrl": "Anna URL-osoite, joka alkaa http:// tai https://",
-      "saved": "Profiili päivitetty"
+      "saved": "Profiili päivitetty",
+      "displayNameLabel": "Näyttönimi (valinnainen)",
+      "displayNamePlaceholder": "Ada Lovelace",
+      "displayNameRequired": "Näyttönimi on pakollinen",
+      "displayNameTooLong": "Näyttönimessä saa olla enintään 100 merkkiä",
+      "displayNameContainsAt": "Näyttönimi ei voi sisältää @-merkkiä",
+      "displayNameInvalid": "Anna kelvollinen näyttönimi"
     },
     "signInMethods": {
       "title": "Kirjautumistavat",

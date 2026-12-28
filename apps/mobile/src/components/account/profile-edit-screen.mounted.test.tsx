@@ -141,11 +141,15 @@ function field(root: ReactTestRenderer['root'], label: string) {
   return only;
 }
 
-/** Type into the GitHub field, as a reader editing the link would. */
-function typeGithub(root: ReactTestRenderer['root'], value: string): void {
+/** Type into a field, as a reader editing it would. */
+function typeInto(root: ReactTestRenderer['root'], label: string, value: string): void {
   act(() => {
-    (field(root, 'GitHub URL').props.onChangeText as (value: string) => void)(value);
+    (field(root, label).props.onChangeText as (value: string) => void)(value);
   });
+}
+
+function typeGithub(root: ReactTestRenderer['root'], value: string): void {
+  typeInto(root, 'GitHub URL', value);
 }
 
 function saveButton(root: ReactTestRenderer['root']) {
@@ -211,8 +215,55 @@ describe('ProfileEditScreen', () => {
     };
     const root = await mount();
 
+    expect(field(root, 'Display name (optional)').props.defaultValue).toBe('');
+    expect(field(root, 'Display name (optional)').props.placeholder).toBe('Ada Lovelace');
     expect(field(root, 'LinkedIn URL').props.defaultValue).toBe('https://www.linkedin.com/in/ada');
     expect(field(root, 'GitHub URL').props.defaultValue).toBe('https://github.com/ada');
+  });
+
+  it('submits a trimmed display name and returns on success', async () => {
+    const root = await mount();
+
+    typeInto(root, 'Display name (optional)', '  Ada Lovelace  ');
+    press(root);
+
+    expect(state.mutate).toHaveBeenCalledWith({ display_name: 'Ada Lovelace' });
+
+    act(() => {
+      state.mutations[0]?.onSuccess?.();
+    });
+    expect(state.invalidate).toHaveBeenCalledWith({ queryKey: [] });
+    expect(state.back).toHaveBeenCalledTimes(1);
+  });
+
+  it('omits the display name from a links-only save', async () => {
+    const root = await mount();
+
+    typeGithub(root, 'https://github.com/ada');
+    press(root);
+
+    expect(state.mutate).toHaveBeenCalledWith({ github_url: 'https://github.com/ada' });
+  });
+
+  it('rejects an invalid display name inline without a round trip', async () => {
+    const cases: readonly (readonly [string, string])[] = [
+      ['   ', 'Display name is required'],
+      ['a'.repeat(101), 'Display name must be 100 characters or fewer'],
+      ['ada@example.com', 'Display name cannot contain @'],
+      ['ada＠example.com', 'Display name cannot contain @'],
+      ['---', 'Enter a valid display name'],
+      ['undefined', 'Enter a valid display name'],
+    ];
+    const root = await mount();
+
+    for (const [value, message] of cases) {
+      typeInto(root, 'Display name (optional)', value);
+      press(root);
+
+      expect(state.mutate).not.toHaveBeenCalled();
+      expect(state.back).not.toHaveBeenCalled();
+      expect(field(root, 'Display name (optional)').props.error).toBe(message);
+    }
   });
 
   it('submits only the edited link and returns on success', async () => {
@@ -388,6 +439,7 @@ describe('ProfileEditScreen', () => {
     // The pending repaint of an Android text input publishes a text state built
     // from `defaultValue`, the link last saved, so the fields never take the
     // pending disable: they would show the old link instead of the one being sent.
+    expect(field(root, 'Display name (optional)').props.disabled).toBeUndefined();
     expect(field(root, 'LinkedIn URL').props.disabled).toBeUndefined();
     expect(field(root, 'GitHub URL').props.disabled).toBeUndefined();
     expect(saveButton(root).props.loading).toBe(true);

@@ -359,11 +359,17 @@
     "removePasskeyMessage": "ამ წვდომის გასაღებით ვეღარ შეძლებთ შესვლას.",
     "editProfile": {
       "title": "პროფილის რედაქტირება",
-      "rowSubtitle": "LinkedIn-ისა და GitHub-ის ბმულები",
+      "rowSubtitle": "სახელი, LinkedIn და GitHub ბმულები",
       "linkedinLabel": "LinkedIn-ის URL",
       "githubLabel": "GitHub-ის URL",
       "invalidUrl": "შეიყვანეთ URL, რომელიც იწყება http://-ით ან https://-ით",
-      "saved": "პროფილი განახლდა"
+      "saved": "პროფილი განახლდა",
+      "displayNameLabel": "საჩვენებელი სახელი (არასავალდებულო)",
+      "displayNamePlaceholder": "Ada Lovelace",
+      "displayNameRequired": "საჩვენებელი სახელი სავალდებულოა",
+      "displayNameTooLong": "საჩვენებელი სახელი უნდა იყოს 100 სიმბოლო ან ნაკლები",
+      "displayNameContainsAt": "საჩვენებელი სახელი არ შეიძლება შეიცავდეს @",
+      "displayNameInvalid": "შეიყვანეთ სწორი საჩვენებელი სახელი"
     },
     "signInMethods": {
       "title": "შესვლის მეთოდები",

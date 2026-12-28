@@ -359,11 +359,17 @@
     "removePasskeyMessage": "ಈ ಪಾಸ್ಕೀಯಿಂದ ಇನ್ನು ಸೈನ್ ಇನ್ ಮಾಡಲು ಸಾಧ್ಯವಿಲ್ಲ.",
     "editProfile": {
       "title": "ಪ್ರೊಫೈಲ್ ಎಡಿಟ್ ಮಾಡಿ",
-      "rowSubtitle": "LinkedIn ಮತ್ತು GitHub ಲಿಂಕ್‌ಗಳು",
+      "rowSubtitle": "ಹೆಸರು, LinkedIn ಮತ್ತು GitHub ಲಿಂಕ್‌ಗಳು",
       "linkedinLabel": "LinkedIn URL",
       "githubLabel": "GitHub URL",
       "invalidUrl": "http:// ಅಥವಾ https:// ನಿಂದ ಪ್ರಾರಂಭವಾಗುವ URL ನಮೂದಿಸಿ",
-      "saved": "ಪ್ರೊಫೈಲ್ ಅಪ್‌ಡೇಟ್ ಮಾಡಲಾಗಿದೆ"
+      "saved": "ಪ್ರೊಫೈಲ್ ಅಪ್‌ಡೇಟ್ ಮಾಡಲಾಗಿದೆ",
+      "displayNameLabel": "ಪ್ರದರ್ಶನ ಹೆಸರು (ಐಚ್ಛಿಕ)",
+      "displayNamePlaceholder": "ಆಡಾ ಲವ್‌ಲೇಸ್",
+      "displayNameRequired": "ಪ್ರದರ್ಶನ ಹೆಸರು ಅಗತ್ಯವಿದೆ",
+      "displayNameTooLong": "ಪ್ರದರ್ಶನ ಹೆಸರು 100 ಅಕ್ಷರಗಳು ಅಥವಾ ಕಡಿಮೆ ಇರಬೇಕು",
+      "displayNameContainsAt": "ಪ್ರದರ್ಶನ ಹೆಸರಿನಲ್ಲಿ @ ಇರಬಾರದು",
+      "displayNameInvalid": "ಸರಿಯಾದ ಪ್ರದರ್ಶನ ಹೆಸರನ್ನು ನಮೂದಿಸಿ"
     },
     "signInMethods": {
       "title": "ಸೈನ್ ಇನ್ ವಿಧಾನಗಳು",

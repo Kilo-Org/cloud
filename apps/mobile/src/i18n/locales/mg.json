@@ -359,11 +359,17 @@
     "removePasskeyMessage": "Tsy afaka hiditra amin'ity fanalahidin'ny fidirana ity intsony ianao.",
     "editProfile": {
       "title": "Ovay ny mombamomba",
-      "rowSubtitle": "Rohy LinkedIn sy GitHub",
+      "rowSubtitle": "Anarana, rohy LinkedIn ary rohy GitHub",
       "linkedinLabel": "URL LinkedIn",
       "githubLabel": "URL GitHub",
       "invalidUrl": "Ampidiro URL manomboka amin'ny http:// na https://",
-      "saved": "Voavao ny mombamomba"
+      "saved": "Voavao ny mombamomba",
+      "displayNameLabel": "Anarana aseho (tsy voatery)",
+      "displayNamePlaceholder": "Ada Lovelace",
+      "displayNameRequired": "Tsy maintsy ampidirina ny anarana aseho",
+      "displayNameTooLong": "Tsy maintsy 100 tarehintsoratra na latsaka ny anarana aseho",
+      "displayNameContainsAt": "Tsy azo ampidirina @ ao amin'ny anarana aseho",
+      "displayNameInvalid": "Ampidiro anarana aseho manan-kery"
     },
     "signInMethods": {
       "title": "Fomba fidirana",

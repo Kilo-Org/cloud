@@ -359,11 +359,17 @@
     "removePasskeyMessage": "ඔබට තවදුරටත් මෙම ප්‍රවේශ යතුරෙන් පිවිසිය නොහැක.",
     "editProfile": {
       "title": "පැතිකඩ සංස්කරණය කරන්න",
-      "rowSubtitle": "LinkedIn සහ GitHub සබැඳි",
+      "rowSubtitle": "නම, LinkedIn සහ GitHub සබැඳි",
       "linkedinLabel": "LinkedIn URL",
       "githubLabel": "GitHub URL",
       "invalidUrl": "http:// හෝ https:// වලින් ආරම්භ වන URL එකක් ඇතුළත් කරන්න",
-      "saved": "පැතිකඩ යාවත්කාලීන කරන ලදී"
+      "saved": "පැතිකඩ යාවත්කාලීන කරන ලදී",
+      "displayNameLabel": "පෙන්වන නම (විකල්ප)",
+      "displayNamePlaceholder": "Ada Lovelace",
+      "displayNameRequired": "පෙන්වන නම අවශ්‍ය වේ",
+      "displayNameTooLong": "පෙන්වන නම අක්ෂර 100කට නොවැඩි විය යුතුය",
+      "displayNameContainsAt": "පෙන්වන නමේ @ අඩංගු විය නොහැක",
+      "displayNameInvalid": "වලංගු පෙන්වන නමක් ඇතුළත් කරන්න"
     },
     "signInMethods": {
       "title": "පුරනය වීමේ ක්‍රම",

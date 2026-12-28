@@ -360,11 +360,17 @@
     "removePasskeyMessage": "לא תוכלו עוד להיכנס עם מפתח הגישה הזה.",
     "editProfile": {
       "title": "עריכת הפרופיל",
-      "rowSubtitle": "קישורים ל-LinkedIn ול-GitHub",
+      "rowSubtitle": "שם, קישורי LinkedIn ו-GitHub",
       "linkedinLabel": "כתובת URL של LinkedIn",
       "githubLabel": "כתובת URL של GitHub",
       "invalidUrl": "יש להזין כתובת URL שמתחילה ב-http:// או ב-https://",
-      "saved": "הפרופיל עודכן"
+      "saved": "הפרופיל עודכן",
+      "displayNameLabel": "שם תצוגה (אופציונלי)",
+      "displayNamePlaceholder": "Ada Lovelace",
+      "displayNameRequired": "שם תצוגה הוא שדה חובה",
+      "displayNameTooLong": "שם התצוגה יכול להכיל עד 100 תווים",
+      "displayNameContainsAt": "שם תצוגה לא יכול להכיל @",
+      "displayNameInvalid": "יש להזין שם תצוגה תקין"
     },
     "signInMethods": {
       "title": "שיטות התחברות",

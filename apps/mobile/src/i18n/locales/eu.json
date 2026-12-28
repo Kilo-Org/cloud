@@ -359,11 +359,17 @@
     "removePasskeyMessage": "Ezingo duzu gehiago sarbide-gako honekin saioa hasi.",
     "editProfile": {
       "title": "Editatu profila",
-      "rowSubtitle": "LinkedIn eta GitHub estekak",
+      "rowSubtitle": "Izena, LinkedIn eta GitHub estekak",
       "linkedinLabel": "LinkedIn URLa",
       "githubLabel": "GitHub URLa",
       "invalidUrl": "Idatzi http:// edo https:// hasiera duen URL bat",
-      "saved": "Profila eguneratu da"
+      "saved": "Profila eguneratu da",
+      "displayNameLabel": "Bistaratzeko izena (aukerakoa)",
+      "displayNamePlaceholder": "Ada Lovelace",
+      "displayNameRequired": "Bistaratzeko izena beharrezkoa da",
+      "displayNameTooLong": "Bistaratzeko izenak 100 karaktere edo gutxiago izan behar ditu",
+      "displayNameContainsAt": "Bistaratzeko izenak ezin du @ izan",
+      "displayNameInvalid": "Sartu baliozko bistaratzeko izen bat"
     },
     "signInMethods": {
       "title": "Saioa hasteko metodoak",

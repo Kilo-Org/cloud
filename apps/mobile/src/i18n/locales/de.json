@@ -359,11 +359,17 @@
     "removePasskeyMessage": "Du kannst dich mit diesem Passkey nicht mehr anmelden.",
     "editProfile": {
       "title": "Profil bearbeiten",
-      "rowSubtitle": "LinkedIn- und GitHub-Links",
+      "rowSubtitle": "Name, LinkedIn- und GitHub-Links",
       "linkedinLabel": "LinkedIn-URL",
       "githubLabel": "GitHub-URL",
       "invalidUrl": "Gib eine URL ein, die mit http:// oder https:// beginnt",
-      "saved": "Profil aktualisiert"
+      "saved": "Profil aktualisiert",
+      "displayNameLabel": "Anzeigename (optional)",
+      "displayNamePlaceholder": "Ada Lovelace",
+      "displayNameRequired": "Anzeigename ist erforderlich",
+      "displayNameTooLong": "Anzeigename darf höchstens 100 Zeichen lang sein",
+      "displayNameContainsAt": "Anzeigename darf kein @ enthalten",
+      "displayNameInvalid": "Gib einen gültigen Anzeigenamen ein"
     },
     "signInMethods": {
       "title": "Anmeldemethoden",

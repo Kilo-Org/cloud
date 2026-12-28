@@ -359,11 +359,17 @@
     "removePasskeyMessage": "በዚህ ፓስኪ ከእንግዲህ መግባት አይችሉም።",
     "editProfile": {
       "title": "መገለጫ ያርትዑ",
-      "rowSubtitle": "የLinkedIn እና የGitHub አገናኞች",
+      "rowSubtitle": "ስም፣ የLinkedIn እና የGitHub አገናኞች",
       "linkedinLabel": "የLinkedIn URL",
       "githubLabel": "የGitHub URL",
       "invalidUrl": "በhttp:// ወይም በhttps:// የሚጀምር URL ያስገቡ",
-      "saved": "መገለጫው ተዘምኗል"
+      "saved": "መገለጫው ተዘምኗል",
+      "displayNameLabel": "የማሳያ ስም (አማራጭ)",
+      "displayNamePlaceholder": "Ada Lovelace",
+      "displayNameRequired": "የማሳያ ስም ያስፈልጋል",
+      "displayNameTooLong": "የማሳያ ስም 100 ቁምፊዎች ወይም ከዚያ በታች መሆን አለበት",
+      "displayNameContainsAt": "የማሳያ ስም @ ሊይዝ አይችልም",
+      "displayNameInvalid": "ትክክለኛ የማሳያ ስም ያስገቡ"
     },
     "signInMethods": {
       "title": "የመግቢያ ዘዴዎች",

@@ -358,11 +358,17 @@
     "removePasskeyMessage": "คุณจะไม่สามารถลงชื่อเข้าใช้ด้วยพาสคีย์นี้ได้อีก",
     "editProfile": {
       "title": "แก้ไขโปรไฟล์",
-      "rowSubtitle": "ลิงก์ LinkedIn และ GitHub",
+      "rowSubtitle": "ชื่อ ลิงก์ LinkedIn และ GitHub",
       "linkedinLabel": "URL ของ LinkedIn",
       "githubLabel": "URL ของ GitHub",
       "invalidUrl": "ป้อน URL ที่ขึ้นต้นด้วย http:// หรือ https://",
-      "saved": "อัปเดตโปรไฟล์แล้ว"
+      "saved": "อัปเดตโปรไฟล์แล้ว",
+      "displayNameLabel": "ชื่อที่แสดง (ไม่บังคับ)",
+      "displayNamePlaceholder": "Ada Lovelace",
+      "displayNameRequired": "ต้องระบุชื่อที่แสดง",
+      "displayNameTooLong": "ชื่อที่แสดงต้องไม่เกิน 100 ตัวอักษร",
+      "displayNameContainsAt": "ชื่อที่แสดงต้องไม่มี @",
+      "displayNameInvalid": "ป้อนชื่อที่แสดงที่ถูกต้อง"
     },
     "signInMethods": {
       "title": "วิธีการลงชื่อเข้าใช้",

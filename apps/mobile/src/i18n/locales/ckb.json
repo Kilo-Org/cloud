@@ -359,11 +359,17 @@
     "removePasskeyMessage": "دیگر ناتوانیت بەم کلیلی چوونەژوورەوە بچیتە ژوورەوە.",
     "editProfile": {
       "title": "دەستکاریکردنی پرۆفایل",
-      "rowSubtitle": "بەستەرەکانی LinkedIn و GitHub",
+      "rowSubtitle": "ناو، بەستەرەکانی LinkedIn و GitHub",
       "linkedinLabel": "URLی LinkedIn",
       "githubLabel": "URLی GitHub",
       "invalidUrl": "URLێک بنووسە کە بە http:// یان https:// دەست پێ بکات",
-      "saved": "پرۆفایل نوێکرایەوە"
+      "saved": "پرۆفایل نوێکرایەوە",
+      "displayNameLabel": "ناوی پیشاندراو (ئارەزوومەندانە)",
+      "displayNamePlaceholder": "Ada Lovelace",
+      "displayNameRequired": "ناوی پیشاندراو پێویستە",
+      "displayNameTooLong": "ناوی پیشاندراو نابێت لە ١٠٠ پیت زیاتر بێت",
+      "displayNameContainsAt": "ناوی پیشاندراو نابێت @ لەخۆبگرێت",
+      "displayNameInvalid": "ناوی پیشاندراوێکی دروست بنووسە"
     },
     "signInMethods": {
       "title": "ڕێگاکانی چوونەژوورەوە",

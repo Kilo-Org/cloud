@@ -360,11 +360,17 @@
     "removePasskeyMessage": "Nu te vei mai putea autentifica cu această cheie de acces.",
     "editProfile": {
       "title": "Editează profilul",
-      "rowSubtitle": "Linkuri LinkedIn și GitHub",
+      "rowSubtitle": "Nume, linkuri LinkedIn și GitHub",
       "linkedinLabel": "URL LinkedIn",
       "githubLabel": "URL GitHub",
       "invalidUrl": "Introdu un URL care începe cu http:// sau https://",
-      "saved": "Profil actualizat"
+      "saved": "Profil actualizat",
+      "displayNameLabel": "Nume afișat (opțional)",
+      "displayNamePlaceholder": "Ada Lovelace",
+      "displayNameRequired": "Numele afișat este obligatoriu",
+      "displayNameTooLong": "Numele afișat trebuie să aibă cel mult 100 de caractere",
+      "displayNameContainsAt": "Numele afișat nu poate conține @",
+      "displayNameInvalid": "Introdu un nume afișat valid"
     },
     "signInMethods": {
       "title": "Metode de autentificare",

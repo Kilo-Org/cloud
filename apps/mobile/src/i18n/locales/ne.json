@@ -359,11 +359,17 @@
     "removePasskeyMessage": "अब तपाईं यो पासकीबाट साइन इन गर्न सक्नुहुने छैन।",
     "editProfile": {
       "title": "प्रोफाइल सम्पादन गर्नुहोस्",
-      "rowSubtitle": "LinkedIn र GitHub लिङ्कहरू",
+      "rowSubtitle": "नाम, LinkedIn र GitHub लिङ्कहरू",
       "linkedinLabel": "LinkedIn URL",
       "githubLabel": "GitHub URL",
       "invalidUrl": "http:// वा https:// बाट सुरु हुने URL प्रविष्ट गर्नुहोस्",
-      "saved": "प्रोफाइल अद्यावधिक गरियो"
+      "saved": "प्रोफाइल अद्यावधिक गरियो",
+      "displayNameLabel": "देखाउने नाम (वैकल्पिक)",
+      "displayNamePlaceholder": "Ada Lovelace",
+      "displayNameRequired": "देखाउने नाम आवश्यक छ",
+      "displayNameTooLong": "देखाउने नाम १०० वर्ण वा कम हुनुपर्छ",
+      "displayNameContainsAt": "देखाउने नाममा @ हुन सक्दैन",
+      "displayNameInvalid": "मान्य देखाउने नाम प्रविष्ट गर्नुहोस्"
     },
     "signInMethods": {
       "title": "साइन इन विधिहरू",

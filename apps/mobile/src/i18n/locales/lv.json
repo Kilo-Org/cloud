@@ -360,11 +360,17 @@
     "removePasskeyMessage": "Jūs vairs nevarēsiet pierakstīties ar šo piekļuves atslēgu.",
     "editProfile": {
       "title": "Rediģēt profilu",
-      "rowSubtitle": "LinkedIn un GitHub saites",
+      "rowSubtitle": "Vārds, LinkedIn un GitHub saites",
       "linkedinLabel": "LinkedIn URL",
       "githubLabel": "GitHub URL",
       "invalidUrl": "Ievadi URL, kas sākas ar http:// vai https://",
-      "saved": "Profils atjaunināts"
+      "saved": "Profils atjaunināts",
+      "displayNameLabel": "Parādāmais vārds (neobligāti)",
+      "displayNamePlaceholder": "Ada Lovelace",
+      "displayNameRequired": "Parādāmais vārds ir obligāts",
+      "displayNameTooLong": "Parādāmais vārds nedrīkst būt garāks par 100 rakstzīmēm",
+      "displayNameContainsAt": "Parādāmais vārds nedrīkst saturēt @",
+      "displayNameInvalid": "Ievadi derīgu parādāmo vārdu"
     },
     "signInMethods": {
       "title": "Pierakstīšanās metodes",

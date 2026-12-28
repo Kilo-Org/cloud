@@ -358,11 +358,17 @@
     "removePasskeyMessage": "Ị gaghị enwe ike ịbanye na igodo nbanye a ọzọ.",
     "editProfile": {
       "title": "Dezie profaịlụ",
-      "rowSubtitle": "Njikọ LinkedIn na GitHub",
+      "rowSubtitle": "Aha, njikọ LinkedIn na GitHub",
       "linkedinLabel": "URL LinkedIn",
       "githubLabel": "URL GitHub",
       "invalidUrl": "Tinye URL na-amalite na http:// ma ọ bụ https://",
-      "saved": "Emelitere profaịlụ"
+      "saved": "Emelitere profaịlụ",
+      "displayNameLabel": "Aha ngosi (nhọrọ)",
+      "displayNamePlaceholder": "Ada Lovelace",
+      "displayNameRequired": "Aha ngosi dị mkpa",
+      "displayNameTooLong": "Aha ngosi ga-enwerịrị mkpụrụ edemede 100 ma ọ bụ nke dị nta",
+      "displayNameContainsAt": "Aha ngosi enweghị ike ịnwe @",
+      "displayNameInvalid": "Tinye aha ngosi ziri ezi"
     },
     "signInMethods": {
       "title": "Ụzọ ịbanye",

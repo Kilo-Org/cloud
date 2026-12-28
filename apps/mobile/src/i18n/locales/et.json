@@ -359,11 +359,17 @@
     "removePasskeyMessage": "Sa ei saa enam selle pääsuvõtmega sisse logida.",
     "editProfile": {
       "title": "Muuda profiili",
-      "rowSubtitle": "LinkedIn- ja GitHub-lingid",
+      "rowSubtitle": "Nimi, LinkedIni ja GitHubi lingid",
       "linkedinLabel": "LinkedIni URL",
       "githubLabel": "GitHubi URL",
       "invalidUrl": "Sisesta URL, mis algab http:// või https://",
-      "saved": "Profiil on uuendatud"
+      "saved": "Profiil on uuendatud",
+      "displayNameLabel": "Kuvatav nimi (valikuline)",
+      "displayNamePlaceholder": "Ada Lovelace",
+      "displayNameRequired": "Kuvatav nimi on kohustuslik",
+      "displayNameTooLong": "Kuvatav nimi võib olla kuni 100 tähemärki pikk",
+      "displayNameContainsAt": "Kuvatav nimi ei tohi sisaldada @",
+      "displayNameInvalid": "Sisesta kehtiv kuvatav nimi"
     },
     "signInMethods": {
       "title": "Sisselogimisviisid",

@@ -265,9 +265,8 @@ export function redirectSystemPath({
       return `/(auth)/security-agent-reauthorize-fixture${reauthorizeFixtureMatch[1] ?? ''}`;
     }
     const fixtureRoute = modelPickerFixtureRoute(path);
-    if (fixtureRoute) {
-      return fixtureRoute;
-    }
+    // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
+    if (fixtureRoute) return fixtureRoute;
     // Dev-only organization invoices screen against fixed Stripe answers
     // (`dev/organization-invoices-fixture/<listed|empty|error>`): the list is a
     // Stripe read a local stack cannot serve, so every capture state routes
@@ -404,6 +403,9 @@ export function redirectSystemPath({
     if (patFixture) return '/(auth)/personal-access-tokens-fixture';
     // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
     if (/(?:^|\/)dev\/support-fixture\/?(?:[?#].*)?$/.test(path)) return '/(auth)/support-fixture';
+    // Dev-only Edit profile form (`kiloapp:///dev/profile-edit-fixture`).
+    // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
+    if (path.includes('dev/profile-edit-fixture')) return '/(auth)/profile-edit-fixture';
   }
   if (handleAppActionPath({ path, initial })) {
     return null;

@@ -359,11 +359,17 @@
     "removePasskeyMessage": "Xa non poderás iniciar sesión con esta chave de acceso.",
     "editProfile": {
       "title": "Editar o perfil",
-      "rowSubtitle": "Ligazóns de LinkedIn e GitHub",
+      "rowSubtitle": "Nome e ligazóns de LinkedIn e GitHub",
       "linkedinLabel": "URL de LinkedIn",
       "githubLabel": "URL de GitHub",
       "invalidUrl": "Introduce un URL que comece por http:// ou https://",
-      "saved": "Perfil actualizado"
+      "saved": "Perfil actualizado",
+      "displayNameLabel": "Nome visible (opcional)",
+      "displayNamePlaceholder": "Ada Lovelace",
+      "displayNameRequired": "O nome visible é obrigatorio",
+      "displayNameTooLong": "O nome visible debe ter 100 caracteres ou menos",
+      "displayNameContainsAt": "O nome visible non pode conter @",
+      "displayNameInvalid": "Introduce un nome visible válido"
     },
     "signInMethods": {
       "title": "Métodos de inicio de sesión",

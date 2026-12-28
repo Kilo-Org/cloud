@@ -358,11 +358,17 @@
     "removePasskeyMessage": "Ìwọ kò ní lè wọlé pẹ̀lú passkey yìí mọ́.",
     "editProfile": {
       "title": "Ṣàtúnṣe profaili",
-      "rowSubtitle": "Àwọn ìjápọ̀ LinkedIn àti GitHub",
+      "rowSubtitle": "Orúkọ, àwọn ìjápọ̀ LinkedIn àti GitHub",
       "linkedinLabel": "URL LinkedIn",
       "githubLabel": "URL GitHub",
       "invalidUrl": "Tẹ URL tí ó bẹ̀rẹ̀ pẹ̀lú http:// tàbí https://",
-      "saved": "A ti ṣe ìmúdójúìwọ̀n profaili"
+      "saved": "A ti ṣe ìmúdójúìwọ̀n profaili",
+      "displayNameLabel": "Orúkọ ìfihàn (àṣàyàn)",
+      "displayNamePlaceholder": "Ada Lovelace",
+      "displayNameRequired": "Orúkọ ìfihàn jẹ́ dandan",
+      "displayNameTooLong": "Orúkọ ìfihàn gbọ́dọ̀ jẹ́ àmì 100 tàbí kéré sí i",
+      "displayNameContainsAt": "Orúkọ ìfihàn kò lè ní @",
+      "displayNameInvalid": "Tẹ orúkọ ìfihàn tó tọ́ sí"
     },
     "signInMethods": {
       "title": "Àwọn ọ̀nà ìwọlé",

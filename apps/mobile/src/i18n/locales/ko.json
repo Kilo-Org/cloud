@@ -358,11 +358,17 @@
     "removePasskeyMessage": "이 패스키로는 더 이상 로그인할 수 없습니다.",
     "editProfile": {
       "title": "프로필 편집",
-      "rowSubtitle": "LinkedIn 및 GitHub 링크",
+      "rowSubtitle": "이름, LinkedIn 및 GitHub 링크",
       "linkedinLabel": "LinkedIn URL",
       "githubLabel": "GitHub URL",
       "invalidUrl": "http:// 또는 https://로 시작하는 URL을 입력하세요",
-      "saved": "프로필이 업데이트됨"
+      "saved": "프로필이 업데이트됨",
+      "displayNameLabel": "표시 이름(선택 사항)",
+      "displayNamePlaceholder": "Ada Lovelace",
+      "displayNameRequired": "표시 이름은 필수입니다",
+      "displayNameTooLong": "표시 이름은 100자 이하여야 합니다",
+      "displayNameContainsAt": "표시 이름에는 @를 포함할 수 없습니다",
+      "displayNameInvalid": "유효한 표시 이름을 입력하세요"
     },
     "signInMethods": {
       "title": "로그인 방법",

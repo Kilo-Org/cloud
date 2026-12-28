@@ -359,11 +359,17 @@
     "removePasskeyMessage": "Je kunt je met deze passkey niet meer aanmelden.",
     "editProfile": {
       "title": "Profiel bewerken",
-      "rowSubtitle": "LinkedIn- en GitHub-links",
+      "rowSubtitle": "Naam, LinkedIn- en GitHub-links",
       "linkedinLabel": "LinkedIn-URL",
       "githubLabel": "GitHub-URL",
       "invalidUrl": "Voer een URL in die begint met http:// of https://",
-      "saved": "Profiel bijgewerkt"
+      "saved": "Profiel bijgewerkt",
+      "displayNameLabel": "Weergavenaam (optioneel)",
+      "displayNamePlaceholder": "Ada Lovelace",
+      "displayNameRequired": "Weergavenaam is verplicht",
+      "displayNameTooLong": "Weergavenaam mag maximaal 100 tekens bevatten",
+      "displayNameContainsAt": "Weergavenaam mag geen @ bevatten",
+      "displayNameInvalid": "Voer een geldige weergavenaam in"
     },
     "signInMethods": {
       "title": "Aanmeldmethoden",

@@ -361,11 +361,17 @@
     "removePasskeyMessage": "Týmto prístupovým kľúčom sa už nebudete môcť prihlásiť.",
     "editProfile": {
       "title": "Upraviť profil",
-      "rowSubtitle": "Odkazy na LinkedIn a GitHub",
+      "rowSubtitle": "Meno, odkazy na LinkedIn a GitHub",
       "linkedinLabel": "URL na LinkedIn",
       "githubLabel": "URL na GitHub",
       "invalidUrl": "Zadaj URL, ktorá začína http:// alebo https://",
-      "saved": "Profil bol aktualizovaný"
+      "saved": "Profil bol aktualizovaný",
+      "displayNameLabel": "Zobrazované meno (voliteľné)",
+      "displayNamePlaceholder": "Ada Lovelace",
+      "displayNameRequired": "Zobrazované meno je povinné",
+      "displayNameTooLong": "Zobrazované meno môže mať najviac 100 znakov",
+      "displayNameContainsAt": "Zobrazované meno nemôže obsahovať @",
+      "displayNameInvalid": "Zadaj platné zobrazované meno"
     },
     "signInMethods": {
       "title": "Spôsoby prihlásenia",

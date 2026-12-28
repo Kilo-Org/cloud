@@ -359,11 +359,17 @@
     "removePasskeyMessage": "تاسو به نور د دې ننوتلو کیلي سره ننوتل نشئ کولی.",
     "editProfile": {
       "title": "پروفایل سم کړئ",
-      "rowSubtitle": "د LinkedIn او GitHub لینکونه",
+      "rowSubtitle": "نوم، د LinkedIn او GitHub لینکونه",
       "linkedinLabel": "د LinkedIn URL",
       "githubLabel": "د GitHub URL",
       "invalidUrl": "داسې URL ولیکئ چې په http:// یا https:// پیل شي",
-      "saved": "پروفایل تازه شو"
+      "saved": "پروفایل تازه شو",
+      "displayNameLabel": "ښکاره نوم (اختیاري)",
+      "displayNamePlaceholder": "Ada Lovelace",
+      "displayNameRequired": "ښکاره نوم اړین دی",
+      "displayNameTooLong": "ښکاره نوم باید له ۱۰۰ تورو څخه زیات نه وي",
+      "displayNameContainsAt": "ښکاره نوم کې @ نشي کېدلی",
+      "displayNameInvalid": "یو سم ښکاره نوم ولیکئ"
     },
     "signInMethods": {
       "title": "د ننوتلو لارې",

@@ -361,11 +361,17 @@
     "removePasskeyMessage": "Daugiau negalėsite prisijungti su šiuo priėjimo raktu.",
     "editProfile": {
       "title": "Redaguoti profilį",
-      "rowSubtitle": "LinkedIn ir GitHub nuorodos",
+      "rowSubtitle": "Vardas, „LinkedIn“ ir „GitHub“ nuorodos",
       "linkedinLabel": "LinkedIn URL",
       "githubLabel": "GitHub URL",
       "invalidUrl": "Įveskite URL, prasidedantį http:// arba https://",
-      "saved": "Profilis atnaujintas"
+      "saved": "Profilis atnaujintas",
+      "displayNameLabel": "Rodomas vardas (neprivaloma)",
+      "displayNamePlaceholder": "Ada Lovelace",
+      "displayNameRequired": "Būtina nurodyti rodomą vardą",
+      "displayNameTooLong": "Rodomas vardas negali būti ilgesnis nei 100 simbolių",
+      "displayNameContainsAt": "Rodomame varde negali būti @",
+      "displayNameInvalid": "Įveskite tinkamą rodomą vardą"
     },
     "signInMethods": {
       "title": "Prisijungimo būdai",

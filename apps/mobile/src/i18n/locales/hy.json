@@ -359,11 +359,17 @@
     "removePasskeyMessage": "Այլևս չեք կարողանա մուտք գործել այս մուտքի բանալիով։",
     "editProfile": {
       "title": "Խմբագրել պրոֆիլը",
-      "rowSubtitle": "LinkedIn և GitHub հղումներ",
+      "rowSubtitle": "Անուն, LinkedIn և GitHub հղումներ",
       "linkedinLabel": "LinkedIn URL",
       "githubLabel": "GitHub URL",
       "invalidUrl": "Մուտքագրեք http:// կամ https:// նախածանցով սկսվող URL",
-      "saved": "Պրոֆիլը թարմացվեց"
+      "saved": "Պրոֆիլը թարմացվեց",
+      "displayNameLabel": "Ցուցադրվող անուն (ըստ ցանկության)",
+      "displayNamePlaceholder": "Ada Lovelace",
+      "displayNameRequired": "Ցուցադրվող անունը պարտադիր է",
+      "displayNameTooLong": "Ցուցադրվող անունը պետք է ունենա 100 կամ ավելի քիչ նիշ",
+      "displayNameContainsAt": "Ցուցադրվող անունը չի կարող պարունակել @",
+      "displayNameInvalid": "Մուտքագրեք վավեր ցուցադրվող անուն"
     },
     "signInMethods": {
       "title": "Մուտքի եղանակներ",

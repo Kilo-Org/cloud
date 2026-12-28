@@ -359,11 +359,17 @@
     "removePasskeyMessage": "Artık bu geçiş anahtarıyla oturum açamayacaksınız.",
     "editProfile": {
       "title": "Profili düzenle",
-      "rowSubtitle": "LinkedIn ve GitHub bağlantıları",
+      "rowSubtitle": "Ad, LinkedIn ve GitHub bağlantıları",
       "linkedinLabel": "LinkedIn URL'si",
       "githubLabel": "GitHub URL'si",
       "invalidUrl": "http:// veya https:// ile başlayan bir URL gir",
-      "saved": "Profil güncellendi"
+      "saved": "Profil güncellendi",
+      "displayNameLabel": "Görünen ad (isteğe bağlı)",
+      "displayNamePlaceholder": "Ada Lovelace",
+      "displayNameRequired": "Görünen ad gerekli",
+      "displayNameTooLong": "Görünen ad en fazla 100 karakter olabilir",
+      "displayNameContainsAt": "Görünen ad @ içeremez",
+      "displayNameInvalid": "Geçerli bir görünen ad girin"
     },
     "signInMethods": {
       "title": "Oturum açma yöntemleri",

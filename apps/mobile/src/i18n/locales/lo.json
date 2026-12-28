@@ -358,11 +358,17 @@
     "removePasskeyMessage": "ທ່ານຈະບໍ່ສາມາດເຂົ້າສູ່ລະບົບດ້ວຍກະແຈເຂົ້ານີ້ໄດ້ອີກ.",
     "editProfile": {
       "title": "ແກ້ໄຂໂປຣໄຟລ໌",
-      "rowSubtitle": "ລິ້ງ LinkedIn ແລະ GitHub",
+      "rowSubtitle": "ຊື່, ລິ້ງ LinkedIn ແລະ GitHub",
       "linkedinLabel": "URL ຂອງ LinkedIn",
       "githubLabel": "URL ຂອງ GitHub",
       "invalidUrl": "ປ້ອນ URL ທີ່ຂຶ້ນຕົ້ນດ້ວຍ http:// ຫຼື https://",
-      "saved": "ອັບເດດໂປຣໄຟລ໌ແລ້ວ"
+      "saved": "ອັບເດດໂປຣໄຟລ໌ແລ້ວ",
+      "displayNameLabel": "ຊື່ທີ່ສະແດງ (ບໍ່ບັງຄັບ)",
+      "displayNamePlaceholder": "Ada Lovelace",
+      "displayNameRequired": "ຕ້ອງໃສ່ຊື່ທີ່ສະແດງ",
+      "displayNameTooLong": "ຊື່ທີ່ສະແດງຕ້ອງມີ 100 ຕົວອັກສອນ ຫຼື ໜ້ອຍກວ່າ",
+      "displayNameContainsAt": "ຊື່ທີ່ສະແດງບໍ່ສາມາດມີ @ ໄດ້",
+      "displayNameInvalid": "ປ້ອນຊື່ທີ່ສະແດງທີ່ຖືກຕ້ອງ"
     },
     "signInMethods": {
       "title": "ວິທີເຂົ້າສູ່ລະບົບ",

@@ -359,11 +359,17 @@
     "removePasskeyMessage": "اب آپ اس رسائی کلید سے سائن ان نہیں کر سکیں گے۔",
     "editProfile": {
       "title": "پروفائل میں ترمیم کریں",
-      "rowSubtitle": "LinkedIn اور GitHub لنکس",
+      "rowSubtitle": "نام، LinkedIn اور GitHub کے لنکس",
       "linkedinLabel": "LinkedIn URL",
       "githubLabel": "GitHub URL",
       "invalidUrl": "ایسا URL درج کریں جو http:// یا https:// سے شروع ہو",
-      "saved": "پروفائل اپ ڈیٹ ہو گئی"
+      "saved": "پروفائل اپ ڈیٹ ہو گئی",
+      "displayNameLabel": "ڈسپلے نام (اختیاری)",
+      "displayNamePlaceholder": "Ada Lovelace",
+      "displayNameRequired": "ڈسپلے نام درکار ہے",
+      "displayNameTooLong": "ڈسپلے نام 100 حروف یا اس سے کم ہونا چاہیے",
+      "displayNameContainsAt": "ڈسپلے نام میں @ شامل نہیں ہو سکتا",
+      "displayNameInvalid": "درست ڈسپلے نام درج کریں"
     },
     "signInMethods": {
       "title": "سائن ان کے طریقے",

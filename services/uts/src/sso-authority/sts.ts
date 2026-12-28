@@ -150,6 +150,11 @@ async function readWebAnswer(
     if (text === null) throw new Error('authority response too large');
     body = JSON.parse(text) as unknown;
   } catch {
+    // The signal may abort after `postWeb` resolves with headers but before the bounded read
+    // acquires a reader, or the body may fail mid-read; cancel whatever remains so the
+    // timeout wrapper's timer and listeners are released. A body that is already locked
+    // rejects `cancel()` harmlessly.
+    await response.body?.cancel().catch(() => undefined);
     failed({
       stage: 'response',
       reason: 'invalid',

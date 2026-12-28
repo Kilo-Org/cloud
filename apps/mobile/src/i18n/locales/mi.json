@@ -359,11 +359,17 @@
     "removePasskeyMessage": "Kāore e taea e koe te takiuru mā tēnei kī whakauru ā muri ake.",
     "editProfile": {
       "title": "Whakatika kōtaha",
-      "rowSubtitle": "Ngā hononga LinkedIn me GitHub",
+      "rowSubtitle": "Ingoa whakaatu, ngā hononga LinkedIn, me ngā hononga GitHub",
       "linkedinLabel": "URL LinkedIn",
       "githubLabel": "URL GitHub",
       "invalidUrl": "Tāurutia he URL ka tīmata ki te http:// ki te https:// rānei",
-      "saved": "Kua whakahoutia te kōtaha"
+      "saved": "Kua whakahoutia te kōtaha",
+      "displayNameLabel": "Ingoa whakaatu o te kōtaha",
+      "displayNamePlaceholder": "Ada Lovelace",
+      "displayNameRequired": "E hiahiatia ana he ingoa whakaatu",
+      "displayNameTooLong": "Kia 100 ngā pūāhua, iti iho rānei, mō te ingoa whakaatu",
+      "displayNameAtSign": "Kāore e taea e te ingoa whakaatu te whai @",
+      "displayNameInvalid": "Whakaurua he ingoa whakaatu tika"
     },
     "signInMethods": {
       "title": "Ngā tikanga takiuru",

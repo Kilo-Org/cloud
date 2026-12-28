@@ -359,11 +359,17 @@
     "removePasskeyMessage": "Bạn sẽ không thể đăng nhập bằng khóa truy cập này nữa.",
     "editProfile": {
       "title": "Chỉnh sửa hồ sơ",
-      "rowSubtitle": "Liên kết LinkedIn và GitHub",
+      "rowSubtitle": "Tên hiển thị, liên kết LinkedIn và GitHub",
       "linkedinLabel": "URL LinkedIn",
       "githubLabel": "URL GitHub",
       "invalidUrl": "Nhập URL bắt đầu bằng http:// hoặc https://",
-      "saved": "Đã cập nhật hồ sơ"
+      "saved": "Đã cập nhật hồ sơ",
+      "displayNameLabel": "Tên hiển thị hồ sơ",
+      "displayNamePlaceholder": "Ada Lovelace",
+      "displayNameRequired": "Tên hiển thị là bắt buộc",
+      "displayNameTooLong": "Tên hiển thị phải có tối đa 100 ký tự",
+      "displayNameAtSign": "Tên hiển thị không được chứa @",
+      "displayNameInvalid": "Nhập tên hiển thị hợp lệ"
     },
     "signInMethods": {
       "title": "Phương thức đăng nhập",

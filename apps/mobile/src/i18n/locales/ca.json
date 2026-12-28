@@ -360,11 +360,17 @@
     "removePasskeyMessage": "Ja no podràs iniciar la sessió amb aquesta clau d'accés.",
     "editProfile": {
       "title": "Edita el perfil",
-      "rowSubtitle": "Enllaços de LinkedIn i GitHub",
+      "rowSubtitle": "Nom visible, LinkedIn i enllaços de GitHub",
       "linkedinLabel": "URL de LinkedIn",
       "githubLabel": "URL de GitHub",
       "invalidUrl": "Introdueix un URL que comenci per http:// o https://",
-      "saved": "S'ha actualitzat el perfil"
+      "saved": "S'ha actualitzat el perfil",
+      "displayNameLabel": "Nom visible del perfil",
+      "displayNamePlaceholder": "Ada Lovelace",
+      "displayNameRequired": "El nom visible és obligatori",
+      "displayNameTooLong": "El nom visible ha de tenir 100 caràcters o menys",
+      "displayNameAtSign": "El nom visible no pot contenir @",
+      "displayNameInvalid": "Introdueix un nom visible vàlid"
     },
     "signInMethods": {
       "title": "Mètodes d'inici de sessió",

@@ -359,11 +359,17 @@
     "removePasskeyMessage": "Ma awoodi doontid inaad ku soo gasho furaha gelitaanka kan.",
     "editProfile": {
       "title": "Wax ka beddel bogga shakhsiga",
-      "rowSubtitle": "Xiriirada LinkedIn iyo GitHub",
+      "rowSubtitle": "Magaca la muujiyo, iyo xiriiriyeyaasha LinkedIn iyo GitHub",
       "linkedinLabel": "URL-ka LinkedIn",
       "githubLabel": "URL-ka GitHub",
       "invalidUrl": "Geli URL ku bilaabma http:// ama https://",
-      "saved": "Bogga shakhsiga waa la cusboonaysiiyay"
+      "saved": "Bogga shakhsiga waa la cusboonaysiiyay",
+      "displayNameLabel": "Magaca la muujiyo ee borofaylka",
+      "displayNamePlaceholder": "Ada Lovelace",
+      "displayNameRequired": "Magaca la muujiyo waa loo baahan yahay",
+      "displayNameTooLong": "Magaca la muujiyo waa inuusan ka badnaan 100 xaraf",
+      "displayNameAtSign": "Magaca la muujiyo ma ka koobnaan karo @",
+      "displayNameInvalid": "Geli magac la muujiyo oo sax ah"
     },
     "signInMethods": {
       "title": "Hababka soo gelidda",

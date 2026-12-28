@@ -17,10 +17,20 @@ type MutationOptions = {
   onError?: (error: Error) => void;
 };
 
+type QueryOptions = { readonly queryKey?: readonly unknown[]; readonly enabled?: boolean };
+
 type ScreenState = {
   invalidate: Mock;
   links: Links;
+  linksPending: boolean;
   error: boolean;
+  displayName: string;
+  displayNameError: boolean;
+  displayNamePending: boolean;
+  userId: string | undefined;
+  queries: QueryOptions[];
+  refetchLinks: Mock;
+  refetchDisplayName: Mock;
   mutations: MutationOptions[];
   mutate: Mock;
   pending: boolean;
@@ -33,7 +43,15 @@ type ScreenState = {
 
 const state = vi.hoisted((): ScreenState => ({
   links: { linkedinUrl: null, githubUrl: null },
+  linksPending: false,
   error: false,
+  displayName: 'Ada Lovelace',
+  displayNameError: false,
+  displayNamePending: false,
+  userId: 'user-1',
+  queries: [],
+  refetchLinks: vi.fn(),
+  refetchDisplayName: vi.fn(),
   mutations: [] as MutationOptions[],
   mutate: vi.fn(),
   pending: false,
@@ -80,13 +98,25 @@ vi.mock('@tanstack/react-query', async importOriginal => {
   const actual = await importOriginal<typeof ReactQuery>();
   return {
     ...actual,
-    useQuery: () => ({
-      data: state.links,
-      isPending: false,
-      isError: state.error,
-      isFetching: false,
-      refetch: vi.fn(),
-    }),
+    useQuery: (options: QueryOptions) => {
+      state.queries.push(options);
+      if (options.queryKey?.[1] === 'profileDisplayName') {
+        return {
+          data: state.displayName,
+          isPending: state.displayNamePending || state.userId === undefined,
+          isError: state.displayNameError,
+          isFetching: false,
+          refetch: state.refetchDisplayName,
+        };
+      }
+      return {
+        data: state.links,
+        isPending: state.linksPending,
+        isError: state.error,
+        isFetching: false,
+        refetch: state.refetchLinks,
+      };
+    },
     useQueryClient: () => ({ invalidateQueries: state.invalidate }),
     useMutation: (options: MutationOptions) => {
       state.mutations.push(options);
@@ -98,10 +128,17 @@ vi.mock('sonner-native', () => ({ toast: { error: state.toastError, success: vi.
 vi.mock('@/lib/a11y/announcing-toast', () => ({
   announcingToast: { success: state.toastSuccess, error: vi.fn() },
 }));
+vi.mock('@/lib/auth/profile-read', () => ({ readProfileDisplayName: vi.fn() }));
+vi.mock('@/lib/hooks/use-current-user-id', () => ({
+  useCurrentUserId: () => ({ userId: state.userId }),
+}));
 vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
     user: {
-      getProfileLinks: { queryOptions: () => ({}), queryKey: () => [] },
+      getProfileLinks: {
+        queryOptions: () => ({ queryKey: ['user', 'getProfileLinks'] }),
+        queryKey: () => ['user', 'getProfileLinks'],
+      },
       updateProfile: { mutationOptions: (options: MutationOptions) => options },
     },
   }),
@@ -139,6 +176,13 @@ function field(root: ReactTestRenderer['root'], label: string) {
     throw new Error(`expected one ${label} field, found ${found.length}`);
   }
   return only;
+}
+
+/** Type into the display name field, as a reader editing the name would. */
+function typeDisplayName(root: ReactTestRenderer['root'], value: string): void {
+  act(() => {
+    (field(root, 'Profile display name').props.onChangeText as (value: string) => void)(value);
+  });
 }
 
 /** Type into the GitHub field, as a reader editing the link would. */
@@ -186,7 +230,13 @@ beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   resetLeaveSettle();
   state.links = { linkedinUrl: null, githubUrl: null };
+  state.linksPending = false;
   state.error = false;
+  state.displayName = 'Ada Lovelace';
+  state.displayNameError = false;
+  state.displayNamePending = false;
+  state.userId = 'user-1';
+  state.queries = [];
   state.mutations = [];
   state.pending = false;
   state.focused = true;
@@ -194,6 +244,8 @@ beforeEach(() => {
   state.mutate.mockClear();
   state.invalidate.mockClear();
   state.back.mockClear();
+  state.refetchLinks.mockClear();
+  state.refetchDisplayName.mockClear();
   state.toastError.mockClear();
   state.toastSuccess.mockClear();
 });
@@ -204,16 +256,57 @@ afterEach(() => {
 });
 
 describe('ProfileEditScreen', () => {
-  it('fills the fields with the saved links', async () => {
+  it('fills the fields with the saved display name and links', async () => {
+    state.displayName = 'Grace Hopper';
     state.links = {
       linkedinUrl: 'https://www.linkedin.com/in/ada',
       githubUrl: 'https://github.com/ada',
     };
     const root = await mount();
 
+    const displayName = field(root, 'Profile display name');
+    expect(displayName.props.defaultValue).toBe('Grace Hopper');
+    expect(displayName.props.maxLength).toBe(100);
+    expect(displayName.props.autoCapitalize).toBe('words');
+    expect(displayName.props.autoCorrect).toBe(false);
+    expect(displayName.props.textContentType).toBe('name');
+    expect(displayName.props.autoComplete).toBe('name');
     expect(field(root, 'LinkedIn URL').props.defaultValue).toBe('https://www.linkedin.com/in/ada');
     expect(field(root, 'GitHub URL').props.defaultValue).toBe('https://github.com/ada');
   });
+
+  it('keys the display name read by the active account', async () => {
+    state.userId = 'user-42';
+    await mount();
+
+    const query = state.queries.findLast(options => options.queryKey?.[1] === 'profileDisplayName');
+    expect(query?.queryKey).toEqual(['user', 'profileDisplayName', 'user-42']);
+    expect(query?.enabled).toBe(true);
+  });
+
+  it('disables the display name read and shows loading without an active account', async () => {
+    state.userId = undefined;
+    const root = await mount();
+
+    const query = state.queries.findLast(options => options.queryKey?.[1] === 'profileDisplayName');
+    expect(query?.enabled).toBe(false);
+    expect(root.findAll(node => Object.is(node.type, FIELD))).toHaveLength(0);
+  });
+
+  it.each(['links', 'displayName'] as const)(
+    'shows loading skeletons while the %s read is pending',
+    async pending => {
+      if (pending === 'links') {
+        state.linksPending = true;
+      } else {
+        state.displayNamePending = true;
+      }
+      const root = await mount();
+
+      expect(root.findAll(node => Object.is(node.type, 'Skeleton')).length).toBeGreaterThan(0);
+      expect(root.findAll(node => Object.is(node.type, FIELD))).toHaveLength(0);
+    }
+  );
 
   it('submits only the edited link and returns on success', async () => {
     const root = await mount();
@@ -230,8 +323,74 @@ describe('ProfileEditScreen', () => {
     act(() => {
       state.mutations[0]?.onSuccess?.();
     });
-    expect(state.invalidate).toHaveBeenCalledWith({ queryKey: [] });
+    expect(state.invalidate).toHaveBeenCalledWith({ queryKey: ['user', 'getProfileLinks'] });
+    expect(state.invalidate).toHaveBeenCalledWith({ queryKey: ['user', 'profileDisplayName'] });
     expect(state.back).toHaveBeenCalledTimes(1);
+  });
+
+  it('submits a changed display name trimmed', async () => {
+    const root = await mount();
+
+    typeDisplayName(root, '  Grace Hopper  ');
+    press(root);
+
+    expect(state.mutate).toHaveBeenCalledWith({ display_name: 'Grace Hopper' });
+  });
+
+  it('submits a changed display name together with a changed link', async () => {
+    const root = await mount();
+
+    typeDisplayName(root, 'Grace Hopper');
+    typeGithub(root, 'https://github.com/grace');
+    press(root);
+
+    expect(state.mutate).toHaveBeenCalledWith({
+      display_name: 'Grace Hopper',
+      github_url: 'https://github.com/grace',
+    });
+  });
+
+  it.each([
+    ['   ', 'Display name is required'],
+    ['a'.repeat(101), 'Display name must be 100 characters or fewer'],
+    ['@'.repeat(101), 'Display name must be 100 characters or fewer'],
+    ['ada@example.com', 'Display name cannot contain @'],
+    ['ada＠example.com', 'Display name cannot contain @'],
+    ['😀', 'Enter a valid display name'],
+    ['undefined', 'Enter a valid display name'],
+  ])('rejects the display name %j with %s', async (value, message) => {
+    const root = await mount();
+
+    typeDisplayName(root, value);
+    press(root);
+
+    expect(state.mutate).not.toHaveBeenCalled();
+    expect(field(root, 'Profile display name').props.error).toBe(message);
+  });
+
+  it.each([
+    ['a legacy email-like name', 'ada@example.com'],
+    ['an empty name', ''],
+  ])('omits an untouched %s without blocking URL saves', async (_label, displayName) => {
+    state.displayName = displayName;
+    const root = await mount();
+
+    typeGithub(root, 'https://github.com/ada');
+    press(root);
+
+    expect(state.mutate).toHaveBeenCalledWith({ github_url: 'https://github.com/ada' });
+    expect(state.mutate.mock.calls[0]?.[0]).not.toHaveProperty('display_name');
+    expect(field(root, 'Profile display name').props.error).toBeUndefined();
+  });
+
+  it('submits a valid replacement for a legacy display name', async () => {
+    state.displayName = 'ada@example.com';
+    const root = await mount();
+
+    typeDisplayName(root, 'Ada Lovelace');
+    press(root);
+
+    expect(state.mutate).toHaveBeenCalledWith({ display_name: 'Ada Lovelace' });
   });
 
   it('does not pop the screen beneath when the reader left before the save settled', async () => {
@@ -248,7 +407,7 @@ describe('ProfileEditScreen', () => {
       state.mutations.at(-1)?.onSuccess?.();
     });
 
-    expect(state.invalidate).toHaveBeenCalledWith({ queryKey: [] });
+    expect(state.invalidate).toHaveBeenCalledWith({ queryKey: ['user', 'getProfileLinks'] });
     expect(state.toastSuccess).toHaveBeenCalledWith('Profile updated');
     expect(state.back).not.toHaveBeenCalled();
   });
@@ -289,7 +448,7 @@ describe('ProfileEditScreen', () => {
     act(() => {
       state.mutations.at(-1)?.onSuccess?.();
     });
-    expect(state.invalidate).toHaveBeenCalledWith({ queryKey: [] });
+    expect(state.invalidate).toHaveBeenCalledWith({ queryKey: ['user', 'getProfileLinks'] });
     expect(state.back).toHaveBeenCalledTimes(1);
 
     // The reader's Back still reaches this header during that pop, because the
@@ -316,7 +475,7 @@ describe('ProfileEditScreen', () => {
       state.mutations.at(-1)?.onSuccess?.();
     });
 
-    expect(state.invalidate).toHaveBeenCalledWith({ queryKey: [] });
+    expect(state.invalidate).toHaveBeenCalledWith({ queryKey: ['user', 'getProfileLinks'] });
     expect(state.toastSuccess).toHaveBeenCalledWith('Profile updated');
     expect(state.back).toHaveBeenCalledTimes(1);
   });
@@ -380,14 +539,38 @@ describe('ProfileEditScreen', () => {
     expect(root.findAll(node => Object.is(node.type, 'QueryError'))).toHaveLength(1);
   });
 
+  it('offers a retry when the display name cannot be read', async () => {
+    state.displayNameError = true;
+    const root = await mount();
+
+    expect(root.findAll(node => Object.is(node.type, 'QueryError'))).toHaveLength(1);
+  });
+
+  it('retries both profile reads from the error state', async () => {
+    state.error = true;
+    const root = await mount();
+    const [errorView] = root.findAll(node => Object.is(node.type, 'QueryError'));
+    if (!errorView) {
+      throw new Error('missing QueryError');
+    }
+
+    act(() => {
+      (errorView.props.onRetry as () => void)();
+    });
+
+    expect(state.refetchLinks).toHaveBeenCalledTimes(1);
+    expect(state.refetchDisplayName).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps the fields live and takes one save while a save is pending', async () => {
     state.links = { linkedinUrl: 'https://www.linkedin.com/in/ada', githubUrl: null };
     state.pending = true;
     const root = await mount();
 
     // The pending repaint of an Android text input publishes a text state built
-    // from `defaultValue`, the link last saved, so the fields never take the
-    // pending disable: they would show the old link instead of the one being sent.
+    // from `defaultValue`, the value last saved, so the fields never take the
+    // pending disable: they would show the old value instead of the one being sent.
+    expect(field(root, 'Profile display name').props.disabled).toBeUndefined();
     expect(field(root, 'LinkedIn URL').props.disabled).toBeUndefined();
     expect(field(root, 'GitHub URL').props.disabled).toBeUndefined();
     expect(saveButton(root).props.loading).toBe(true);

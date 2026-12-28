@@ -359,11 +359,17 @@
     "removePasskeyMessage": "Δεν θα μπορείτε πλέον να συνδεθείτε με αυτό το κλειδί πρόσβασης.",
     "editProfile": {
       "title": "Επεξεργασία προφίλ",
-      "rowSubtitle": "Σύνδεσμοι LinkedIn και GitHub",
+      "rowSubtitle": "Εμφανιζόμενο όνομα, σύνδεσμοι LinkedIn και GitHub",
       "linkedinLabel": "URL LinkedIn",
       "githubLabel": "URL GitHub",
       "invalidUrl": "Εισήγαγε ένα URL που ξεκινά με http:// ή https://",
-      "saved": "Το προφίλ ενημερώθηκε"
+      "saved": "Το προφίλ ενημερώθηκε",
+      "displayNameLabel": "Εμφανιζόμενο όνομα προφίλ",
+      "displayNamePlaceholder": "Ada Lovelace",
+      "displayNameRequired": "Το εμφανιζόμενο όνομα είναι υποχρεωτικό",
+      "displayNameTooLong": "Το εμφανιζόμενο όνομα πρέπει να έχει έως 100 χαρακτήρες",
+      "displayNameAtSign": "Το εμφανιζόμενο όνομα δεν μπορεί να περιέχει @",
+      "displayNameInvalid": "Εισαγάγετε ένα έγκυρο εμφανιζόμενο όνομα"
     },
     "signInMethods": {
       "title": "Μέθοδοι σύνδεσης",

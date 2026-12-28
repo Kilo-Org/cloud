@@ -359,11 +359,17 @@
     "removePasskeyMessage": "ഈ പാസ്കീ ഉപയോഗിച്ച് ഇനി സൈൻ ഇൻ ചെയ്യാനാവില്ല.",
     "editProfile": {
       "title": "പ്രൊഫൈൽ എഡിറ്റ് ചെയ്യുക",
-      "rowSubtitle": "LinkedIn, GitHub ലിങ്കുകൾ",
+      "rowSubtitle": "പ്രദർശിപ്പിക്കുന്ന പേര്, LinkedIn, GitHub ലിങ്കുകൾ",
       "linkedinLabel": "LinkedIn URL",
       "githubLabel": "GitHub URL",
       "invalidUrl": "http:// അല്ലെങ്കിൽ https:// എന്നതിൽ ആരംഭിക്കുന്ന ഒരു URL നൽകുക",
-      "saved": "പ്രൊഫൈൽ അപ്ഡേറ്റ് ചെയ്തു"
+      "saved": "പ്രൊഫൈൽ അപ്ഡേറ്റ് ചെയ്തു",
+      "displayNameLabel": "പ്രൊഫൈലിൽ പ്രദർശിപ്പിക്കുന്ന പേര്",
+      "displayNamePlaceholder": "Ada Lovelace",
+      "displayNameRequired": "പ്രദർശിപ്പിക്കുന്ന പേര് നിർബന്ധമാണ്",
+      "displayNameTooLong": "പ്രദർശിപ്പിക്കുന്ന പേര് 100 പ്രതീകങ്ങളിൽ കവിയരുത്",
+      "displayNameAtSign": "പ്രദർശിപ്പിക്കുന്ന പേരിൽ @ ഉണ്ടാകരുത്",
+      "displayNameInvalid": "സാധുവായ പ്രദർശിപ്പിക്കുന്ന പേര് നൽകുക"
     },
     "signInMethods": {
       "title": "സൈൻ ഇൻ രീതികൾ",

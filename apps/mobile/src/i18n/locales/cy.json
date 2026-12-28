@@ -363,11 +363,17 @@
     "removePasskeyMessage": "Ni fyddwch yn gallu mewngofnodi gyda'r allwedd mynediad hon mwyach.",
     "editProfile": {
       "title": "Golygu proffil",
-      "rowSubtitle": "Dolenni LinkedIn a GitHub",
+      "rowSubtitle": "Enw arddangos, dolenni LinkedIn a GitHub",
       "linkedinLabel": "URL LinkedIn",
       "githubLabel": "URL GitHub",
       "invalidUrl": "Rhowch URL sy'n dechrau gyda http:// neu https://",
-      "saved": "Proffil wedi'i ddiweddaru"
+      "saved": "Proffil wedi'i ddiweddaru",
+      "displayNameLabel": "Enw arddangos y proffil",
+      "displayNamePlaceholder": "Ada Lovelace",
+      "displayNameRequired": "Mae enw arddangos yn ofynnol",
+      "displayNameTooLong": "Rhaid i'r enw arddangos fod yn 100 nod neu lai",
+      "displayNameAtSign": "Ni all yr enw arddangos gynnwys @",
+      "displayNameInvalid": "Rhowch enw arddangos dilys"
     },
     "signInMethods": {
       "title": "Dulliau mewngofnodi",

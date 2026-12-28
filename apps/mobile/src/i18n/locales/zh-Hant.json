@@ -358,11 +358,17 @@
     "removePasskeyMessage": "您將無法再使用此通行密鑰登入。",
     "editProfile": {
       "title": "編輯個人資料",
-      "rowSubtitle": "LinkedIn 與 GitHub 連結",
+      "rowSubtitle": "顯示名稱、LinkedIn 與 GitHub 連結",
       "linkedinLabel": "LinkedIn 網址",
       "githubLabel": "GitHub 網址",
       "invalidUrl": "請輸入以 http:// 或 https:// 開頭的網址",
-      "saved": "個人資料已更新"
+      "saved": "個人資料已更新",
+      "displayNameLabel": "個人檔案顯示名稱",
+      "displayNamePlaceholder": "Ada Lovelace",
+      "displayNameRequired": "顯示名稱為必填",
+      "displayNameTooLong": "顯示名稱不得超過 100 個字元",
+      "displayNameAtSign": "顯示名稱不能包含 @",
+      "displayNameInvalid": "請輸入有效的顯示名稱"
     },
     "signInMethods": {
       "title": "登入方式",

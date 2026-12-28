@@ -359,11 +359,17 @@
     "removePasskeyMessage": "Du kan inte längre logga in med den här passnyckeln.",
     "editProfile": {
       "title": "Redigera profil",
-      "rowSubtitle": "Länkar till LinkedIn och GitHub",
+      "rowSubtitle": "Visningsnamn, LinkedIn- och GitHub-länkar",
       "linkedinLabel": "LinkedIn-URL",
       "githubLabel": "GitHub-URL",
       "invalidUrl": "Ange en URL som börjar med http:// eller https://",
-      "saved": "Profilen har uppdaterats"
+      "saved": "Profilen har uppdaterats",
+      "displayNameLabel": "Profilens visningsnamn",
+      "displayNamePlaceholder": "Ada Lovelace",
+      "displayNameRequired": "Visningsnamn krävs",
+      "displayNameTooLong": "Visningsnamnet får vara högst 100 tecken",
+      "displayNameAtSign": "Visningsnamnet får inte innehålla @",
+      "displayNameInvalid": "Ange ett giltigt visningsnamn"
     },
     "signInMethods": {
       "title": "Inloggningsmetoder",

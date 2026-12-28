@@ -359,11 +359,17 @@
     "removePasskeyMessage": "இந்தப் பாஸ்கீ மூலம் இனி உள்நுழைய முடியாது.",
     "editProfile": {
       "title": "சுயவிவரத்தைத் திருத்தவும்",
-      "rowSubtitle": "LinkedIn மற்றும் GitHub இணைப்புகள்",
+      "rowSubtitle": "காட்சிப் பெயர், LinkedIn மற்றும் GitHub இணைப்புகள்",
       "linkedinLabel": "LinkedIn URL",
       "githubLabel": "GitHub URL",
       "invalidUrl": "http:// அல்லது https:// எனத் தொடங்கும் URL-ஐ உள்ளிடவும்",
-      "saved": "சுயவிவரம் புதுப்பிக்கப்பட்டது"
+      "saved": "சுயவிவரம் புதுப்பிக்கப்பட்டது",
+      "displayNameLabel": "சுயவிவரக் காட்சிப் பெயர்",
+      "displayNamePlaceholder": "Ada Lovelace",
+      "displayNameRequired": "காட்சிப் பெயர் தேவை",
+      "displayNameTooLong": "காட்சிப் பெயர் 100 எழுத்துகளுக்கு மிகாமல் இருக்க வேண்டும்",
+      "displayNameAtSign": "காட்சிப் பெயரில் @ இருக்கக் கூடாது",
+      "displayNameInvalid": "சரியான காட்சிப் பெயரை உள்ளிடவும்"
     },
     "signInMethods": {
       "title": "உள்நுழைவு முறைகள்",

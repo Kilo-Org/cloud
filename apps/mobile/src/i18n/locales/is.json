@@ -359,11 +359,17 @@
     "removePasskeyMessage": "Þú getur ekki lengur skráð þig inn með þessum aðgangslykli.",
     "editProfile": {
       "title": "Breyta prófíl",
-      "rowSubtitle": "Tenglar á LinkedIn og GitHub",
+      "rowSubtitle": "Birtingarnafn, LinkedIn- og GitHub-hlekkir",
       "linkedinLabel": "LinkedIn-slóð",
       "githubLabel": "GitHub-slóð",
       "invalidUrl": "Sláðu inn slóð sem byrjar á http:// eða https://",
-      "saved": "Prófíll uppfærður"
+      "saved": "Prófíll uppfærður",
+      "displayNameLabel": "Birtingarnafn prófils",
+      "displayNamePlaceholder": "Ada Lovelace",
+      "displayNameRequired": "Birtingarnafn er nauðsynlegt",
+      "displayNameTooLong": "Birtingarnafn má vera að hámarki 100 stafir",
+      "displayNameAtSign": "Birtingarnafn má ekki innihalda @",
+      "displayNameInvalid": "Sláðu inn gilt birtingarnafn"
     },
     "signInMethods": {
       "title": "Innskráningarleiðir",

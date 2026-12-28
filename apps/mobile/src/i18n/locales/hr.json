@@ -360,11 +360,17 @@
     "removePasskeyMessage": "Ovim se pristupnim ključem više nećeš moći prijaviti.",
     "editProfile": {
       "title": "Uredi profil",
-      "rowSubtitle": "Poveznice na LinkedIn i GitHub",
+      "rowSubtitle": "Naziv za prikaz, poveznice na LinkedIn i GitHub",
       "linkedinLabel": "LinkedIn URL",
       "githubLabel": "GitHub URL",
       "invalidUrl": "Unesi URL koji počinje s http:// ili https://",
-      "saved": "Profil je ažuriran"
+      "saved": "Profil je ažuriran",
+      "displayNameLabel": "Naziv za prikaz profila",
+      "displayNamePlaceholder": "Ada Lovelace",
+      "displayNameRequired": "Naziv za prikaz je obavezan",
+      "displayNameTooLong": "Naziv za prikaz može imati najviše 100 znakova",
+      "displayNameAtSign": "Naziv za prikaz ne može sadržavati @",
+      "displayNameInvalid": "Unesi valjan naziv za prikaz"
     },
     "signInMethods": {
       "title": "Načini prijave",

@@ -359,11 +359,17 @@
     "removePasskeyMessage": "Веќе нема да можеш да се најавиш со овој клуч за пристап.",
     "editProfile": {
       "title": "Уреди го профилот",
-      "rowSubtitle": "Врски до LinkedIn и GitHub",
+      "rowSubtitle": "Име за прикажување, линкови до LinkedIn и GitHub",
       "linkedinLabel": "LinkedIn URL",
       "githubLabel": "GitHub URL",
       "invalidUrl": "Внеси URL што започнува со http:// или https://",
-      "saved": "Профилот е ажуриран"
+      "saved": "Профилот е ажуриран",
+      "displayNameLabel": "Име за прикажување на профилот",
+      "displayNamePlaceholder": "Ada Lovelace",
+      "displayNameRequired": "Името за прикажување е задолжително",
+      "displayNameTooLong": "Името за прикажување мора да има најмногу 100 знаци",
+      "displayNameAtSign": "Името за прикажување не може да содржи @",
+      "displayNameInvalid": "Внеси валидно име за прикажување"
     },
     "signInMethods": {
       "title": "Начини на најава",

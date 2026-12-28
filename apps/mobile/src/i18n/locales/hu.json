@@ -359,11 +359,17 @@
     "removePasskeyMessage": "Ezzel a jelkulccsal már nem tudsz bejelentkezni.",
     "editProfile": {
       "title": "Profil szerkesztése",
-      "rowSubtitle": "LinkedIn- és GitHub-linkek",
+      "rowSubtitle": "Megjelenített név, LinkedIn- és GitHub-hivatkozások",
       "linkedinLabel": "LinkedIn-URL",
       "githubLabel": "GitHub-URL",
       "invalidUrl": "Adj meg egy http:// vagy https:// előtaggal kezdődő URL-t",
-      "saved": "Profil frissítve"
+      "saved": "Profil frissítve",
+      "displayNameLabel": "Profil megjelenített neve",
+      "displayNamePlaceholder": "Ada Lovelace",
+      "displayNameRequired": "A megjelenített név megadása kötelező",
+      "displayNameTooLong": "A megjelenített név legfeljebb 100 karakter lehet",
+      "displayNameAtSign": "A megjelenített név nem tartalmazhat @ jelet",
+      "displayNameInvalid": "Adj meg érvényes megjelenített nevet"
     },
     "signInMethods": {
       "title": "Bejelentkezési módok",

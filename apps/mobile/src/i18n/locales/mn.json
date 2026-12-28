@@ -359,11 +359,17 @@
     "removePasskeyMessage": "Та энэ нэвтрэх түлхүүрээр цаашид нэвтэрч чадахгүй.",
     "editProfile": {
       "title": "Профайл засах",
-      "rowSubtitle": "LinkedIn болон GitHub холбоосууд",
+      "rowSubtitle": "Харуулах нэр, LinkedIn болон GitHub холбоосууд",
       "linkedinLabel": "LinkedIn URL",
       "githubLabel": "GitHub URL",
       "invalidUrl": "http:// эсвэл https://-ээр эхэлсэн URL оруулна уу",
-      "saved": "Профайл шинэчлэгдлээ"
+      "saved": "Профайл шинэчлэгдлээ",
+      "displayNameLabel": "Профайлын харуулах нэр",
+      "displayNamePlaceholder": "Ada Lovelace",
+      "displayNameRequired": "Харуулах нэр шаардлагатай",
+      "displayNameTooLong": "Харуулах нэр 100 ба түүнээс бага тэмдэгттэй байх ёстой",
+      "displayNameAtSign": "Харуулах нэр @ агуулж болохгүй",
+      "displayNameInvalid": "Зөв харуулах нэр оруулна уу"
     },
     "signInMethods": {
       "title": "Нэвтрэх аргууд",

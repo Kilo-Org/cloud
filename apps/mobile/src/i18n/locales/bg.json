@@ -359,11 +359,17 @@
     "removePasskeyMessage": "Вече няма да можете да влезете с този ключ за достъп.",
     "editProfile": {
       "title": "Редактирай профила",
-      "rowSubtitle": "Връзки към LinkedIn и GitHub",
+      "rowSubtitle": "Име за показване, връзки към LinkedIn и GitHub",
       "linkedinLabel": "URL адрес в LinkedIn",
       "githubLabel": "URL адрес в GitHub",
       "invalidUrl": "Въведи URL адрес, който започва с http:// или https://",
-      "saved": "Профилът е актуализиран"
+      "saved": "Профилът е актуализиран",
+      "displayNameLabel": "Име за показване в профила",
+      "displayNamePlaceholder": "Ada Lovelace",
+      "displayNameRequired": "Името за показване е задължително",
+      "displayNameTooLong": "Името за показване трябва да е до 100 знака",
+      "displayNameAtSign": "Името за показване не може да съдържа @",
+      "displayNameInvalid": "Въведи валидно име за показване"
     },
     "signInMethods": {
       "title": "Методи за вход",

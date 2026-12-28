@@ -360,11 +360,17 @@
     "removePasskeyMessage": "לא תוכלו עוד להיכנס עם מפתח הגישה הזה.",
     "editProfile": {
       "title": "עריכת הפרופיל",
-      "rowSubtitle": "קישורים ל-LinkedIn ול-GitHub",
+      "rowSubtitle": "שם תצוגה, קישורי LinkedIn ו-GitHub",
       "linkedinLabel": "כתובת URL של LinkedIn",
       "githubLabel": "כתובת URL של GitHub",
       "invalidUrl": "יש להזין כתובת URL שמתחילה ב-http:// או ב-https://",
-      "saved": "הפרופיל עודכן"
+      "saved": "הפרופיל עודכן",
+      "displayNameLabel": "שם התצוגה בפרופיל",
+      "displayNamePlaceholder": "אדה לאבלייס",
+      "displayNameRequired": "יש להזין שם תצוגה",
+      "displayNameTooLong": "שם התצוגה חייב להיות באורך של עד 100 תווים",
+      "displayNameAtSign": "שם התצוגה לא יכול להכיל @",
+      "displayNameInvalid": "יש להזין שם תצוגה תקין"
     },
     "signInMethods": {
       "title": "שיטות התחברות",

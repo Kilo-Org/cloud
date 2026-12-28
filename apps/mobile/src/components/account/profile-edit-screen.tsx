@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- profile edit form keeps its display-name and link validation, pending-save behavior, and exportable fixture view together. */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRouter } from 'expo-router';
 import { type ReactNode, useCallback, useRef, useState } from 'react';
@@ -14,8 +15,16 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Text } from '@/components/ui/text';
 import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
+import { readProfileDisplayName } from '@/lib/auth/profile-read';
+import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { usePopOnce } from '@/lib/navigation/pop-once';
+import {
+  DISPLAY_NAME_ERROR_KEYS,
+  MAX_SELF_SERVE_DISPLAY_NAME_LENGTH,
+  submittedDisplayName,
+  validateEditableDisplayName,
+} from '@/lib/profile-display-name';
 import { PROFILE_TAB_HREF } from '@/lib/profile-navigation';
 import { useTRPC } from '@/lib/trpc';
 
@@ -51,6 +60,7 @@ function submittedUrl(value: string, initial: string | null): string | null | un
 }
 
 type FieldsProps = {
+  readonly displayName: string;
   readonly linkedinUrl: string | null;
   readonly githubUrl: string | null;
   /** The screen's one exit: the save completing, or a Save that changed nothing. */
@@ -58,30 +68,43 @@ type FieldsProps = {
 };
 
 /**
- * The form itself, mounted only once the saved links have arrived: the fields are
- * uncontrolled (a ref per field, `defaultValue` for the initial text), so they
- * cannot be filled in by a query that settles after their first render.
+ * The form itself, mounted only once the saved profile has arrived: the fields
+ * are uncontrolled (a ref per field, `defaultValue` for the initial text), so
+ * they cannot be filled in by a query that settles after their first render.
  *
  * The fields stay editable while a save is pending, and the Save button carries
  * the whole busy state. Disabling them repaints the Android text input as
  * `opacity-50`, and that attribute change makes Fabric publish a text state built
- * from `defaultValue` — the link last saved — so the field would show the old
- * link for the whole pending window and drop the typed one for good. Keeping the
- * fields live is also the rule the other saving forms follow (the new-session
- * prompt states it): the person can still read the link being sent, and a refused
- * save leaves it there to retry.
+ * from `defaultValue` — the value last saved — so the field would show the old
+ * value for the whole pending window and drop the typed one for good. Keeping
+ * the fields live is also the rule the other saving forms follow (the new-session
+ * prompt states it): the person can still read the values being sent, and a
+ * refused save leaves them there to retry.
+ *
+ * The display name is validated and sent only when its trimmed value differs
+ * from the saved one, so a legacy email-like or empty stored name can still be
+ * left alone while the links are saved.
  */
-function ProfileLinkForm({ linkedinUrl, githubUrl, onDone }: FieldsProps) {
+function ProfileLinkForm({ displayName, linkedinUrl, githubUrl, onDone }: FieldsProps) {
   const { t } = useTranslation();
   const trpc = useTRPC();
   const queryClient = useQueryClient();
+  const displayNameRef = useRef(displayName);
   const linkedinRef = useRef(linkedinUrl ?? '');
   const githubRef = useRef(githubUrl ?? '');
   // A save that is already in flight must not be sent again by a press that
   // arrives before the pending render commits.
   const submitLockedRef = useRef(false);
+  const [displayNameError, setDisplayNameError] = useState<string | null>(null);
   const [linkedinError, setLinkedinError] = useState<string | null>(null);
   const [githubError, setGithubError] = useState<string | null>(null);
+  const validateDisplayName = (value: string): string | null => {
+    if (value.trim() === displayName.trim()) {
+      return null;
+    }
+    const result = validateEditableDisplayName(value);
+    return result.ok ? null : t(DISPLAY_NAME_ERROR_KEYS[result.error]);
+  };
   const validateUrl = createProfileUrlError(t('profile.editProfile.invalidUrl'));
 
   const update = useMutation(
@@ -90,9 +113,10 @@ function ProfileLinkForm({ linkedinUrl, githubUrl, onDone }: FieldsProps) {
         // A completion can arrive after the reader left, and this form can still
         // be mounted then; releasing the lock keeps Save usable for a later edit.
         submitLockedRef.current = false;
-        // The screen's read is cached for the default staleTime, so a quick return
-        // would show the links as they were before this save.
+        // The screen's reads are cached for the default staleTime, so a quick
+        // return would show the profile as it was before this save.
         void queryClient.invalidateQueries({ queryKey: trpc.user.getProfileLinks.queryKey() });
+        void queryClient.invalidateQueries({ queryKey: ['user', 'profileDisplayName'] });
         announcingToast.success(t('profile.editProfile.saved'));
         // Same rule as the header's Back: if the reader already left during the
         // save, this completion is dropped instead of popping the screen beneath.
@@ -100,7 +124,7 @@ function ProfileLinkForm({ linkedinUrl, githubUrl, onDone }: FieldsProps) {
       },
       // The server's message is the account of what it refused, so it is shown
       // as written rather than replaced with a generic failure. A refused save
-      // releases the form so the typed link can be sent again.
+      // releases the form so the typed value can be sent again.
       onError: error => {
         submitLockedRef.current = false;
         toast.error(error.message);
@@ -118,21 +142,25 @@ function ProfileLinkForm({ linkedinUrl, githubUrl, onDone }: FieldsProps) {
     if (update.isPending || submitLockedRef.current) {
       return;
     }
-    const linkedin = submittedUrl(linkedinRef.current, linkedinUrl);
-    const github = submittedUrl(githubRef.current, githubUrl);
+    const nextDisplayNameError = validateDisplayName(displayNameRef.current);
     const nextLinkedinError = validateUrl(linkedinRef.current);
     const nextGithubError = validateUrl(githubRef.current);
+    setDisplayNameError(nextDisplayNameError);
     setLinkedinError(nextLinkedinError);
     setGithubError(nextGithubError);
-    if (nextLinkedinError !== null || nextGithubError !== null) {
+    if (nextDisplayNameError !== null || nextLinkedinError !== null || nextGithubError !== null) {
       return;
     }
-    if (linkedin === undefined && github === undefined) {
+    const nextDisplayName = submittedDisplayName(displayNameRef.current, displayName);
+    const linkedin = submittedUrl(linkedinRef.current, linkedinUrl);
+    const github = submittedUrl(githubRef.current, githubUrl);
+    if (nextDisplayName === undefined && linkedin === undefined && github === undefined) {
       onDone();
       return;
     }
     submitLockedRef.current = true;
     update.mutate({
+      ...(nextDisplayName === undefined ? {} : { display_name: nextDisplayName }),
       ...(linkedin === undefined ? {} : { linkedin_url: linkedin }),
       ...(github === undefined ? {} : { github_url: github }),
     });
@@ -140,6 +168,22 @@ function ProfileLinkForm({ linkedinUrl, githubUrl, onDone }: FieldsProps) {
 
   return (
     <>
+      <FormField
+        label={t('profile.editProfile.displayNameLabel')}
+        defaultValue={displayName}
+        placeholder={t('profile.editProfile.displayNamePlaceholder')}
+        maxLength={MAX_SELF_SERVE_DISPLAY_NAME_LENGTH}
+        autoCapitalize="words"
+        autoCorrect={false}
+        textContentType="name"
+        autoComplete="name"
+        validate={validateDisplayName}
+        error={displayNameError ?? undefined}
+        onChangeText={value => {
+          displayNameRef.current = value;
+          setDisplayNameError(null);
+        }}
+      />
       <FormField
         label={t('profile.editProfile.linkedinLabel')}
         defaultValue={linkedinUrl ?? ''}
@@ -180,18 +224,105 @@ function ProfileLinkForm({ linkedinUrl, githubUrl, onDone }: FieldsProps) {
   );
 }
 
+export type ProfileEditPhase =
+  | { readonly kind: 'loading' }
+  | {
+      readonly kind: 'error';
+      readonly isRetrying: boolean;
+      readonly onRetry: () => void;
+    }
+  | {
+      readonly kind: 'form';
+      readonly displayName: string;
+      readonly linkedinUrl: string | null;
+      readonly githubUrl: string | null;
+      readonly onDone: () => void;
+    };
+
+type ProfileEditViewProps = {
+  readonly phase: ProfileEditPhase;
+  readonly onBack: () => void;
+};
+
 /**
- * The links on the account's public profile. Four states: the saved values load
- * behind skeletons sized to the two fields, a failed read keeps its retry, the
- * form is the happy path, and a refused save reports the server's own message.
- *
- * This screen only edits the profile links (`linkedin_url` and `github_url`),
- * so the account name is not editable here. `updateProfile` does accept and
- * persist `display_name`, updating `google_user_name` and
- * `display_name_edited_at`; a name field could be exposed separately.
+ * The Edit profile screen's four states: the saved profile loads behind
+ * skeletons sized to the three fields, a failed read keeps its retry, the form
+ * is the happy path, and a refused save reports the server's own message. The
+ * view is exported so the dev-only fixture can render each phase without auth
+ * or a backend.
+ */
+export function ProfileEditView({ phase, onBack }: ProfileEditViewProps) {
+  const { t } = useTranslation();
+
+  let body: ReactNode = null;
+  if (phase.kind === 'loading') {
+    body = (
+      <>
+        <View className="gap-1">
+          <Skeleton className="h-3 w-24" />
+          <Skeleton className="h-12 rounded-md" />
+        </View>
+        <View className="gap-1">
+          <Skeleton className="h-3 w-24" />
+          <Skeleton className="h-12 rounded-md" />
+        </View>
+        <View className="gap-1">
+          <Skeleton className="h-3 w-24" />
+          <Skeleton className="h-12 rounded-md" />
+        </View>
+        <Skeleton className="h-11 rounded-md" />
+      </>
+    );
+  } else if (phase.kind === 'error') {
+    body = (
+      <QueryError
+        onRetry={() => {
+          phase.onRetry();
+        }}
+        isRetrying={phase.isRetrying}
+      />
+    );
+  } else {
+    body = (
+      <ProfileLinkForm
+        displayName={phase.displayName}
+        linkedinUrl={phase.linkedinUrl}
+        githubUrl={phase.githubUrl}
+        onDone={() => {
+          phase.onDone();
+        }}
+      />
+    );
+  }
+
+  return (
+    <View className="flex-1 bg-background">
+      <ScreenHeader
+        title={t('profile.editProfile.title')}
+        onBack={onBack}
+        backFallback={PROFILE_TAB_HREF}
+      />
+      <TabScreenScrollView
+        className="flex-1"
+        contentContainerClassName={SCREEN_BODY_CLASS}
+        automaticallyAdjustKeyboardInsets
+        keyboardShouldPersistTaps="handled"
+        showsVerticalScrollIndicator={false}
+      >
+        {body}
+      </TabScreenScrollView>
+    </View>
+  );
+}
+
+/**
+ * The display name and links on the account's public profile. The saved links
+ * come from `user.getProfileLinks`, while the display name is read from
+ * `GET /api/profile` (the endpoint that returns the stored `google_user_name`),
+ * keyed by the active account so a sign-in change cannot reuse the previous
+ * account's answer.
  */
 export function ProfileEditScreen() {
-  const { t } = useTranslation();
   // This route has one exit, whoever asks for it: the header's Back, the save's
   // completion, and a Save that changed nothing all leave through `popOnce`. The
   // route leaves once, and a press or completion that arrives while it is
@@ -211,51 +342,35 @@ export function ProfileEditScreen() {
     router.dismissTo(PROFILE_TAB_HREF);
   }, [popOnce, router]);
   const trpc = useTRPC();
+  const { userId } = useCurrentUserId();
   const links = useQuery(trpc.user.getProfileLinks.queryOptions());
+  const displayName = useQuery({
+    queryKey: ['user', 'profileDisplayName', userId],
+    enabled: userId !== undefined,
+    queryFn: ({ signal }) => readProfileDisplayName(signal),
+  });
 
-  let body: ReactNode = null;
-  if (links.isPending) {
-    body = (
-      <>
-        <View className="gap-1">
-          <Skeleton className="h-3 w-24" />
-          <Skeleton className="h-12 rounded-md" />
-        </View>
-        <View className="gap-1">
-          <Skeleton className="h-3 w-24" />
-          <Skeleton className="h-12 rounded-md" />
-        </View>
-        <Skeleton className="h-11 rounded-md" />
-      </>
-    );
-  } else if (links.isError) {
-    body = <QueryError onRetry={() => void links.refetch()} isRetrying={links.isFetching} />;
+  let phase: ProfileEditPhase = { kind: 'loading' };
+  if (links.isError || displayName.isError) {
+    phase = {
+      kind: 'error',
+      isRetrying: links.isFetching || displayName.isFetching,
+      onRetry: () => {
+        void links.refetch();
+        void displayName.refetch();
+      },
+    };
+  } else if (links.isPending || displayName.isPending) {
+    phase = { kind: 'loading' };
   } else {
-    body = (
-      <ProfileLinkForm
-        linkedinUrl={links.data.linkedinUrl}
-        githubUrl={links.data.githubUrl}
-        onDone={popOnce}
-      />
-    );
+    phase = {
+      kind: 'form',
+      displayName: displayName.data,
+      linkedinUrl: links.data.linkedinUrl,
+      githubUrl: links.data.githubUrl,
+      onDone: popOnce,
+    };
   }
 
-  return (
-    <View className="flex-1 bg-background">
-      <ScreenHeader
-        title={t('profile.editProfile.title')}
-        onBack={leaveScreen}
-        backFallback={PROFILE_TAB_HREF}
-      />
-      <TabScreenScrollView
-        className="flex-1"
-        contentContainerClassName={SCREEN_BODY_CLASS}
-        automaticallyAdjustKeyboardInsets
-        keyboardShouldPersistTaps="handled"
-        showsVerticalScrollIndicator={false}
-      >
-        {body}
-      </TabScreenScrollView>
-    </View>
-  );
+  return <ProfileEditView phase={phase} onBack={leaveScreen} />;
 }

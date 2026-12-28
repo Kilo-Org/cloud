@@ -359,11 +359,17 @@
     "removePasskeyMessage": "Ngeke usakwazi ukungena ngalo khiye wokungena.",
     "editProfile": {
       "title": "Hlela iphrofayela",
-      "rowSubtitle": "Izixhumanisi ze-LinkedIn ne-GitHub",
+      "rowSubtitle": "Igama eliboniswayo, izixhumanisi ze-LinkedIn ne-GitHub",
       "linkedinLabel": "I-URL ye-LinkedIn",
       "githubLabel": "I-URL ye-GitHub",
       "invalidUrl": "Faka i-URL eqala ngo-http:// noma https://",
-      "saved": "Iphrofayela ibuyekeziwe"
+      "saved": "Iphrofayela ibuyekeziwe",
+      "displayNameLabel": "Igama eliboniswayo lephrofayela",
+      "displayNamePlaceholder": "Ada Lovelace",
+      "displayNameRequired": "Igama eliboniswayo liyadingeka",
+      "displayNameTooLong": "Igama eliboniswayo kufanele libe nezinhlamvu ezingadluli ku-100",
+      "displayNameAtSign": "Igama eliboniswayo alikwazi ukuba ne-@",
+      "displayNameInvalid": "Faka igama eliboniswayo elivumelekile"
     },
     "signInMethods": {
       "title": "Izindlela zokungena",

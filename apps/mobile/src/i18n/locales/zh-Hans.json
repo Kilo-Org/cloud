@@ -358,11 +358,17 @@
     "removePasskeyMessage": "您将无法再使用此通行密钥登录。",
     "editProfile": {
       "title": "编辑个人资料",
-      "rowSubtitle": "LinkedIn 和 GitHub 链接",
+      "rowSubtitle": "显示名称、LinkedIn 和 GitHub 链接",
       "linkedinLabel": "LinkedIn 链接",
       "githubLabel": "GitHub 链接",
       "invalidUrl": "请输入以 http:// 或 https:// 开头的链接",
-      "saved": "个人资料已更新"
+      "saved": "个人资料已更新",
+      "displayNameLabel": "个人资料显示名称",
+      "displayNamePlaceholder": "Ada Lovelace",
+      "displayNameRequired": "显示名称为必填项",
+      "displayNameTooLong": "显示名称不能超过 100 个字符",
+      "displayNameAtSign": "显示名称不能包含 @",
+      "displayNameInvalid": "请输入有效的显示名称"
     },
     "signInMethods": {
       "title": "登录方式",

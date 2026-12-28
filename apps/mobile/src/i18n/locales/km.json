@@ -358,11 +358,17 @@
     "removePasskeyMessage": "អ្នកនឹងមិនអាចចូលដោយកូនសោចូលនេះបានទៀតទេ។",
     "editProfile": {
       "title": "កែប្រូហ្វាល់",
-      "rowSubtitle": "តំណ LinkedIn និង GitHub",
+      "rowSubtitle": "ឈ្មោះបង្ហាញ តំណ LinkedIn និង GitHub",
       "linkedinLabel": "URL LinkedIn",
       "githubLabel": "URL GitHub",
       "invalidUrl": "បញ្ចូល URL ដែលចាប់ផ្តើមដោយ http:// ឬ https://",
-      "saved": "បានធ្វើបច្ចុប្បន្នភាពប្រូហ្វាល់"
+      "saved": "បានធ្វើបច្ចុប្បន្នភាពប្រូហ្វាល់",
+      "displayNameLabel": "ឈ្មោះបង្ហាញក្នុងប្រវត្តិរូប",
+      "displayNamePlaceholder": "Ada Lovelace",
+      "displayNameRequired": "ឈ្មោះបង្ហាញគឺចាំបាច់",
+      "displayNameTooLong": "ឈ្មោះបង្ហាញត្រូវមាន 100 តួអក្សរ ឬតិចជាងនេះ",
+      "displayNameAtSign": "ឈ្មោះបង្ហាញមិនអាចមាន @",
+      "displayNameInvalid": "បញ្ចូលឈ្មោះបង្ហាញដែលត្រឹមត្រូវ"
     },
     "signInMethods": {
       "title": "វិធីចូលគណនី",

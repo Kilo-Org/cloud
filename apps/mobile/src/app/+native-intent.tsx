@@ -403,6 +403,12 @@ export function redirectSystemPath({
     const patFixture = /(?:^|\/)dev\/personal-access-tokens-fixture\/?(?:[?#].*)?$/.test(path);
     // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
     if (patFixture) return '/(auth)/personal-access-tokens-fixture';
+    // Dev-only Edit profile states (`kiloapp:///dev/profile-edit-fixture/<state>`):
+    // each link opens one fixed state without auth or a backend.
+    const profileEditFixture =
+      /(?:^|\/)dev\/profile-edit-fixture\/(happy|empty|loading|error)\/?$/.exec(path);
+    // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
+    if (profileEditFixture) return `/(auth)/profile-edit-fixture?state=${profileEditFixture[1]}`;
     const memberChildOrgsFixture =
       /(?:^|\/)dev\/member-child-orgs-fixture\/(happy|empty|loading|error)\/?$/.exec(path);
     // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget

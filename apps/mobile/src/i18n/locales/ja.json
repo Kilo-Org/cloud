@@ -358,11 +358,17 @@
     "removePasskeyMessage": "このパスキーではサインインできなくなります。",
     "editProfile": {
       "title": "プロフィールを編集",
-      "rowSubtitle": "LinkedInとGitHubのリンク",
+      "rowSubtitle": "表示名、LinkedIn、GitHubのリンク",
       "linkedinLabel": "LinkedInのURL",
       "githubLabel": "GitHubのURL",
       "invalidUrl": "http:// または https:// で始まるURLを入力してください",
-      "saved": "プロフィールを更新しました"
+      "saved": "プロフィールを更新しました",
+      "displayNameLabel": "プロフィールの表示名",
+      "displayNamePlaceholder": "Ada Lovelace",
+      "displayNameRequired": "表示名は必須です",
+      "displayNameTooLong": "表示名は100文字以内で入力してください",
+      "displayNameAtSign": "表示名に@は使用できません",
+      "displayNameInvalid": "有効な表示名を入力してください"
     },
     "signInMethods": {
       "title": "サインイン方法",

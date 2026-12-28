@@ -359,11 +359,17 @@
     "removePasskeyMessage": "Du kan ikke længere logge ind med denne adgangsnøgle.",
     "editProfile": {
       "title": "Rediger profil",
-      "rowSubtitle": "LinkedIn- og GitHub-links",
+      "rowSubtitle": "Visningsnavn, LinkedIn- og GitHub-links",
       "linkedinLabel": "LinkedIn-URL",
       "githubLabel": "GitHub-URL",
       "invalidUrl": "Angiv en URL, der starter med http:// eller https://",
-      "saved": "Profilen er opdateret"
+      "saved": "Profilen er opdateret",
+      "displayNameLabel": "Profilens visningsnavn",
+      "displayNamePlaceholder": "Ada Lovelace",
+      "displayNameRequired": "Visningsnavn er påkrævet",
+      "displayNameTooLong": "Visningsnavn må højst være på 100 tegn",
+      "displayNameAtSign": "Visningsnavn må ikke indeholde @",
+      "displayNameInvalid": "Indtast et gyldigt visningsnavn"
     },
     "signInMethods": {
       "title": "Loginmetoder",

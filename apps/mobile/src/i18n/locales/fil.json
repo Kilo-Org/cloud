@@ -359,11 +359,17 @@
     "removePasskeyMessage": "Hindi ka na makakapag-sign in gamit ang passkey na ito.",
     "editProfile": {
       "title": "I-edit ang profile",
-      "rowSubtitle": "Mga link ng LinkedIn at GitHub",
+      "rowSubtitle": "Pangalang ipinapakita, mga link sa LinkedIn at GitHub",
       "linkedinLabel": "URL ng LinkedIn",
       "githubLabel": "URL ng GitHub",
       "invalidUrl": "Maglagay ng URL na nagsisimula sa http:// o https://",
-      "saved": "Na-update ang profile"
+      "saved": "Na-update ang profile",
+      "displayNameLabel": "Pangalang ipinapakita sa profile",
+      "displayNamePlaceholder": "Ada Lovelace",
+      "displayNameRequired": "Kailangan ang pangalang ipinapakita",
+      "displayNameTooLong": "Dapat hindi hihigit sa 100 character ang pangalang ipinapakita",
+      "displayNameAtSign": "Hindi maaaring maglaman ng @ ang pangalang ipinapakita",
+      "displayNameInvalid": "Maglagay ng wastong pangalang ipinapakita"
     },
     "signInMethods": {
       "title": "Mga paraan ng pag-sign in",

@@ -358,11 +358,17 @@
     "removePasskeyMessage": "Anda tidak akan bisa lagi masuk dengan kunci sandi ini.",
     "editProfile": {
       "title": "Edit profil",
-      "rowSubtitle": "Tautan LinkedIn dan GitHub",
+      "rowSubtitle": "Nama tampilan, tautan LinkedIn, dan GitHub",
       "linkedinLabel": "URL LinkedIn",
       "githubLabel": "URL GitHub",
       "invalidUrl": "Masukkan URL yang diawali http:// atau https://",
-      "saved": "Profil diperbarui"
+      "saved": "Profil diperbarui",
+      "displayNameLabel": "Nama tampilan profil",
+      "displayNamePlaceholder": "Ada Lovelace",
+      "displayNameRequired": "Nama tampilan wajib diisi",
+      "displayNameTooLong": "Nama tampilan harus 100 karakter atau kurang",
+      "displayNameAtSign": "Nama tampilan tidak boleh berisi @",
+      "displayNameInvalid": "Masukkan nama tampilan yang valid"
     },
     "signInMethods": {
       "title": "Metode masuk",

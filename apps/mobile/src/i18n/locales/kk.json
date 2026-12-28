@@ -359,11 +359,17 @@
     "removePasskeyMessage": "Бұл кіру кілтімен енді кіре алмайсыз.",
     "editProfile": {
       "title": "Профильді өңдеу",
-      "rowSubtitle": "LinkedIn және GitHub сілтемелері",
+      "rowSubtitle": "Көрсетілетін атау, LinkedIn және GitHub сілтемелері",
       "linkedinLabel": "LinkedIn URL",
       "githubLabel": "GitHub URL",
       "invalidUrl": "http:// немесе https:// деп басталатын URL енгізіңіз",
-      "saved": "Профиль жаңартылды"
+      "saved": "Профиль жаңартылды",
+      "displayNameLabel": "Профильдегі көрсетілетін атау",
+      "displayNamePlaceholder": "Ada Lovelace",
+      "displayNameRequired": "Көрсетілетін атау міндетті",
+      "displayNameTooLong": "Көрсетілетін атау 100 таңбадан аспауы керек",
+      "displayNameAtSign": "Көрсетілетін атауда @ болмауы керек",
+      "displayNameInvalid": "Жарамды көрсетілетін атау енгізіңіз"
     },
     "signInMethods": {
       "title": "Кіру тәсілдері",

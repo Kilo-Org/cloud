@@ -359,11 +359,17 @@
     "removePasskeyMessage": "Nuk do të mund të hysh më me këtë çelës hyrjeje.",
     "editProfile": {
       "title": "Redakto profilin",
-      "rowSubtitle": "Lidhjet e LinkedIn dhe GitHub",
+      "rowSubtitle": "Emri i shfaqur, lidhjet e LinkedIn dhe GitHub",
       "linkedinLabel": "URL-ja e LinkedIn",
       "githubLabel": "URL-ja e GitHub",
       "invalidUrl": "Fut një URL që fillon me http:// ose https://",
-      "saved": "Profili u përditësua"
+      "saved": "Profili u përditësua",
+      "displayNameLabel": "Emri i shfaqur i profilit",
+      "displayNamePlaceholder": "Ada Lovelace",
+      "displayNameRequired": "Emri i shfaqur është i detyrueshëm",
+      "displayNameTooLong": "Emri i shfaqur duhet të ketë 100 karaktere ose më pak",
+      "displayNameAtSign": "Emri i shfaqur nuk mund të përmbajë @",
+      "displayNameInvalid": "Fut një emër të vlefshëm të shfaqur"
     },
     "signInMethods": {
       "title": "Metodat e hyrjes",

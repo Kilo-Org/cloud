@@ -359,11 +359,17 @@
     "removePasskeyMessage": "ఇకపై మీరు ఈ పాస్‌కీతో సైన్ ఇన్ చేయలేరు.",
     "editProfile": {
       "title": "ప్రొఫైల్‌ను సవరించండి",
-      "rowSubtitle": "LinkedIn, GitHub లింక్‌లు",
+      "rowSubtitle": "ప్రదర్శన పేరు, LinkedIn మరియు GitHub లింక్‌లు",
       "linkedinLabel": "LinkedIn URL",
       "githubLabel": "GitHub URL",
       "invalidUrl": "http:// లేదా https://తో ప్రారంభమయ్యే URLను నమోదు చేయండి",
-      "saved": "ప్రొఫైల్ అప్‌డేట్ అయింది"
+      "saved": "ప్రొఫైల్ అప్‌డేట్ అయింది",
+      "displayNameLabel": "ప్రొఫైల్ ప్రదర్శన పేరు",
+      "displayNamePlaceholder": "Ada Lovelace",
+      "displayNameRequired": "ప్రదర్శన పేరు అవసరం",
+      "displayNameTooLong": "ప్రదర్శన పేరు 100 అక్షరాలు లేదా తక్కువ ఉండాలి",
+      "displayNameAtSign": "ప్రదర్శన పేరులో @ ఉండకూడదు",
+      "displayNameInvalid": "చెల్లుబాటు అయ్యే ప్రదర్శన పేరును నమోదు చేయండి"
     },
     "signInMethods": {
       "title": "సైన్ ఇన్ పద్ధతులు",

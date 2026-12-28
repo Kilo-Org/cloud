@@ -359,11 +359,17 @@
     "removePasskeyMessage": "Ou pap ka konekte ak kle aksè sa a ankò.",
     "editProfile": {
       "title": "Modifye pwofil",
-      "rowSubtitle": "Lyen LinkedIn ak GitHub",
+      "rowSubtitle": "Non ki parèt, LinkedIn ak lyen GitHub yo",
       "linkedinLabel": "URL LinkedIn",
       "githubLabel": "URL GitHub",
       "invalidUrl": "Antre yon URL ki kòmanse ak http:// oswa https://",
-      "saved": "Pwofil la mete ajou"
+      "saved": "Pwofil la mete ajou",
+      "displayNameLabel": "Non ki parèt nan pwofil la",
+      "displayNamePlaceholder": "Ada Lovelace",
+      "displayNameRequired": "Non ki parèt la obligatwa",
+      "displayNameTooLong": "Non ki parèt la dwe gen 100 karaktè oswa mwens",
+      "displayNameAtSign": "Non ki parèt la pa ka gen @",
+      "displayNameInvalid": "Antre yon non ki parèt ki valid"
     },
     "signInMethods": {
       "title": "Metòd koneksyon",

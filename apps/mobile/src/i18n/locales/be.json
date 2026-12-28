@@ -361,11 +361,17 @@
     "removePasskeyMessage": "Вы больш не зможаце ўвайсці з гэтым ключом доступу.",
     "editProfile": {
       "title": "Рэдагаваць профіль",
-      "rowSubtitle": "Спасылкі на LinkedIn і GitHub",
+      "rowSubtitle": "Імя для адлюстравання, спасылкі LinkedIn і GitHub",
       "linkedinLabel": "URL LinkedIn",
       "githubLabel": "URL GitHub",
       "invalidUrl": "Увядзіце URL, які пачынаецца з http:// або https://",
-      "saved": "Профіль абноўлены"
+      "saved": "Профіль абноўлены",
+      "displayNameLabel": "Імя для адлюстравання ў профілі",
+      "displayNamePlaceholder": "Ада Лаўлейс",
+      "displayNameRequired": "Імя для адлюстравання абавязковае",
+      "displayNameTooLong": "Імя для адлюстравання не павінна перавышаць 100 сімвалаў",
+      "displayNameAtSign": "Імя для адлюстравання не можа змяшчаць @",
+      "displayNameInvalid": "Увядзіце сапраўднае імя для адлюстравання"
     },
     "signInMethods": {
       "title": "Спосабы ўваходу",

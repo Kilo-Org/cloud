@@ -361,11 +361,17 @@
     "removePasskeyMessage": "Você não poderá mais entrar com esta chave de acesso.",
     "editProfile": {
       "title": "Editar perfil",
-      "rowSubtitle": "Links do LinkedIn e do GitHub",
+      "rowSubtitle": "Nome de exibição, links do LinkedIn e do GitHub",
       "linkedinLabel": "URL do LinkedIn",
       "githubLabel": "URL do GitHub",
       "invalidUrl": "Insira uma URL que comece com http:// ou https://",
-      "saved": "Perfil atualizado"
+      "saved": "Perfil atualizado",
+      "displayNameLabel": "Nome de exibição do perfil",
+      "displayNamePlaceholder": "Ada Lovelace",
+      "displayNameRequired": "O nome de exibição é obrigatório",
+      "displayNameTooLong": "O nome de exibição deve ter no máximo 100 caracteres",
+      "displayNameAtSign": "O nome de exibição não pode conter @",
+      "displayNameInvalid": "Insira um nome de exibição válido"
     },
     "signInMethods": {
       "title": "Métodos de login",

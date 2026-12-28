@@ -359,11 +359,17 @@
     "removePasskeyMessage": "ଆପଣ ଆଉ ଏହି ପାସକି ସହିତ ସାଇନ୍ ଇନ୍ କରିପାରିବେ ନାହିଁ।",
     "editProfile": {
       "title": "ପ୍ରୋଫାଇଲ୍ ଏଡିଟ୍ କରନ୍ତୁ",
-      "rowSubtitle": "LinkedIn ଓ GitHub ଲିଙ୍କ୍",
+      "rowSubtitle": "ଦେଖାଯାଉଥିବା ନାମ, LinkedIn ଓ GitHub ଲିଙ୍କ୍",
       "linkedinLabel": "LinkedIn URL",
       "githubLabel": "GitHub URL",
       "invalidUrl": "http:// କିମ୍ବା https:// ରେ ଆରମ୍ଭ ହେଉଥିବା ଏକ URL ଲେଖନ୍ତୁ",
-      "saved": "ପ୍ରୋଫାଇଲ୍ ଅପଡେଟ୍ ହେଲା"
+      "saved": "ପ୍ରୋଫାଇଲ୍ ଅପଡେଟ୍ ହେଲା",
+      "displayNameLabel": "ପ୍ରୋଫାଇଲ୍ ଦେଖାଯାଉଥିବା ନାମ",
+      "displayNamePlaceholder": "Ada Lovelace",
+      "displayNameRequired": "ଦେଖାଯାଉଥିବା ନାମ ଆବଶ୍ୟକ",
+      "displayNameTooLong": "ଦେଖାଯାଉଥିବା ନାମ 100 କିମ୍ବା ତାଠାରୁ କମ୍ ଅକ୍ଷର ହେବା ଆବଶ୍ୟକ",
+      "displayNameAtSign": "ଦେଖାଯାଉଥିବା ନାମରେ @ ରହିପାରିବ ନାହିଁ",
+      "displayNameInvalid": "ଏକ ବୈଧ ଦେଖାଯାଉଥିବା ନାମ ପ୍ରବେଶ କରନ୍ତୁ"
     },
     "signInMethods": {
       "title": "ସାଇନ୍ ଇନ୍ ପଦ୍ଧତି",

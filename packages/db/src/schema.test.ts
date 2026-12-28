@@ -1470,6 +1470,107 @@ it('migration 0610 adds a retry-safe concurrent covering index for manifest aggr
   }
 });
 
+const ORGANIZATION_SERVICE_ACCOUNTS_ACTIVE_NAME_USER_INDEX =
+  'IDX_organization_service_accounts_org_active_name_user';
+const ORGANIZATION_SERVICE_ACCOUNTS_ACTIVE_NAME_USER_COLUMNS = [
+  'organization_id',
+  'name',
+  'kilo_user_id',
+];
+const ORGANIZATION_SERVICE_ACCOUNTS_ACTIVE_NAME_USER_PREDICATE = `"organization_service_accounts"."status" = 'active' AND "organization_service_accounts"."deleted_at" IS NULL`;
+
+it('migration 0613 adds a retry-safe concurrent partial index for active organization service accounts', () => {
+  const migration = fs.readFileSync(
+    path.join(
+      __dirname,
+      'migrations/0613_organization_service_accounts_active_name_user_index.sql'
+    ),
+    'utf8'
+  );
+  const statements = migration.split('--> statement-breakpoint').map(statement => statement.trim());
+  expect(statements).toEqual([
+    'COMMIT;',
+    'SET statement_timeout = 0;',
+    'SET lock_timeout = 0;',
+    `DROP INDEX CONCURRENTLY IF EXISTS "${ORGANIZATION_SERVICE_ACCOUNTS_ACTIVE_NAME_USER_INDEX}";`,
+    `CREATE INDEX CONCURRENTLY "${ORGANIZATION_SERVICE_ACCOUNTS_ACTIVE_NAME_USER_INDEX}" ON "organization_service_accounts" USING btree (${ORGANIZATION_SERVICE_ACCOUNTS_ACTIVE_NAME_USER_COLUMNS.map(column => `"${column}"`).join(',')}) WHERE ${ORGANIZATION_SERVICE_ACCOUNTS_ACTIVE_NAME_USER_PREDICATE};`,
+    'RESET lock_timeout;',
+    'RESET statement_timeout;',
+    'BEGIN;',
+  ]);
+
+  const dialect = new PgDialect();
+  const tableConfig = getTableConfig(schema.organization_service_accounts);
+  const index = tableConfig.indexes.find(
+    candidate => candidate.config.name === ORGANIZATION_SERVICE_ACCOUNTS_ACTIVE_NAME_USER_INDEX
+  );
+  expect(index).toBeDefined();
+  if (!index) throw new Error('missing organization service account active name user index');
+  expect(index.config.concurrently).toBe(true);
+  expect(index.config.unique).toBe(false);
+  expect(index.config.columns.map(column => (column as { name?: unknown }).name)).toEqual(
+    ORGANIZATION_SERVICE_ACCOUNTS_ACTIVE_NAME_USER_COLUMNS
+  );
+  expect(index.config.where ? dialect.sqlToQuery(index.config.where).sql : null).toBe(
+    ORGANIZATION_SERVICE_ACCOUNTS_ACTIVE_NAME_USER_PREDICATE
+  );
+
+  const indexNames = new Set(tableConfig.indexes.map(candidate => candidate.config.name));
+  for (const existing of [
+    'IDX_organization_service_accounts_org_id',
+    'IDX_organization_service_accounts_org_active',
+  ]) {
+    expect(indexNames.has(existing)).toBe(true);
+  }
+  const uniqueConstraint = tableConfig.uniqueConstraints.find(
+    constraint => constraint.name === 'UQ_organization_service_accounts_kilo_user_id'
+  );
+  expect(uniqueConstraint).toBeDefined();
+  expect(uniqueConstraint?.columns.map(column => column.name)).toEqual(['kilo_user_id']);
+
+  const journal = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/_journal.json'), 'utf8')
+  ) as { entries: { idx: number; when: number; tag: string }[] };
+  const entry = journal.entries.find(
+    candidate => candidate.tag === '0613_organization_service_accounts_active_name_user_index'
+  );
+  expect(entry).toBeDefined();
+  if (!entry) throw new Error('missing journal entry');
+  expect(entry.idx).toBe(613);
+  expect(journal.entries.filter(candidate => candidate.idx === 613)).toHaveLength(1);
+  for (const earlier of journal.entries.slice(0, journal.entries.indexOf(entry))) {
+    expect(entry.when).toBeGreaterThan(earlier.when);
+  }
+
+  const previousSnapshot = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/0612_snapshot.json'), 'utf8')
+  ) as { id: string };
+  const currentSnapshot = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/0613_snapshot.json'), 'utf8')
+  ) as {
+    prevId: string;
+    tables: Record<string, { indexes: Record<string, unknown> }>;
+  };
+  expect(currentSnapshot.prevId).toBe(previousSnapshot.id);
+  const serviceAccountIndexes =
+    currentSnapshot.tables['public.organization_service_accounts']?.indexes;
+  expect(serviceAccountIndexes[ORGANIZATION_SERVICE_ACCOUNTS_ACTIVE_NAME_USER_INDEX]).toMatchObject(
+    {
+      isUnique: false,
+      concurrently: true,
+      columns: ORGANIZATION_SERVICE_ACCOUNTS_ACTIVE_NAME_USER_COLUMNS.map(column => ({
+        expression: column,
+        isExpression: false,
+        asc: true,
+        nulls: 'last',
+      })),
+      where: ORGANIZATION_SERVICE_ACCOUNTS_ACTIVE_NAME_USER_PREDICATE,
+    }
+  );
+  expect(serviceAccountIndexes['IDX_organization_service_accounts_org_id']).toBeDefined();
+  expect(serviceAccountIndexes['IDX_organization_service_accounts_org_active']).toBeDefined();
+});
+
 type CreditTransactionIndexDefinition = {
   columns: string[];
   unique: boolean;

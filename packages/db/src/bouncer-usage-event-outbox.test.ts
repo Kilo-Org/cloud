@@ -7,19 +7,25 @@ import type * as OutboxRetentionModule from './outbox-retention';
 declare const jest: typeof JestGlobal;
 type OutboxRetention = typeof OutboxRetentionModule;
 
-// Give the outbox a policy cap distinct from the retry helper's own default fallback, so omitting
-// `maxAttempts` from the call changes the generated SQL and fails this test.
+// Give the outbox a policy cap and stale window distinct from the shared defaults, so omitting
+// either constant from the call changes the generated SQL and fails these tests.
 jest.mock('./outbox-retention', () => {
   const actual = jest.requireActual<OutboxRetention>('./outbox-retention');
-  return { ...actual, DEFAULT_OUTBOX_MAX_ATTEMPTS: actual.DEFAULT_OUTBOX_MAX_ATTEMPTS + 1 };
+  return {
+    ...actual,
+    DEFAULT_OUTBOX_MAX_ATTEMPTS: actual.DEFAULT_OUTBOX_MAX_ATTEMPTS + 1,
+    DEFAULT_OUTBOX_STALE_SENDING_WINDOW_MS: actual.DEFAULT_OUTBOX_STALE_SENDING_WINDOW_MS + 1,
+  };
 });
 
 import {
   BOUNCER_USAGE_EVENT_OUTBOX_INITIAL_RETRY_BACKOFF_MS,
   BOUNCER_USAGE_EVENT_OUTBOX_MAX_ATTEMPTS,
   BOUNCER_USAGE_EVENT_OUTBOX_MAX_RETRY_BACKOFF_MS,
+  BOUNCER_USAGE_EVENT_OUTBOX_STALE_SENDING_WINDOW_MS,
   type BouncerUsageEventOutboxDatabase,
   markBouncerUsageEventRetry,
+  reclaimStaleBouncerUsageEvents,
 } from './bouncer-usage-event-outbox';
 
 describe('markBouncerUsageEventRetry', () => {
@@ -64,5 +70,68 @@ describe('markBouncerUsageEventRetry', () => {
       BOUNCER_USAGE_EVENT_OUTBOX_INITIAL_RETRY_BACKOFF_MS,
       BOUNCER_USAGE_EVENT_OUTBOX_MAX_RETRY_BACKOFF_MS,
     ]);
+  });
+});
+
+describe('reclaimStaleBouncerUsageEvents', () => {
+  it('reclaims with the database-clock stale predicate, ordering, and limit', async () => {
+    const actualDefaultWindow =
+      jest.requireActual<OutboxRetention>(
+        './outbox-retention'
+      ).DEFAULT_OUTBOX_STALE_SENDING_WINDOW_MS;
+    expect(BOUNCER_USAGE_EVENT_OUTBOX_STALE_SENDING_WINDOW_MS).not.toBe(actualDefaultWindow);
+    const dialect = new PgDialect();
+    const limit = 7;
+    const rows = [
+      {
+        id: 'usage-outbox-1',
+        status: 'pending',
+        claimed_at: null,
+      },
+    ];
+    const recorded: {
+      setValues?: Record<string, unknown>;
+      whereSql?: string;
+      whereParams?: unknown[];
+    } = {};
+    const db = {
+      update: () => ({
+        set: (values: Record<string, unknown>) => {
+          recorded.setValues = values;
+          return {
+            where: (condition: SQL) => {
+              const compiled = dialect.sqlToQuery(condition);
+              recorded.whereSql = compiled.sql;
+              recorded.whereParams = compiled.params;
+              return { returning: () => Promise.resolve(rows) };
+            },
+          };
+        },
+      }),
+    } as unknown as BouncerUsageEventOutboxDatabase;
+
+    const result = await reclaimStaleBouncerUsageEvents(db, limit);
+
+    expect(result).toEqual(rows);
+    expect(recorded.setValues).toEqual({ status: 'pending', claimed_at: null });
+    const whereSql = recorded.whereSql;
+    const whereParams = recorded.whereParams;
+    if (!whereSql || !whereParams) throw new Error('expected reclaim update predicate');
+    expect(whereSql).toContain(`"bouncer_usage_event_outbox"."status" = 'sending'`);
+    expect(whereSql).toContain(
+      `"bouncer_usage_event_outbox"."claimed_at" <= now() - ($1 * interval '1 millisecond')`
+    );
+    expect(whereSql).toContain(
+      `ORDER BY "bouncer_usage_event_outbox"."claimed_at" ASC, "bouncer_usage_event_outbox"."id" ASC`
+    );
+    expect(whereSql).toContain('LIMIT $2');
+    expect(whereSql).toContain('FOR UPDATE SKIP LOCKED');
+    expect(whereParams).toEqual([BOUNCER_USAGE_EVENT_OUTBOX_STALE_SENDING_WINDOW_MS, limit]);
+    expect(whereParams.some(param => param instanceof Date)).toBe(false);
+    expect(
+      whereParams.some(
+        param => typeof param === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(param)
+      )
+    ).toBe(false);
   });
 });

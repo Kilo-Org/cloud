@@ -361,6 +361,7 @@ export class GitLabCredentialService {
 
       const decrypted = await this.crypto.decrypt({
         ciphertext: credential.token_encrypted,
+        credentialId: credential.id,
         scheme: GITLAB_PROJECT_ACCESS_TOKEN_ENVELOPE_SCHEME,
         aad: buildGitLabProjectAccessTokenAad({
           credentialId: credential.id,
@@ -470,6 +471,7 @@ export class GitLabCredentialService {
 
       const decrypted = await this.crypto.decrypt({
         ciphertext: credential.access_token_encrypted,
+        credentialId: credential.id,
         scheme: GITLAB_OAUTH_CREDENTIAL_ENVELOPE_SCHEME,
         aad: buildGitLabOAuthCredentialAad({
           credentialId: credential.id,
@@ -520,6 +522,7 @@ export class GitLabCredentialService {
 
     const decrypted = await this.crypto.decrypt({
       ciphertext: credential.token_encrypted,
+      credentialId: credential.id,
       scheme: GITLAB_PERSONAL_ACCESS_TOKEN_ENVELOPE_SCHEME,
       aad: buildGitLabPersonalAccessTokenAad({
         credentialId: credential.id,

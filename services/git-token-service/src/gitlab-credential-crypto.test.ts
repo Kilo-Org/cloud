@@ -6,12 +6,21 @@ import {
   GITLAB_PROJECT_ACCESS_TOKEN_ENVELOPE_SCHEME,
   buildGitLabPersonalAccessTokenAad,
 } from '@kilocode/worker-utils/gitlab-credential';
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import {
   GitLabCredentialCrypto,
   type GitLabCredentialEnvelopeScheme,
 } from './gitlab-credential-crypto.js';
+import {
+  clearGitTokenKmsDekCache,
+  gitTokenKmsDekCacheScope,
+  invalidateGitTokenKmsDekCacheScope,
+} from './kms-envelope.js';
 import { fakeKmsBinding, forbiddenSts, tamperKmsEnvelope } from './kms-test-fixture';
+
+beforeEach(() => {
+  clearGitTokenKmsDekCache();
+});
 
 function keyConfiguration() {
   const { privateKey, publicKey } = generateKeyPairSync('rsa', {
@@ -343,5 +352,56 @@ describe('GitLabCredentialCrypto', () => {
         aad: 'different-aad',
       })
     ).resolves.toEqual({ status: 'decrypt_failed' });
+  });
+});
+
+describe('GitLabCredentialCrypto KMS DEK cache', () => {
+  it('reuses an unwrapped DEK across decrypt reads while auditDecrypt verifies live', async () => {
+    const kms = fakeKmsBinding();
+    const { sts, reads } = forbiddenSts();
+    const ciphertext = await kms.seal('glpat-kms', kmsAad(1));
+    const decrypts = () => kms.calls.filter(call => call.url.endsWith(':decrypt')).length;
+    const crypto = () => new GitLabCredentialCrypto({ ...stsEnv(sts), KMS_GCP: kms.binding });
+    const decrypt = () =>
+      crypto().decrypt({ ciphertext, credentialId: 'credential-1', scheme, aad: kmsAad(1) });
+
+    await expect(decrypt()).resolves.toEqual({ status: 'available', token: 'glpat-kms' });
+    await expect(decrypt()).resolves.toEqual({ status: 'available', token: 'glpat-kms' });
+    expect(decrypts()).toBe(1);
+
+    await expect(crypto().auditDecrypt({ ciphertext, scheme, aad: kmsAad(1) })).resolves.toEqual({
+      status: 'available',
+      token: 'glpat-kms',
+    });
+    expect(decrypts()).toBe(2);
+
+    invalidateGitTokenKmsDekCacheScope(gitTokenKmsDekCacheScope('gitlab', 'credential-1'));
+    await expect(decrypt()).resolves.toEqual({ status: 'available', token: 'glpat-kms' });
+    expect(decrypts()).toBe(3);
+    expect(reads).toEqual([]);
+  });
+
+  it('still refuses a tampered envelope on a warm DEK cache without another Cloud KMS call', async () => {
+    const kms = fakeKmsBinding();
+    const { sts } = forbiddenSts();
+    const aad = kmsAad(1);
+    const ciphertext = await kms.seal('glpat-kms', aad);
+    const crypto = new GitLabCredentialCrypto({ ...stsEnv(sts), KMS_GCP: kms.binding });
+    const decrypts = () => kms.calls.filter(call => call.url.endsWith(':decrypt')).length;
+
+    await expect(
+      crypto.decrypt({ ciphertext, credentialId: 'credential-1', scheme, aad })
+    ).resolves.toEqual({ status: 'available', token: 'glpat-kms' });
+    expect(decrypts()).toBe(1);
+
+    await expect(
+      crypto.decrypt({
+        ciphertext: tamperKmsEnvelope(ciphertext),
+        credentialId: 'credential-1',
+        scheme,
+        aad,
+      })
+    ).resolves.toEqual({ status: 'unreadable' });
+    expect(decrypts()).toBe(1);
   });
 });

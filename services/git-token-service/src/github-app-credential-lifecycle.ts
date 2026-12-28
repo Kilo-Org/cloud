@@ -28,7 +28,17 @@ import { createPrivateKey, createPublicKey } from 'node:crypto';
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { KmsSigningEnv } from './github-commit-signing-kms.js';
-import { decryptGitTokenKmsEnvelope, prepareGitTokenKmsSeals } from './kms-envelope.js';
+import {
+  clearGitTokenKmsDekCache,
+  createGitTokenKmsDekCache,
+  decryptGitTokenKmsEnvelope,
+  gitTokenKmsDekCacheScope,
+  gitTokenKmsDekCacheStoreFor,
+  invalidateGitTokenKmsDekCacheScope,
+  prepareGitTokenKmsSeals,
+  type GitTokenKmsDekCache,
+  type GitTokenKmsDekCacheOptions,
+} from './kms-envelope.js';
 import { readBoundedJsonBody } from './lib/bounded-read.js';
 import { resolveGitHubApiBaseUrl } from './lib/github-api-url.js';
 import { GITHUB_TOKEN_EXPIRY_BUFFER_MS as EXPIRY_MS } from './lib/github-token-expiry.js';
@@ -47,110 +57,17 @@ import {
 
 const RefreshErrorResponseSchema = z.object({ error: z.literal('bad_refresh_token') });
 
-const DEFAULT_GITHUB_KMS_DEK_CACHE_MAX_ENTRIES = 1000;
-const DEFAULT_GITHUB_KMS_DEK_CACHE_TTL_MS = 5 * 60 * 1000;
-
-export type GitHubKmsDekCacheOptions = {
-  maxEntries?: number;
-  ttlMs?: number;
-  /** Test seam; production uses the monotonic `performance.now()`. */
-  now?: () => number;
-};
-
-export type GitHubKmsDekCache = {
-  get(key: string): Uint8Array<ArrayBuffer> | undefined;
-  set(key: string, dek: Uint8Array<ArrayBuffer>, authorizationId?: string): void;
-  invalidateAuthorization(authorizationId: string): void;
-  clear(): void;
-};
-
-/**
- * Bounded per-isolate DEK cache. Expiry is lazy against a monotonic clock, so it
- * needs no timers and runs unchanged in Cloudflare Workers. Keys are cryptographic
- * identities supplied by the KMS decrypter; entries carry the authorization that
- * populated them so refresh, revocation, and deletion can clear them.
- *
- * Revocation window: a warm hit skips Cloud KMS entirely, so disabling or
- * destroying a CryptoKeyVersion, or revoking the Worker's decrypt permission,
- * takes effect in a given isolate only once the cached entry expires (at most
- * `ttlMs`, 5 minutes by default) or is evicted. Row-level revocation, refresh,
- * and deletion invalidate the matching authorization's entries immediately;
- * recycling the isolate or deploying new code clears the whole cache.
- */
-export function createGitHubKmsDekCache(options: GitHubKmsDekCacheOptions = {}): GitHubKmsDekCache {
-  const maxEntries = Math.max(
-    1,
-    Math.floor(options.maxEntries ?? DEFAULT_GITHUB_KMS_DEK_CACHE_MAX_ENTRIES)
-  );
-  const ttlMs = Math.max(0, options.ttlMs ?? DEFAULT_GITHUB_KMS_DEK_CACHE_TTL_MS);
-  const now = options.now ?? (() => performance.now());
-  const entries = new Map<
-    string,
-    { dek: Uint8Array<ArrayBuffer>; expiresAt: number; authorizationId?: string }
-  >();
-
-  function drop(key: string): void {
-    const entry = entries.get(key);
-    if (!entry) return;
-    entry.dek.fill(0);
-    entries.delete(key);
-  }
-
-  function sweepExpired(current: number): void {
-    for (const [key, entry] of entries) {
-      if (entry.expiresAt <= current) drop(key);
-    }
-  }
-
-  return {
-    get(key) {
-      const entry = entries.get(key);
-      if (!entry) return undefined;
-      if (entry.expiresAt <= now()) {
-        drop(key);
-        return undefined;
-      }
-      // Refresh recency without extending the insertion-based expiry.
-      entries.delete(key);
-      entries.set(key, entry);
-      return entry.dek.slice();
-    },
-    set(key, dek, authorizationId) {
-      drop(key);
-      const current = now();
-      sweepExpired(current);
-      while (entries.size >= maxEntries) {
-        const oldest = entries.keys().next();
-        if (oldest.done) break;
-        drop(oldest.value);
-      }
-      entries.set(key, {
-        dek: dek.slice(),
-        expiresAt: current + ttlMs,
-        ...(authorizationId === undefined ? {} : { authorizationId }),
-      });
-    },
-    invalidateAuthorization(authorizationId) {
-      for (const [key, entry] of entries) {
-        if (entry.authorizationId === authorizationId) drop(key);
-      }
-    },
-    clear() {
-      for (const key of entries.keys()) drop(key);
-      entries.clear();
-    },
-  };
-}
-
-const defaultGitHubKmsDekCache = createGitHubKmsDekCache();
+export type GitHubKmsDekCacheOptions = GitTokenKmsDekCacheOptions;
+export type GitHubKmsDekCache = GitTokenKmsDekCache;
+export const createGitHubKmsDekCache = createGitTokenKmsDekCache;
 
 export function invalidateGitHubKmsDekCacheForAuthorization(authorizationId: string): void {
-  defaultGitHubKmsDekCache.invalidateAuthorization(authorizationId);
+  invalidateGitTokenKmsDekCacheScope(gitTokenKmsDekCacheScope('github', authorizationId));
 }
 
 /** Operational kill switch for the per-isolate cache; tests also call it between cases. */
 export function clearGitHubKmsDekCache(): void {
-  defaultGitHubKmsDekCache.clear();
+  clearGitTokenKmsDekCache();
 }
 
 export type AuthorizationRow = typeof user_github_app_tokens.$inferSelect;
@@ -395,10 +312,7 @@ export class GitHubAppCredentialLifecycle {
   }
 
   private kmsDekCacheStoreFor(authorizationId: string): GcpKmsDekCache {
-    return {
-      get: key => defaultGitHubKmsDekCache.get(key),
-      set: (key, dek) => defaultGitHubKmsDekCache.set(key, dek, authorizationId),
-    };
+    return gitTokenKmsDekCacheStoreFor(gitTokenKmsDekCacheScope('github', authorizationId));
   }
 
   private async getDecryptionKeys(): Promise<Parameters<typeof decryptKeyedEnvelope>[2]> {

@@ -4,6 +4,7 @@ import {
   CLOUD_AGENT_STREAM_TICKET_SCOPE,
   CLOUD_AGENT_TERMINAL_TICKET_SCOPE,
   KILO_API_CLOUD_AGENT_SESSIONS_READ_SCOPE,
+  KILO_API_CLOUD_AGENT_SESSIONS_WRITE_SCOPE,
 } from './scopes';
 import { UtsAudienceSchema } from './token';
 
@@ -264,7 +265,7 @@ export const UTS_TICKET_SCOPE_MAPPING: Readonly<Record<string, UtsTicketScopeMap
     purpose: 'terminal',
     audience: 'cloud-agent-terminal',
     service: 'cloud-agent-next',
-    grant: { clients: ['kilo-mobile'], scope: 'kilo-api:cloud-agent.sessions.write' },
+    grant: { clients: ['kilo-mobile'], scope: KILO_API_CLOUD_AGENT_SESSIONS_WRITE_SCOPE },
   },
   [UTS_PREVIEW_TICKET_SCOPE]: {
     purpose: 'preview',

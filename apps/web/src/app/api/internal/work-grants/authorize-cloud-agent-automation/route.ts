@@ -11,6 +11,8 @@ import {
   automationWorkspaceId,
   INTERNAL_BOT_ORGANIZATION_ROLES,
   UTS_AUTOMATION_RUNTIME_ADMISSION_SCOPE,
+  UTS_REVIEW_SESSION_RESUME_SCOPE,
+  UTS_SECURITY_ANALYSIS_CONTROL_SCOPE,
   UTS_WORK_GRANT_LINK_SCOPE,
   type AutomationRuntimeSource,
 } from '@kilocode/uts-contracts';
@@ -44,7 +46,7 @@ async function hasActiveOrganizationMembership(source: AutomationRuntimeSource) 
   const organizationId = source.organizationId;
   if (organizationId === null) return true;
   const roles =
-    source.scope === 'cloud-agent-next:security-analysis.control' ||
+    source.scope === UTS_SECURITY_ANALYSIS_CONTROL_SCOPE ||
     source.scope === 'cloud-agent-next:webhook.org-bot.execute'
       ? INTERNAL_BOT_ORGANIZATION_ROLES
       : source.scope === 'cloud-agent-next:webhook.creator.execute'
@@ -98,7 +100,7 @@ export async function POST(request: Request): Promise<Response> {
     )
       return admissionOutcome(403);
 
-    const security = source.scope === 'cloud-agent-next:security-analysis.control';
+    const security = source.scope === UTS_SECURITY_ANALYSIS_CONTROL_SCOPE;
     const unbound = phase === 'credit' || phase === 'prepare' || phase === 'lease';
     const workspace = await automationWorkspaceId(source);
     if (unbound && cloudAgentSessionId !== workspace) return admissionOutcome(403);
@@ -116,8 +118,8 @@ export async function POST(request: Request): Promise<Response> {
       if (
         (phase === 'credit' && !security) ||
         ((phase === 'continue' || phase === 'health') &&
-          source.scope !== 'cloud-agent-next:review-session.resume') ||
-        (source.scope === 'cloud-agent-next:review-session.resume' &&
+          source.scope !== UTS_REVIEW_SESSION_RESUME_SCOPE) ||
+        (source.scope === UTS_REVIEW_SESSION_RESUME_SCOPE &&
           phase !== 'continue' &&
           phase !== 'health')
       )

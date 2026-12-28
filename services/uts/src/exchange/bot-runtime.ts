@@ -15,6 +15,7 @@ import {
   UTS_ACCESS_TOKEN_TYPE_URN,
   UTS_BOT_RUNTIME_ISSUE_SCOPE,
   UTS_EXCHANGED_TOKEN_MAX_LIFETIME_SECONDS,
+  UTS_REVIEW_SESSION_RESUME_SCOPE,
   UTS_RUNTIME_DELEGATION_ACTOR,
   UtsAccessTokenClaimsSchema,
   type BotRuntimeLink,
@@ -942,7 +943,7 @@ export async function issueBotRuntime(
     if (automation !== null) {
       if (
         !runtime.validateAutomation ||
-        automation.source.scope === 'cloud-agent-next:review-session.resume' ||
+        automation.source.scope === UTS_REVIEW_SESSION_RESUME_SCOPE ||
         session_id !== (await automationWorkspaceId(automation.source)) ||
         session_deadline > maximumDeadline
       )

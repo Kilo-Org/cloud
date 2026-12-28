@@ -20,6 +20,7 @@ import {
 } from '@kilocode/db/schema';
 import { matchesUtsEnvironment } from '@kilocode/web-shared/lib/sts-deployment';
 import {
+  UTS_REVIEW_SESSION_RESUME_SCOPE,
   UTS_WORK_GRANT_LINK_SCOPE,
   UtsGitHubForgeRetirementTargetSchema,
   WorkGrantLinkSchema,
@@ -244,7 +245,7 @@ async function activeReview(input: WorkGrantLink): Promise<boolean> {
         eq(agent_configs.is_enabled, true),
         sql`${agent_configs.runtime_state} -> 'uts_work_grants' ->> ${input.root} = ${input.grant_id}`,
         noLaterReviewAttempt(),
-        input.scope === 'cloud-agent-next:review-session.resume'
+        input.scope === UTS_REVIEW_SESSION_RESUME_SCOPE
           ? and(
               eq(reviews.status, 'running'),
               eq(attempts.status, 'running'),

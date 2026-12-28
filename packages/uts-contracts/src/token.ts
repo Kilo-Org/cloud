@@ -18,6 +18,7 @@ import {
 } from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
 import { UtsAuthorizationDetailsSchema } from './authorization-details';
+import { KILO_GATEWAY_INFERENCE_SCOPE } from './gateway-scopes';
 import { UtsEnvironmentSchema } from './environment';
 import {
   BotRuntimeClaimFields,
@@ -118,7 +119,7 @@ export function isValidRuntimeDelegationClaim(claims: RuntimeDelegationClaims): 
     claims.dlg === undefined ||
     (claims.act?.sub === 'cloud-agent-next' &&
       claims.aud === 'kilo-gateway' &&
-      claims.scope === 'kilo-gateway:inference' &&
+      claims.scope === KILO_GATEWAY_INFERENCE_SCOPE &&
       claims.req === undefined &&
       claims.workflow_root === undefined)
   );
@@ -254,7 +255,7 @@ function withUtsAccessTokenRefinements<T extends z.ZodObject<typeof UtsAccessTok
           claims.workflow_source !== claims.workflow_root &&
           claims.workflow_source !== claims.sid &&
           claims.aud === 'kilo-gateway' &&
-          claims.scope === 'kilo-gateway:inference' &&
+          claims.scope === KILO_GATEWAY_INFERENCE_SCOPE &&
           claims.act?.sub === 'cloud-agent-next' &&
           claims.req === 'cloud-agent-next'),
       'a runtime lease names a distinct source and root'

@@ -3,6 +3,7 @@ import {
   ORGANIZATION_BILLING_ROLES,
 } from '@kilocode/app-shared/organizations';
 import { LATENCY_INGEST_AUDIENCE, LATENCY_INGEST_TELEMETRY_WRITE_SCOPE } from './latency-ingest';
+import { KILO_GATEWAY_INFERENCE_SCOPE } from './gateway-scopes';
 import { PAGES_DEPLOYMENTS } from '@kilocode/sts-contracts/scopes';
 import {
   AI_ATTRIBUTION_AUDIENCE,
@@ -322,6 +323,7 @@ export function oidcClaimsOf(scope: string): { email: boolean } {
 }
 
 export const KILO_API_CLOUD_AGENT_SESSIONS_READ_SCOPE = 'kilo-api:cloud-agent.sessions.read';
+export const KILO_API_CLOUD_AGENT_SESSIONS_WRITE_SCOPE = 'kilo-api:cloud-agent.sessions.write';
 /** The browser-session ticket scopes for one Cloud Agent session's stream and terminal. */
 export const CLOUD_AGENT_STREAM_TICKET_SCOPE = 'cloud-agent-next:stream';
 export const CLOUD_AGENT_TERMINAL_TICKET_SCOPE = 'cloud-agent-next:terminal';
@@ -338,13 +340,13 @@ export const CLOUD_AGENT_NEXT_SESSIONS_PREVIEW_SCOPE = 'cloud-agent-next:session
 export const KILO_EXTENSION_ORG_AGENT_SCOPES = [
   'kilo-api:cloud-agent.org-session-history.hydrate',
   KILO_API_CLOUD_AGENT_SESSIONS_READ_SCOPE,
-  'kilo-api:cloud-agent.sessions.write',
+  KILO_API_CLOUD_AGENT_SESSIONS_WRITE_SCOPE,
 ] as const;
 
 /** The organization grant scopes shipped by extension builds before organization history hydration. */
 export const KILO_EXTENSION_ORG_AGENT_LEGACY_SCOPES = [
   KILO_API_CLOUD_AGENT_SESSIONS_READ_SCOPE,
-  'kilo-api:cloud-agent.sessions.write',
+  KILO_API_CLOUD_AGENT_SESSIONS_WRITE_SCOPE,
 ] as const;
 
 /** The audience of Kilo MCP (`services/kilo-mcp`), the resource server of MCP clients. */
@@ -375,13 +377,18 @@ export const KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE =
 export const KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE =
   'kilo-api:mcp.cloud-agent.pending-interactions.read';
 
+/** The web app's custom-router REST reads (`/api/auto-routing/custom-routers`). */
+export const KILO_API_AUTO_ROUTING_READ_SCOPE = 'kilo-api:auto-routing.read';
+/** The web app's custom-router REST writes, including client entries. */
+export const KILO_API_AUTO_ROUTING_WRITE_SCOPE = 'kilo-api:auto-routing.write';
+
 /**
  * The UTS scope each opted-in Kilo API route requires. A route names one of these in code; no
  * request value selects it. Every scope is registered in `UTS_SCOPE_REGISTRY` before UTS mints it.
  */
 export const KILO_API_UTS_SCOPES = {
   /** `GET /api/profile`, `/api/profile/balance`, `/api/profile/usage`. */
-  profileRead: `${KILO_API_AUDIENCE}:profile.read`,
+  profileRead: KILO_API_PROFILE_READ_SCOPE,
   /** `GET /api/users/notifications`. */
   notificationsRead: `${KILO_API_AUDIENCE}:notifications.read`,
   /** This mobile session's push and Live Activity registrations. */
@@ -395,9 +402,9 @@ export const KILO_API_UTS_SCOPES = {
   organizationsWrite: `${KILO_API_AUDIENCE}:organizations.write`,
   permissionPolicyRead: `${KILO_API_AUDIENCE}:permission-policy.read`,
   /** `GET /api/auto-routing/mode`. */
-  autoRoutingRead: `${KILO_API_AUDIENCE}:auto-routing.read`,
+  autoRoutingRead: KILO_API_AUTO_ROUTING_READ_SCOPE,
   /** `PUT /api/auto-routing/mode`. */
-  autoRoutingWrite: `${KILO_API_AUDIENCE}:auto-routing.write`,
+  autoRoutingWrite: KILO_API_AUTO_ROUTING_WRITE_SCOPE,
   /** `POST /api/upload-cli-session-blob-v2`. */
   sessionsWrite: `${KILO_API_AUDIENCE}:sessions.write`,
   /** `POST /api/shell-security/analyze`. */
@@ -410,9 +417,9 @@ export const KILO_API_UTS_SCOPES = {
    * The Cloud Agent session reads: the active-session list and instances, the CLI session lists
    * and transcripts, preview and environment state, and stream tickets.
    */
-  cloudAgentSessionsRead: `${KILO_API_AUDIENCE}:cloud-agent.sessions.read`,
+  cloudAgentSessionsRead: KILO_API_CLOUD_AGENT_SESSIONS_READ_SCOPE,
   /** Cloud Agent session, worktree, preview and environment actions. */
-  cloudAgentSessionsWrite: `${KILO_API_AUDIENCE}:cloud-agent.sessions.write`,
+  cloudAgentSessionsWrite: KILO_API_CLOUD_AGENT_SESSIONS_WRITE_SCOPE,
   /** `modelPreferences.setLastSelected`, `clearLastSelected`, `addFavorite`, `removeFavorite`, `setFavorites`. */
   modelPreferencesWrite: `${KILO_API_AUDIENCE}:model-preferences.write`,
   /** `POST /api/exa/[...path]`, the Web app's Exa proxy. */
@@ -513,7 +520,7 @@ export { KILO_GATEWAY_AUDIENCE };
  * organization a request names against the subject's membership itself, and no actor (`act`) or
  * legacy org-model expansion is carried.
  */
-export const KILO_GATEWAY_INFERENCE_SCOPE = 'kilo-gateway:inference';
+export { KILO_GATEWAY_INFERENCE_SCOPE };
 export const KILO_GATEWAY_PROFILE_READ_SCOPE = 'kilo-gateway:profile.read';
 
 /**
@@ -553,11 +560,6 @@ export const AUTO_ROUTING_UTS_SCOPES = {
 export const KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE = 'kilo-gateway:benchmark-catalog.read';
 export const KILO_API_BENCHMARK_CATALOG_SCOPE = 'kilo-api:benchmark-catalog.read';
 export const KILO_API_WATCH_CATALOG_SCOPE = 'kilo-api:bouncer-watch-catalog.read';
-/** The web app's custom-router REST reads (`/api/auto-routing/custom-routers`). */
-export const KILO_API_AUTO_ROUTING_READ_SCOPE = 'kilo-api:auto-routing.read';
-/** The web app's custom-router REST writes, including client entries. */
-export const KILO_API_AUTO_ROUTING_WRITE_SCOPE = 'kilo-api:auto-routing.write';
-
 /** The four scopes granted to the auto-routing-benchmark bot, as one canonical allow-list. */
 export const BENCHMARK_BOT_SCOPES = {
   gatewayInference: KILO_GATEWAY_INFERENCE_SCOPE,
@@ -1074,10 +1076,14 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
       requiresSession: true,
     }
   ),
-  'kilo-api:cloud-agent.sessions.write': firstPartyScope(KILO_API_AUDIENCE, [EXTENSION, MOBILE], {
-    requiresSession: true,
-    delegatesTo: [KILO_GATEWAY_INFERENCE_SCOPE],
-  }),
+  [KILO_API_CLOUD_AGENT_SESSIONS_WRITE_SCOPE]: firstPartyScope(
+    KILO_API_AUDIENCE,
+    [EXTENSION, MOBILE],
+    {
+      requiresSession: true,
+      delegatesTo: [KILO_GATEWAY_INFERENCE_SCOPE],
+    }
+  ),
   [KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE]: firstPartyScope(KILO_API_AUDIENCE, [MOBILE], {
     requiresSession: true,
   }),

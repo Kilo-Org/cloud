@@ -56,30 +56,129 @@ export function deriveThreadResolutionManifestNonce(
   return createHmac('sha256', callbackTokenSecret).update(material).digest('hex');
 }
 
+type FenceDelimiter = { char: string; length: number };
+
+function leadingIndentation(line: string): { columns: number; index: number } {
+  let columns = 0;
+  let index = 0;
+  while (index < line.length) {
+    const char = line[index];
+    if (char === ' ') {
+      columns++;
+    } else if (char === '\t') {
+      columns += 4 - (columns % 4);
+    } else {
+      break;
+    }
+    index++;
+  }
+  return { columns, index };
+}
+
+function listItemAfterMarker(
+  line: string,
+  indent: { columns: number; index: number }
+): { contentIndent: number; contentIndex: number } | null {
+  const rest = line.slice(indent.index);
+  const marker = /^(?:[-+*]|\d{1,9}[.)])(?=[ \t]|$)/.exec(rest);
+  if (!marker) return null;
+
+  const markerEnd = indent.index + marker[0].length;
+  const markerEndColumn = indent.columns + marker[0].length;
+  let index = markerEnd;
+  let column = markerEndColumn;
+  let paddingColumns = 0;
+  while (index < line.length && (line[index] === ' ' || line[index] === '\t')) {
+    const width = line[index] === '\t' ? 4 - (column % 4) : 1;
+    column += width;
+    paddingColumns += width;
+    index++;
+  }
+
+  if (paddingColumns === 0) {
+    return { contentIndent: markerEndColumn + 1, contentIndex: markerEnd };
+  }
+  if (paddingColumns <= 4) {
+    return { contentIndent: column, contentIndex: index };
+  }
+  const width = line[markerEnd] === '\t' ? 4 - (markerEndColumn % 4) : 1;
+  return { contentIndent: markerEndColumn + width, contentIndex: markerEnd + 1 };
+}
+
+function fenceOpener(line: string): FenceDelimiter | null {
+  const match = /^(`{3,}|~{3,})/.exec(line);
+  return match ? { char: match[1][0], length: match[1].length } : null;
+}
+
+function isFenceCloser(line: string, fence: FenceDelimiter): boolean {
+  const match = /^(`{3,}|~{3,})[ \t]*$/.exec(line);
+  return match !== null && match[1][0] === fence.char && match[1].length >= fence.length;
+}
+
 /**
- * Ranges of Markdown fenced code blocks (backtick or tilde fences). Markers inside these
- * ranges are illustrative examples, not top-level review output, and are ignored.
+ * Ranges of Markdown fenced code blocks (backtick or tilde fences), including fences nested
+ * inside list items whose markers and content are indented past the top-level limit. Markers
+ * inside these ranges are illustrative examples, not top-level review output, and are ignored.
  */
 function fencedCodeRanges(text: string): Array<{ start: number; end: number }> {
   const ranges: Array<{ start: number; end: number }> = [];
+  const listIndents: number[] = [];
   let offset = 0;
-  let open: { char: string; length: number; start: number } | null = null;
+  let open: { char: string; length: number; start: number; listDepth: number } | null = null;
 
   while (offset <= text.length) {
     const newline = text.indexOf('\n', offset);
     const lineEnd = newline === -1 ? text.length : newline;
     const line = text.slice(offset, lineEnd).replace(/\r$/, '');
+    const indent = leadingIndentation(line);
+    const blank = indent.index === line.length;
 
-    if (open === null) {
-      const match = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
-      if (match) {
-        open = { char: match[1][0], length: match[1].length, start: offset };
-      }
-    } else {
-      const match = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
-      if (match && match[1][0] === open.char && match[1].length >= open.length) {
+    if (open !== null) {
+      const containerIndent = open.listDepth > 0 ? listIndents[open.listDepth - 1] : 0;
+      const relativeIndent = blank ? 0 : indent.columns - containerIndent;
+      if (!blank && relativeIndent < 0) {
+        ranges.push({ start: open.start, end: offset });
+        open = null;
+      } else if (!blank && relativeIndent <= 3 && isFenceCloser(line.slice(indent.index), open)) {
         ranges.push({ start: open.start, end: lineEnd });
         open = null;
+        if (newline === -1) break;
+        offset = newline + 1;
+        continue;
+      } else {
+        if (newline === -1) break;
+        offset = newline + 1;
+        continue;
+      }
+    }
+
+    if (!blank) {
+      while (listIndents.length > 0) {
+        const top = listIndents[listIndents.length - 1];
+        if (indent.columns >= top) break;
+        listIndents.pop();
+      }
+      const containerIndent = listIndents.length > 0 ? listIndents[listIndents.length - 1] : 0;
+      let fenceLine: string | null = null;
+      if (indent.columns - containerIndent <= 3) {
+        const item = listItemAfterMarker(line, indent);
+        if (item !== null) {
+          listIndents.push(item.contentIndent);
+          fenceLine = line.slice(item.contentIndex);
+        } else {
+          fenceLine = line.slice(indent.index);
+        }
+      }
+      if (fenceLine !== null) {
+        const opener = fenceOpener(fenceLine);
+        if (opener !== null) {
+          open = {
+            char: opener.char,
+            length: opener.length,
+            start: offset,
+            listDepth: listIndents.length,
+          };
+        }
       }
     }
 
@@ -143,8 +242,8 @@ type ThreadResolutionMarkerScan = {
 
 /**
  * Extracts the single top-level marker (`<!-- PREFIX nonce=<token> {json} -->`) from free
- * text. "Top-level" = the marker starts its own line (only leading horizontal whitespace
- * before `<!--`) AND is outside Markdown fenced code blocks.
+ * text. "Top-level" = the marker starts its own line with at most 3 leading spaces (4+
+ * columns is an indented code block) AND is outside Markdown fenced code blocks.
  *
  * Robustness properties:
  * - Anchors to real line breaks (`\n`/`\r`, or start-of-text), never `^m`, so U+2028/U+2029
@@ -173,7 +272,11 @@ function extractThreadResolutionMarker(text: string): ThreadResolutionMarkerScan
     if (afterPrefix === undefined || !/[ \t\r\n]/.test(afterPrefix)) continue;
 
     let p = index - 1;
-    while (p >= 0 && (text[p] === ' ' || text[p] === '\t')) p--;
+    let leadingSpaces = 0;
+    while (leadingSpaces < 3 && p >= 0 && text[p] === ' ') {
+      leadingSpaces++;
+      p--;
+    }
     if (p >= 0 && text[p] !== '\n' && text[p] !== '\r') continue;
     if (isInFencedCode(index, fenced)) continue;
     markers.push({ contentStart: index + prefix.length });

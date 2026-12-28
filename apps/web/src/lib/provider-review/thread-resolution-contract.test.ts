@@ -114,6 +114,34 @@ describe('parseThreadResolutionManifest', () => {
     expect(result.manifest.resolved).toEqual([evidence]);
   });
 
+  it('ignores markers indented as code blocks', () => {
+    const valid = marker({ resolved: [evidence] });
+    const indentedSpaces = valid.replace(/^/gm, '    ');
+    const indentedTab = valid.replace(/^/gm, '\t');
+    expect(parse(indentedSpaces).status).toBe('absent');
+    expect(parse(indentedTab).status).toBe('absent');
+    expect(parse(`   ${valid}`).status).toBe('parsed');
+
+    const withRealMarker = `${indentedSpaces}\n${valid}`;
+    const result = parse(withRealMarker);
+    expect(result.status).toBe('parsed');
+    if (result.status !== 'parsed') return;
+    expect(result.manifest.resolved).toEqual([evidence]);
+  });
+
+  it('ignores markers inside fenced code blocks nested in list items', () => {
+    const indentedFence = `- Example:\n\n    \`\`\`md\n${marker({ resolved: [evidence] }).replace(/^/gm, '  ')}\n    \`\`\`\n`;
+    const inlineFence = `- \`\`\`md\n${marker({ resolved: [evidence] }).replace(/^/gm, '  ')}\n  \`\`\`\n`;
+    expect(parse(indentedFence).status).toBe('absent');
+    expect(parse(inlineFence).status).toBe('absent');
+
+    const withRealMarker = `${indentedFence}\n${marker({ resolved: [evidence] })}`;
+    const result = parse(withRealMarker);
+    expect(result.status).toBe('parsed');
+    if (result.status !== 'parsed') return;
+    expect(result.manifest.resolved).toEqual([evidence]);
+  });
+
   it('ignores markers that do not start their own real line', () => {
     const embedded = `Diff mentions ${marker({ resolved: [evidence] })} inline.`;
     const afterUnicodeSeparator = `Summary\u2028${marker({ resolved: [evidence] })}`;

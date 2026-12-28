@@ -1283,6 +1283,86 @@ it('migration 0608 adds retry-safe concurrent partial indexes for service fee ro
   });
 });
 
+const INTERNAL_READ_PROXY_REVOCATIONS_PENDING_INDEX =
+  'IDX_internal_read_proxy_revocations_pending_attempt_created';
+const INTERNAL_READ_PROXY_REVOCATIONS_PENDING_SQL_PREDICATE = `"internal_read_proxy_revocations"."delivered_at" IS NULL`;
+const INTERNAL_READ_PROXY_REVOCATIONS_PENDING_PREDICATE = `"internal_read_proxy_revocations"."delivered_at" is null`;
+
+it('migration 0609 adds a retry-safe concurrent partial index for pending revocation outbox queries', () => {
+  const migration = fs.readFileSync(
+    path.join(__dirname, 'migrations/0609_internal_read_proxy_revocations_pending_index.sql'),
+    'utf8'
+  );
+  const statements = migration.split('--> statement-breakpoint').map(statement => statement.trim());
+  expect(statements).toEqual([
+    'COMMIT;',
+    'SET statement_timeout = 0;',
+    'SET lock_timeout = 0;',
+    `DROP INDEX CONCURRENTLY IF EXISTS "${INTERNAL_READ_PROXY_REVOCATIONS_PENDING_INDEX}";`,
+    `CREATE INDEX CONCURRENTLY "${INTERNAL_READ_PROXY_REVOCATIONS_PENDING_INDEX}" ON "internal_read_proxy_revocations" USING btree ("attempt_count","created_at") WHERE ${INTERNAL_READ_PROXY_REVOCATIONS_PENDING_SQL_PREDICATE};`,
+    'RESET lock_timeout;',
+    'RESET statement_timeout;',
+    'BEGIN;',
+  ]);
+
+  const dialect = new PgDialect();
+  const indexes = new Map(
+    getTableConfig(schema.internal_read_proxy_revocations).indexes.map(index => [
+      index.config.name,
+      {
+        columns: index.config.columns.map(column => {
+          const name = (column as { name?: unknown }).name;
+          return typeof name === 'string' ? name : dialect.sqlToQuery(column as SQL).sql;
+        }),
+        concurrently: index.config.concurrently,
+        where: index.config.where ? dialect.sqlToQuery(index.config.where).sql : null,
+      },
+    ])
+  );
+  expect(indexes.get(INTERNAL_READ_PROXY_REVOCATIONS_PENDING_INDEX)).toEqual({
+    columns: ['attempt_count', 'created_at'],
+    concurrently: true,
+    where: INTERNAL_READ_PROXY_REVOCATIONS_PENDING_PREDICATE,
+  });
+  expect(indexes.has('IDX_internal_read_proxy_revocations_delivered_at_created_at')).toBe(true);
+  expect(indexes.has('IDX_internal_read_proxy_revocations_user_id')).toBe(true);
+
+  const journal = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/_journal.json'), 'utf8')
+  ) as { entries: { idx: number; when: number; tag: string }[] };
+  const entry = journal.entries.find(
+    candidate => candidate.tag === '0609_internal_read_proxy_revocations_pending_index'
+  );
+  expect(entry).toBeDefined();
+  if (!entry) throw new Error('missing journal entry');
+  expect(entry.idx).toBe(609);
+  for (const earlier of journal.entries.slice(0, journal.entries.indexOf(entry))) {
+    expect(entry.when).toBeGreaterThan(earlier.when);
+  }
+
+  const previousSnapshot = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/0608_snapshot.json'), 'utf8')
+  ) as { id: string };
+  const currentSnapshot = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/0609_snapshot.json'), 'utf8')
+  ) as {
+    prevId: string;
+    tables: Record<string, { indexes: Record<string, unknown> }>;
+  };
+  expect(currentSnapshot.prevId).toBe(previousSnapshot.id);
+  const revocationIndexes =
+    currentSnapshot.tables['public.internal_read_proxy_revocations']?.indexes;
+  expect(revocationIndexes[INTERNAL_READ_PROXY_REVOCATIONS_PENDING_INDEX]).toMatchObject({
+    isUnique: false,
+    concurrently: true,
+    where: INTERNAL_READ_PROXY_REVOCATIONS_PENDING_PREDICATE,
+  });
+  expect(
+    revocationIndexes['IDX_internal_read_proxy_revocations_delivered_at_created_at']
+  ).toBeDefined();
+  expect(revocationIndexes['IDX_internal_read_proxy_revocations_user_id']).toBeDefined();
+});
+
 type CreditTransactionIndexDefinition = {
   columns: string[];
   unique: boolean;

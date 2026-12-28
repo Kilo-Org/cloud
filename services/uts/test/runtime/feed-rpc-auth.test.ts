@@ -4,18 +4,29 @@ import {
   FeedReadsHeadSchema,
   FeedReadsListSchema,
   FeedReadsListsSchema,
+  UTS_FEED_CALL_DEADLINE_HEADROOM_MS,
+  UTS_FEED_CALL_DEADLINE_MARGIN_MS,
+  UTS_FEED_HEAD_BACKFILL_WAIT_MS,
+  UTS_FEED_HEAD_TIMEOUT_MS,
+  UTS_FEED_OBJECT_TIMEOUT_MS,
   UTS_RPC_AUTH_BUCKET_MS,
   mintFeedRpcProof,
   type FeedRpcOperation,
 } from '@kilocode/uts-contracts';
 import type { BundleBinding } from '@kilocode/secrets-client';
+import { MIN_STUB_RETRY_TIMEOUT_MS } from '@kilocode/worker-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { doRpcSecretSource, invalidateDoRpcAuthCache } from '../../src/dos/rpc-auth';
+import {
+  KEYS_READ_TIMEOUT_MS,
+  doRpcSecretSource,
+  invalidateDoRpcAuthCache,
+} from '../../src/dos/rpc-auth';
 import type { Env } from '../../src/env';
 import { FEED_RPC_ADMISSION_POLICY_REVISION, planFeedRpcAdmission } from '../../src/feed-rpc-auth';
 import {
   FEED_DO_RPC_MINT_TIMEOUT_MS,
   FEED_HEAD_MIN_OBJECT_CALL_RESERVE_MS,
+  FEED_HEAD_OBJECT_CALL_DEADLINE_MS,
   FEED_HEAD_OBJECT_DEADLINE_MARGIN_MS,
   FEED_HEAD_TOTAL_CALL_DEADLINE_MS,
   FEED_OBJECT_CALL_DEADLINE_MS,
@@ -1206,5 +1217,27 @@ describe('UTS feed RPC caller admission', () => {
       })
     );
     await waitOnExecutionContext(ctx);
+  });
+});
+
+describe('FeedReads timing budgets', () => {
+  it('derives every deadline, mint cap and object reserve from the canonical timing constants', () => {
+    expect(FEED_HEAD_OBJECT_DEADLINE_MARGIN_MS).toBe(UTS_FEED_CALL_DEADLINE_MARGIN_MS);
+    expect(FEED_HEAD_TOTAL_CALL_DEADLINE_MS).toBe(
+      UTS_FEED_HEAD_TIMEOUT_MS - UTS_FEED_CALL_DEADLINE_HEADROOM_MS
+    );
+    expect(FEED_HEAD_OBJECT_CALL_DEADLINE_MS).toBe(FEED_HEAD_TOTAL_CALL_DEADLINE_MS);
+    expect(FEED_OBJECT_CALL_DEADLINE_MS).toBe(
+      UTS_FEED_OBJECT_TIMEOUT_MS - UTS_FEED_CALL_DEADLINE_HEADROOM_MS
+    );
+    expect(FEED_DO_RPC_MINT_TIMEOUT_MS).toBe(KEYS_READ_TIMEOUT_MS);
+    expect(FEED_HEAD_MIN_OBJECT_CALL_RESERVE_MS).toBe(
+      UTS_FEED_HEAD_BACKFILL_WAIT_MS +
+        UTS_FEED_CALL_DEADLINE_MARGIN_MS +
+        FEED_HEAD_OBJECT_DEADLINE_MARGIN_MS
+    );
+    expect(FEED_OBJECT_MIN_OBJECT_CALL_RESERVE_MS).toBe(
+      MIN_STUB_RETRY_TIMEOUT_MS + UTS_FEED_CALL_DEADLINE_MARGIN_MS
+    );
   });
 });

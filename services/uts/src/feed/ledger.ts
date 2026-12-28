@@ -1,4 +1,8 @@
-import { FEED_SHARD_COUNT, FeedListHashSchema } from '@kilocode/uts-contracts';
+import {
+  FEED_MAX_FETCHED_HEAD_AGE_MS as FEED_BACKFILL_MAX_AGE_MS,
+  FEED_SHARD_COUNT,
+  FeedListHashSchema,
+} from '@kilocode/uts-contracts';
 import {
   emitList,
   entryKey,
@@ -28,7 +32,7 @@ export const FEED_RECENT_READ_MAX_GAP_MS = 15 * 60 * 1000;
  * A head's `iat` is that backfill's start, so verifiers already refuse a head this old (30 s); this
  * bound only stops an object from signing heads nobody can use.
  */
-export const FEED_BACKFILL_MAX_AGE_MS = 30 * 1000;
+export { FEED_BACKFILL_MAX_AGE_MS };
 
 /** A backfill that has not finished after this long no longer blocks the next one. */
 export const FEED_BACKFILL_STALL_MS = 30 * 1000;
@@ -219,7 +223,7 @@ export class FeedLedger {
   vouches(now: number): boolean {
     return (
       this.#lastGoodBackfillAt !== null &&
-      now - this.#lastGoodBackfillAt < FEED_BACKFILL_MAX_AGE_MS &&
+      now - Math.floor(this.#lastGoodBackfillAt / 1000) * 1000 < FEED_BACKFILL_MAX_AGE_MS &&
       this.#entries.size <= FEED_MAX_ENTRIES
     );
   }

@@ -106,7 +106,7 @@ type RpcKeys =
  * read never outlives the work it
  * authenticates.
  */
-const KEYS_READ_TIMEOUT_MS = 500;
+export const KEYS_READ_TIMEOUT_MS = 500;
 
 const stsBindingIds = new WeakMap<object, number>();
 let nextStsBindingId = 1;

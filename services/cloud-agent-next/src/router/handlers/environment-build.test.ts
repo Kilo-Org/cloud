@@ -5,6 +5,7 @@ import worker from '../../server.js';
 import type * as CloudAgentProfile from '@kilocode/cloud-agent-profile';
 import type { TRPCContext } from '../../types.js';
 import type * as BalanceValidation from '../../balance-validation.js';
+import type * as OrganizationSsoModule from '@kilocode/worker-utils/organization-sso';
 
 const {
   access,
@@ -16,6 +17,7 @@ const {
   balance,
   getWorkerDb,
   collect,
+  admitsInteractiveOrganizationCredential,
 } = vi.hoisted(() => ({
   access: vi.fn(),
   readReference: vi.fn(),
@@ -25,6 +27,7 @@ const {
   getPgDb: vi.fn(),
   balance: vi.fn(),
   collect: vi.fn(),
+  admitsInteractiveOrganizationCredential: vi.fn(),
   getWorkerDb: vi.fn(() => ({
     select: () => ({
       from: () => ({
@@ -60,6 +63,12 @@ vi.mock('cloudflare:workers', () => ({ DurableObject: class DurableObject {} }))
 vi.mock('../../v1/environment-secret-pins.js', () => ({
   collectEnvironmentSecretPins: (...args: unknown[]) => collect(...args),
 }));
+vi.mock('@kilocode/worker-utils/organization-sso', async importOriginal => ({
+  ...(await importOriginal<typeof OrganizationSsoModule>()),
+  admitsInteractiveOrganizationCredential,
+}));
+
+const environmentBuildFixture = createUtsFixture();
 
 import { router } from '../auth.js';
 import {
@@ -148,10 +157,11 @@ beforeEach(() => {
   access.mockResolvedValue('manage');
   getPgDb.mockReturnValue({} as WorkerDb);
   balance.mockResolvedValue({ success: true });
+  admitsInteractiveOrganizationCredential.mockReset().mockResolvedValue(true);
 });
 
 it('enforces signed build-read admission through the Worker entrypoint', async () => {
-  const fixture = await createUtsFixture();
+  const fixture = await environmentBuildFixture;
   const claims = {
     aud: 'cloud-agent-next',
     scope: 'cloud-agent-next:environment-build.read',
@@ -562,5 +572,224 @@ describe('environment network secret pins', () => {
       harness.caller.getEnvironmentNetworkSecretPins({ environmentId })
     ).resolves.toEqual({ safe: false, parameters: [] });
     expect(collect).toHaveBeenCalled();
+  });
+});
+
+describe('forwarded kilo-api environment build status reads', () => {
+  const mobileClaims = {
+    aud: 'kilo-api',
+    scope: 'kilo-api:cloud-agent.sessions.read',
+    sub: 'mobile-user',
+    client_id: 'kilo-mobile',
+  };
+  const foreignEnvironmentId = '6dc47cac-795a-41f3-903a-3587d6304c7d';
+  const orgEnvironmentId = '24d07f30-a993-40d0-a9d4-505a89a78a38';
+
+  function workerEnv(
+    harness: ReturnType<typeof setup>,
+    fixture: Awaited<typeof environmentBuildFixture>
+  ) {
+    return {
+      ...harness.context.env,
+      ENVIRONMENT: 'development',
+      NEXTAUTH_SECRET: { get: async () => 'fixture-legacy-signing' },
+      UTS_FEED: fixture.feed,
+      HYPERDRIVE: { connectionString: 'fixture' },
+    } as TRPCContext['env'];
+  }
+
+  async function workerRequest(
+    env: TRPCContext['env'],
+    token: string,
+    procedure: string,
+    input: object,
+    method = 'GET'
+  ) {
+    const url = new URL(`https://example.test/trpc/${procedure}`);
+    if (method === 'GET') url.searchParams.set('input', JSON.stringify(input));
+    const pending: Promise<unknown>[] = [];
+    const execution = {
+      waitUntil: (promise: Promise<unknown>) => void pending.push(promise),
+      passThroughOnException() {},
+      props: {},
+    } as ExecutionContext;
+    const response = await worker.fetch(
+      new Request(url, {
+        method,
+        headers: {
+          authorization: `Bearer ${token}`,
+          ...(method === 'POST' ? { 'content-type': 'application/json' } : {}),
+        },
+        body: method === 'POST' ? JSON.stringify(input) : undefined,
+      }),
+      env,
+      execution
+    );
+    await Promise.allSettled(pending);
+    return response;
+  }
+
+  it('reads personal and organization build status through the Worker entrypoint', async () => {
+    const fixture = await environmentBuildFixture;
+    const token = await fixture.mint(mobileClaims);
+    const harness = setup();
+    const env = workerEnv(harness, fixture);
+    const personalEnvironment = {
+      owner: { type: 'user', id: 'mobile-user' },
+      configurationRevision: 3,
+    };
+    const orgEnvironment = {
+      owner: { type: 'organization', id: organizationId },
+      configurationRevision: 3,
+    };
+    readReference.mockImplementation(async (_db, id: string) => {
+      switch (id) {
+        case environmentId:
+          return personalEnvironment;
+        case foreignEnvironmentId:
+          return { ...ownEnvironment, owner: { type: 'user', id: 'other-user' } };
+        case orgEnvironmentId:
+          return orgEnvironment;
+        default:
+          return null;
+      }
+    });
+    access.mockImplementation(
+      async (_db: unknown, owner: { type: 'user' | 'organization'; id: string }, actor: string) => {
+        if (owner.type === 'user') return owner.id === actor ? 'manage' : 'none';
+        return actor === 'mobile-user' ? 'read' : 'none';
+      }
+    );
+
+    const personal = await workerRequest(env, token, 'getEnvironmentBuildStatus', {
+      environmentId,
+    });
+    expect(personal.status).toBe(200);
+    expect(await personal.json()).toEqual({ result: { data: status } });
+
+    const organization = await workerRequest(env, token, 'getEnvironmentBuildStatus', {
+      environmentId: orgEnvironmentId,
+      kilocodeOrganizationId: organizationId,
+    });
+    expect(organization.status).toBe(200);
+    expect(await organization.json()).toEqual({ result: { data: status } });
+    expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
+      organizationId,
+      amr: undefined,
+    });
+    expect(harness.stub.status).toHaveBeenCalledTimes(2);
+
+    const foreign = await workerRequest(env, token, 'getEnvironmentBuildStatus', {
+      environmentId: foreignEnvironmentId,
+    });
+    expect(foreign.status).toBe(404);
+
+    const otherToken = await fixture.mint({ ...mobileClaims, sub: 'other-member' });
+    const nonMember = await workerRequest(env, otherToken, 'getEnvironmentBuildStatus', {
+      environmentId: orgEnvironmentId,
+      kilocodeOrganizationId: organizationId,
+    });
+    expect(nonMember.status).toBe(404);
+  });
+
+  it('refuses organization status reads when live SSO denies', async () => {
+    const fixture = await environmentBuildFixture;
+    const token = await fixture.mint(mobileClaims);
+    const harness = setup();
+    const env = workerEnv(harness, fixture);
+    readReference.mockResolvedValue({
+      owner: { type: 'organization', id: organizationId },
+      configurationRevision: 3,
+    });
+    access.mockResolvedValue('read');
+    admitsInteractiveOrganizationCredential.mockResolvedValue(false);
+
+    const response = await workerRequest(env, token, 'getEnvironmentBuildStatus', {
+      environmentId: orgEnvironmentId,
+      kilocodeOrganizationId: organizationId,
+    });
+    expect(response.status).toBe(403);
+    expect(harness.stub.status).not.toHaveBeenCalled();
+  });
+
+  it('keeps forwarded kilo-api grants off logs, mutations, secret pins and batches', async () => {
+    const fixture = await environmentBuildFixture;
+    const token = await fixture.mint(mobileClaims);
+    const harness = setup();
+    const env = workerEnv(harness, fixture);
+
+    const logsResponse = await workerRequest(env, token, 'getEnvironmentBuildLogs', {
+      environmentId,
+      buildId,
+    });
+    expect(logsResponse.status).toBe(403);
+
+    for (const [procedure, body] of [
+      ['buildEnvironment', { environmentId, expectedRevision: 3, requestId: buildId }],
+      ['cancelEnvironmentBuild', { environmentId, buildId }],
+    ] as const) {
+      const response = await workerRequest(env, token, procedure, body, 'POST');
+      expect(response.status, procedure).toBe(401);
+    }
+
+    const pins = await workerRequest(env, token, 'getEnvironmentNetworkSecretPins', {
+      environmentId,
+    });
+    expect(pins.status).toBe(401);
+
+    const batched = await workerRequest(
+      env,
+      token,
+      'getEnvironmentBuildStatus,getEnvironmentBuildLogs?batch=1',
+      {}
+    );
+    expect(batched.status).toBe(401);
+    expect(harness.stub.status).not.toHaveBeenCalled();
+    expect(harness.stub.logs).not.toHaveBeenCalled();
+    expect(harness.stub.requestBuild).not.toHaveBeenCalled();
+    expect(harness.stub.cancel).not.toHaveBeenCalled();
+  });
+
+  it('accepts the session reader only on build status and refuses the rest', async () => {
+    readReference.mockResolvedValue({
+      owner: { type: 'user', id: 'mobile-user' },
+      configurationRevision: 3,
+    });
+    const reader = setup({
+      userId: 'mobile-user',
+      authToken: '',
+      utsSessionReaderUserId: 'mobile-user',
+    });
+    await expect(reader.caller.getEnvironmentBuildStatus({ environmentId })).resolves.toEqual(
+      status
+    );
+
+    const blocked = setup({
+      userId: '',
+      authToken: '',
+      utsSessionReaderUserId: 'mobile-user',
+    });
+    await expect(
+      blocked.caller.getEnvironmentBuildLogs({ environmentId, buildId })
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    await expect(
+      blocked.caller.buildEnvironment({
+        environmentId,
+        expectedRevision: 3,
+        requestId: buildId,
+      })
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    await expect(
+      blocked.caller.cancelEnvironmentBuild({ environmentId, buildId })
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    await expect(
+      blocked.caller.getEnvironmentNetworkSecretPins({ environmentId })
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    expect(readReference).toHaveBeenCalledTimes(1);
+    expect(blocked.stub.status).not.toHaveBeenCalled();
+    expect(blocked.stub.logs).not.toHaveBeenCalled();
+    expect(blocked.stub.requestBuild).not.toHaveBeenCalled();
+    expect(blocked.stub.cancel).not.toHaveBeenCalled();
+    expect(collect).not.toHaveBeenCalled();
   });
 });

@@ -5,6 +5,7 @@ import { isSafeOssGitHubUrl } from '@/lib/oss-sponsorship/constants';
 import { createPublicReportLoader, type PublicReport } from '@/lib/public-report';
 import { organizations } from '@kilocode/db/schema';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
+import type { OrganizationSettings } from '@kilocode/web-shared/lib/organizations/organization-base-types';
 
 export const ossSponsorsSchema = z.array(
   z.object({
@@ -20,7 +21,12 @@ export type OssSponsor = z.infer<typeof ossSponsorsSchema>[number];
 async function loadOssSponsors(): Promise<OssSponsor[]> {
   const ossOrgs = await readDb
     .select({
-      settings: organizations.settings,
+      githubUrl: sql<
+        OrganizationSettings['oss_github_url']
+      >`${organizations.settings}->'oss_github_url'`.as('oss_github_url'),
+      tier: sql<
+        OrganizationSettings['oss_sponsorship_tier']
+      >`${organizations.settings}->'oss_sponsorship_tier'`.as('oss_sponsorship_tier'),
     })
     .from(organizations)
     .where(
@@ -33,8 +39,7 @@ async function loadOssSponsors(): Promise<OssSponsor[]> {
 
   const sponsors: OssSponsor[] = [];
   for (const org of ossOrgs) {
-    const tier = org.settings.oss_sponsorship_tier;
-    const githubUrl = org.settings.oss_github_url;
+    const { tier, githubUrl } = org;
     if (tier != null && githubUrl && isSafeOssGitHubUrl(githubUrl)) {
       sponsors.push({ githubUrl, tier });
     }

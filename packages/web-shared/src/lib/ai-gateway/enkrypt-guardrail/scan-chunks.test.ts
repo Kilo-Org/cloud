@@ -54,6 +54,17 @@ describe('scanUnits', () => {
     expect(units.slice(1).every(unit => unit.segment === 1)).toBe(true);
   });
 
+  it('keeps an unscannable segment whole regardless of its length', () => {
+    const segment: RequestSegment = {
+      header: 'user file',
+      body: 'a'.repeat(ENKRYPT_MAX_SCAN_CHARACTERS + 100),
+      unscannable: true,
+    };
+    expect(scanUnits([segment])).toEqual([
+      { text: renderSegment(segment), segment: 0, unscannable: true },
+    ]);
+  });
+
   it('fills a unit exactly up to the scan limit', () => {
     const header = '[user]\n';
     const segments = [segment('user', 'a'.repeat(ENKRYPT_MAX_SCAN_CHARACTERS - header.length))];

@@ -63,6 +63,7 @@ function segmentUnits(
 ): void {
   const { header, body } = segment;
   if (
+    segment.unscannable ||
     body === null ||
     header.length > MAX_SPLIT_HEADER_CHARACTERS ||
     renderedSegmentLength(segment) <= maxScanCharacters

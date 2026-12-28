@@ -601,7 +601,7 @@ describe('scanRequest', () => {
     }
   );
 
-  it('keeps invalid config and client aborts ahead of an unreadable attachment', async () => {
+  it('keeps configuration errors and client aborts ahead of an unreadable attachment', async () => {
     const invalidDeps = deps(async () => detectResponse({ summary: {} }));
     const invalid = await scanRequest(
       makeScan({ config: { status: 'invalid' }, unscannable: true, text: '[user file omitted]' }),
@@ -631,6 +631,36 @@ describe('scanRequest', () => {
       attempts: 0,
     });
     expect(abortDeps.fetch).not.toHaveBeenCalled();
+
+    const missingKeyDeps = deps(async () => detectResponse({ summary: {} }), {
+      apiKey: undefined,
+    });
+    const missingKey = await scanRequest(
+      makeScan({ unscannable: true, text: '[user file omitted]' }),
+      missingKeyDeps
+    );
+    expect(missingKey.verdict).toEqual({ action: 'unavailable', reason: 'failed' });
+    expect(missingKey.report).toMatchObject({
+      decision: 'error_fail_closed',
+      error: 'missing_api_key',
+      attempts: 0,
+    });
+    expect(missingKeyDeps.fetch).not.toHaveBeenCalled();
+
+    const malformedKeyDeps = deps(async () => detectResponse({ summary: {} }), {
+      apiKey: 'enkrypt-fixture-first\r\nenkrypt-fixture-second',
+    });
+    const malformedKey = await scanRequest(
+      makeScan({ unscannable: true, text: '[user file omitted]' }),
+      malformedKeyDeps
+    );
+    expect(malformedKey.verdict).toEqual({ action: 'unavailable', reason: 'failed' });
+    expect(malformedKey.report).toMatchObject({
+      decision: 'error_fail_closed',
+      error: 'invalid_api_key',
+      attempts: 0,
+    });
+    expect(malformedKeyDeps.fetch).not.toHaveBeenCalled();
   });
 
   it('allows a request when only a revise-type detector set to log fires', async () => {

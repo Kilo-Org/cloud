@@ -813,11 +813,28 @@ const steps: Step[] = [
     name: '10-responses-api',
     request: responsesRequest,
     store: memoryStore(),
-    expected: both({
-      tools: 'miss allow tools=0/3 calls=3',
-      system: 'miss allow calls=1',
-      conversation: 'miss allow calls=5 chunks=5',
-    }),
+    expected: {
+      blocking: {
+        tools: 'miss skip tools=0/0 calls=0',
+        system: 'miss skip calls=0',
+        conversation: 'miss block calls=0 chunks=5',
+      },
+      log_only: {
+        tools: 'miss allow tools=0/3 calls=3',
+        system: 'miss allow calls=1',
+        conversation: 'miss allow calls=4 chunks=5',
+      },
+    },
+    check: results => {
+      const errors = (['blocking', 'log_only'] as const).map(
+        kind =>
+          results[kind].find(result => result.report?.part === 'conversation')?.report?.error ??
+          null
+      );
+      return errors.every(error => error === 'unscannable_attachment')
+        ? []
+        : [`conversation scan errors were ${errors.join(', ')}, expected unscannable_attachment`];
+    },
   },
   {
     name: '11-mcp-tools-cold',

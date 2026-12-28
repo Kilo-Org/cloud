@@ -11723,11 +11723,12 @@ describe('Enkrypt input guardrail', () => {
     );
 
     expect(response.status).toBe(200);
-    expect(enkryptRequestBodies()).toEqual([]);
     expect(mockedUpstreamRequest).toHaveBeenCalledTimes(1);
     await Promise.all(
       jest.mocked(after).mock.calls.map(([task]) => (typeof task === 'function' ? task() : task))
     );
+    expect(enkryptRequestBodies()).toEqual([]);
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 
   it('scans the system prompt and the full conversation separately and sends an allowed request upstream', async () => {

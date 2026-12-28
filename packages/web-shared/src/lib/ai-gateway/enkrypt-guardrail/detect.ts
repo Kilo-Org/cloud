@@ -474,6 +474,16 @@ export async function scanRequest(
     return failedVerdict([], noTextSent(scope), { error: 'client_aborted', latencyMs: 0 });
   }
 
+  if (!deps.apiKey) {
+    return failedVerdict([], noTextSent(scope), { error: 'missing_api_key', latencyMs: 0 });
+  }
+  let apiKey: string;
+  try {
+    apiKey = providerApiKeyHeaderValue(deps.apiKey, 'raw');
+  } catch {
+    return failedVerdict([], noTextSent(scope), { error: 'invalid_api_key', latencyMs: 0 });
+  }
+
   if (scan.unscannable) {
     return failedVerdict([], noTextSent(scope), {
       error: 'unscannable_attachment',
@@ -494,16 +504,6 @@ export async function scanRequest(
         message: requestTooLargeMessage(deps.maxScanCharacters),
       },
     });
-  }
-
-  if (!deps.apiKey) {
-    return failedVerdict([], noTextSent(scope), { error: 'missing_api_key', latencyMs: 0 });
-  }
-  let apiKey: string;
-  try {
-    apiKey = providerApiKeyHeaderValue(deps.apiKey, 'raw');
-  } catch {
-    return failedVerdict([], noTextSent(scope), { error: 'invalid_api_key', latencyMs: 0 });
   }
 
   const request = {

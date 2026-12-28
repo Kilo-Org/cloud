@@ -22,9 +22,16 @@ type Text = string | null | undefined;
  * Model-visible text with a header naming who wrote it and what it is, such as `user`,
  * `tool result`, or `assistant tool call: read_file`. Null `texts` marks content that is never
  * scanned, such as an image, so the scan still shows that it was there. `clientName` is a tool name
- * the client chose, which the model reads even when the tool has no other text.
+ * the client chose, which the model reads even when the tool has no other text. `keepEmpty` keeps
+ * a piece whose header alone is model-visible, such as an empty file with a filename.
  */
-type Piece = { header: string; texts: Text[] | null; clientName?: string; unscannable?: true };
+type Piece = {
+  header: string;
+  texts: Text[] | null;
+  clientName?: string;
+  unscannable?: true;
+  keepEmpty?: true;
+};
 
 /** Takes an array, not rest parameters: a tool result can have more lines than a call takes. */
 function piece(header: string, texts: Text[]): Piece {
@@ -340,32 +347,56 @@ function decodeTextBase64(data: unknown, mediaType: unknown): string | null {
   return decodeBase64Text(data);
 }
 
-function decodeDataUrl(url: string): string | null {
-  const match = /^data:([^,]*),([\s\S]*)$/i.exec(url);
-  if (!match) return null;
-  const meta = match[1] ?? '';
-  const data = match[2] ?? '';
-  const tokens = meta.split(';');
-  let mediaType = 'text/plain';
-  let start = 0;
+/** ASCII whitespace and control characters, which URL and MIME parsers treat inconsistently. */
+const DATA_URL_METADATA_WHITESPACE = /[\u0000-\u0020\u007f]/; // eslint-disable-line no-control-regex
+
+/** ASCII tab and newlines, which URL parsers remove anywhere in the URL. */
+const URL_STRIPPED_CHARACTERS = /[\t\n\r]/;
+
+const MIME_TYPE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+\/[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+const MIME_PARAMETER = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+=(?:[!#$%&'*+\-.^_`|~0-9A-Za-z]+|"[^"\\]*")$/;
+
+type DataUrlMetadata = { mediaType: MediaType; base64: boolean };
+
+function parseDataUrlMetadata(meta: string): DataUrlMetadata | null {
+  if (DATA_URL_METADATA_WHITESPACE.test(meta)) return null;
+  let tokens = meta.split(';');
+  if (tokens[0] === '') tokens = tokens.slice(1);
+  let mediaTypeToken = 'text/plain';
   if (tokens[0]?.includes('/')) {
-    mediaType = tokens[0];
-    start = 1;
+    mediaTypeToken = tokens[0];
+    tokens = tokens.slice(1);
   }
+  if (!MIME_TYPE.test(mediaTypeToken)) return null;
+  const mediaType = parseMediaType(mediaTypeToken);
+  if (!mediaType) return null;
   let base64 = false;
-  const parameters: string[] = [];
-  for (const token of tokens.slice(start)) {
-    const trimmed = token.trim();
-    if (trimmed === '') continue;
-    if (trimmed.toLowerCase() === 'base64') {
+  for (const token of tokens) {
+    if (token === '') return null;
+    if (token.toLowerCase() === 'base64') {
       base64 = true;
       continue;
     }
-    parameters.push(trimmed);
+    if (!MIME_PARAMETER.test(token)) return null;
+    const equals = token.indexOf('=');
+    if (token.slice(0, equals).toLowerCase() === 'charset') {
+      mediaType.charset = token
+        .slice(equals + 1)
+        .replace(/^"|"$/g, '')
+        .toLowerCase();
+    }
   }
-  const parsed = parseMediaType([mediaType, ...parameters].join(';'));
-  if (!parsed || !isTextMediaType(parsed)) return null;
-  return base64 ? decodeBase64Text(data) : decodePercentText(data);
+  return { mediaType, base64 };
+}
+
+function decodeDataUrl(url: string): string | null {
+  if (URL_STRIPPED_CHARACTERS.test(url)) return null;
+  const match = /^data:([^,]*),([\s\S]*)$/i.exec(url);
+  if (!match) return null;
+  const parsed = parseDataUrlMetadata(match[1] ?? '');
+  if (!parsed || !isTextMediaType(parsed.mediaType)) return null;
+  const data = match[2] ?? '';
+  return parsed.base64 ? decodeBase64Text(data) : decodePercentText(data);
 }
 
 function fileExtension(filename: string): string | null {
@@ -390,7 +421,15 @@ function filePartPieces(
   const name = namedHeader(header, filename);
   if (typeof file.file_data === 'string') {
     const decoded = decodeFileData(file.file_data, filename);
-    if (decoded !== null) return [piece(name, [decoded])];
+    if (decoded !== null) {
+      return [
+        {
+          header: name,
+          texts: [decoded],
+          ...(decoded.trim() === '' ? { keepEmpty: true as const } : {}),
+        },
+      ];
+    }
   }
   return [unscannable(name)];
 }
@@ -1070,11 +1109,16 @@ function responsesParts(body: GatewayResponsesRequest): ScanPieces {
   };
 }
 
-/** The media kind an inline or referenced Gemini file is, for the header of its omitted piece. */
-function geminiFileKind(mimeType: unknown): string {
-  return typeof mimeType === 'string' && mimeType.trim().toLowerCase().startsWith('image/')
-    ? 'image'
-    : 'file';
+type GeminiFileKind = 'image' | 'audio' | 'video' | 'file';
+
+/** The media kind an inline or referenced Gemini file is, for the header of its piece. */
+function geminiFileKind(mimeType: unknown): GeminiFileKind {
+  if (typeof mimeType !== 'string') return 'file';
+  const type = mimeType.trim().toLowerCase();
+  if (type.startsWith('image/')) return 'image';
+  if (type.startsWith('audio/')) return 'audio';
+  if (type.startsWith('video/')) return 'video';
+  return 'file';
 }
 
 function geminiPartPieces(role: string, part: GeminiPart): Piece[] {
@@ -1097,14 +1141,14 @@ function geminiPartPieces(role: string, part: GeminiPart): Piece[] {
   if (part.inlineData) {
     const kind = geminiFileKind(part.inlineData.mimeType);
     const header = `${role} ${kind}`;
-    if (kind === 'image') return [omitted(header)];
+    if (kind !== 'file') return [omitted(header)];
     const decoded = decodeTextBase64(part.inlineData.data, part.inlineData.mimeType);
     return [decoded !== null ? piece(header, [decoded]) : unscannable(header)];
   }
   if (part.fileData) {
     const kind = geminiFileKind(part.fileData.mimeType);
     const header = `${role} ${kind}`;
-    return [kind === 'image' ? omitted(header) : unscannable(header)];
+    return [kind === 'file' ? unscannable(header) : omitted(header)];
   }
   const { executableCode, codeExecutionResult } = part;
   if (typeof executableCode === 'object' && executableCode !== null && 'code' in executableCode) {
@@ -1252,7 +1296,7 @@ export function renderedSegmentLength({ header, body }: RequestSegment): number 
  */
 function itemSegments(pieces: Item): RequestSegment[] {
   const groups: { header: string; texts: string[] | null; unscannable?: true }[] = [];
-  for (const { header, texts, clientName, unscannable } of pieces) {
+  for (const { header, texts, clientName, unscannable, keepEmpty } of pieces) {
     const trimmed =
       texts &&
       texts.flatMap(text => {
@@ -1263,8 +1307,8 @@ function itemSegments(pieces: Item): RequestSegment[] {
       // The request is unchecked client JSON, so a name can be any type; no provider accepts a
       // tool whose name is not a string.
       const name = typeof clientName === 'string' ? clientName.trim() : '';
-      if (name === '') continue;
-      trimmed.push(name);
+      if (name !== '') trimmed.push(name);
+      else if (!keepEmpty) continue;
     }
     const previous = groups.at(-1);
     if (previous?.texts && trimmed && previous.header === header) {
@@ -1287,8 +1331,10 @@ function itemSegments(pieces: Item): RequestSegment[] {
 /**
  * Every request can rewrite history, including assistant and system messages. Scan the full
  * conversation, including all textual tool results, rather than trusting earlier turns.
- * Attachments such as images and files are not scanned but are represented by an omission marker.
- * Encrypted content, reasoning summaries, and transport settings are never scanned.
+ * Documents and files whose text can be decoded are scanned; images, audio, and video are
+ * represented by an omission marker; and documents or files that cannot be decoded are marked
+ * unscannable so a blocking scan fails closed. Encrypted content, reasoning summaries, and
+ * transport settings are never scanned.
  */
 export function extractRequestParts(request: GatewayRequest): RequestScanParts {
   const { tools, system, conversation } = scanPieces(request);

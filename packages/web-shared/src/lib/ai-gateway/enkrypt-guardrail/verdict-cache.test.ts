@@ -591,6 +591,7 @@ describe('scanRequestWithVerdictCache', () => {
       attempts: 0,
       chunks: 1,
     });
+    expect(result.cacheEntries).toEqual([]);
   });
 
   it('keeps an unreadable attachment distinct from an equal scannable unit', async () => {

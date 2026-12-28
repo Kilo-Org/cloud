@@ -1050,17 +1050,129 @@ describe('document and file attachment scanning', () => {
           contents: [
             {
               role: 'user',
-              parts: [{ inlineData: { mimeType: 'image/png', data: 'AAAA' } }],
+              parts: [
+                { inlineData: { mimeType: 'image/png', data: 'AAAA' } },
+                { inlineData: { mimeType: 'audio/wav', data: 'AAAA' } },
+                { inlineData: { mimeType: 'video/mp4', data: 'AAAA' } },
+                { fileData: { mimeType: 'audio/mpeg', fileUri: 'https://example.test/a.mp3' } },
+                { fileData: { mimeType: 'video/webm', fileUri: 'https://example.test/a.webm' } },
+              ],
             },
           ],
         })
       ).conversation,
     ];
 
-    expect(segments).toHaveLength(5);
+    expect(segments).toHaveLength(9);
+    expect(segments.map(renderSegment)).toEqual([
+      omit('user image'),
+      omit('user audio'),
+      omit('user image'),
+      omit('user image'),
+      omit('user image'),
+      omit('user audio'),
+      omit('user video'),
+      omit('user audio'),
+      omit('user video'),
+    ]);
     expect(
       segments.every(segment => segment.body === null && segment.unscannable === undefined)
     ).toBe(true);
+  });
+
+  it('marks data-url files with non-canonical metadata as unscannable', () => {
+    const parts = extractRequestParts(
+      request('chat_completions', {
+        messages: [
+          {
+            role: 'user',
+            content: [
+              {
+                type: 'file',
+                file: {
+                  filename: 'tabs.txt',
+                  file_data: 'data:text/plain;ba\tse64,aGVsbG8gd29ybGQ=',
+                },
+              },
+              {
+                type: 'file',
+                file: {
+                  filename: 'control.txt',
+                  file_data: 'data:text/plain;base\u000064,aGVsbG8gd29ybGQ=',
+                },
+              },
+              {
+                type: 'file',
+                file: {
+                  filename: 'stray.txt',
+                  file_data: 'data:text/plain;stray,aGVsbG8gd29ybGQ=',
+                },
+              },
+              {
+                type: 'file',
+                file: {
+                  filename: 'newline.txt',
+                  file_data: 'data:text/plain,hello\nworld',
+                },
+              },
+              {
+                type: 'file',
+                file: {
+                  filename: 'plain.txt',
+                  file_data: 'data:text/plain,hello%20world',
+                },
+              },
+            ],
+          },
+        ],
+      })
+    );
+
+    expect(parts.conversation.map(renderSegment)).toEqual([
+      omit('user file "tabs.txt"'),
+      omit('user file "control.txt"'),
+      omit('user file "stray.txt"'),
+      omit('user file "newline.txt"'),
+      seg('user file "plain.txt"', 'hello world'),
+    ]);
+    expect(parts.conversation.map(segment => segment.unscannable === true)).toEqual([
+      true,
+      true,
+      true,
+      true,
+      false,
+    ]);
+  });
+
+  it('keeps an empty decoded file attachment so its filename is scanned', () => {
+    const parts = extractRequestParts(
+      request('chat_completions', {
+        messages: [
+          {
+            role: 'user',
+            content: [
+              {
+                type: 'file',
+                file: { filename: 'empty.txt', file_data: 'data:text/plain;base64,' },
+              },
+              {
+                type: 'file',
+                file: { filename: 'blank.txt', file_data: 'data:text/plain,%20%20' },
+              },
+            ],
+          },
+        ],
+      })
+    );
+
+    expect(parts.conversation).toEqual([
+      { header: 'user file "empty.txt"', body: '' },
+      { header: 'user file "blank.txt"', body: '' },
+    ]);
+    expect(parts.conversation.map(renderSegment)).toEqual([
+      seg('user file "empty.txt"', ''),
+      seg('user file "blank.txt"', ''),
+    ]);
   });
 });
 

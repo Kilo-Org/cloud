@@ -1136,7 +1136,7 @@ export const personalAccessTokens = uts.table(
     ),
     check(
       'personal_access_tokens_sso_shape',
-      sql`(((sso_organization_id IS NULL) AND (sso_connection_id IS NULL)) OR ((org_id IS NOT NULL) AND (sso_organization_id IS NOT NULL) AND (sso_connection_id IS NOT NULL)))`
+      sql`(((sso_organization_id IS NULL) AND (sso_connection_id IS NULL)) OR ((sso_organization_id IS NOT NULL) AND (sso_connection_id IS NOT NULL)))`
     ),
   ]
 );

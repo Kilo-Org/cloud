@@ -294,12 +294,17 @@ export async function createPat(
   if (counts.live >= UTS_CREDENTIAL_LIVE_LIMIT) return { outcome: 'limit_reached' };
   if (counts.recent >= UTS_CREDENTIAL_CREATES_PER_HOUR) return { outcome: 'rate_limited' };
   const patScopes = requestedPatScopes(input);
-  // Stamp WorkOS SSO provenance ONLY when the organization admission verified a live SSO
-  // authority for `orgId` via `proofMatches` above, so a session signed into Org A never stamps
-  // Org A's WorkOS ID onto a PAT bound to a non-SSO Org B.
-  const ssoOrganizationId =
-    authority !== null && orgId !== null ? held.selectedSsoOrganization : null;
-  const ssoConnectionId = authority !== null && orgId !== null ? held.selectedSsoConnection : null;
+  // Stamp WorkOS SSO provenance when either (a) an organization-bound PAT verified a live SSO
+  // authority for `orgId` via `proofMatches` above (so a session signed into Org A never stamps
+  // Org A's WorkOS ID onto a PAT bound to a non-SSO Org B), or (b) a personal PAT (`orgId === null`)
+  // is minted by a session carrying a live WorkOS proof (verified above by `personalGrantSsoDecision`).
+  const stampSso =
+    (orgId !== null && authority !== null) ||
+    (orgId === null &&
+      held.selectedSsoOrganization !== null &&
+      held.selectedSsoConnection !== null);
+  const ssoOrganizationId = stampSso ? held.selectedSsoOrganization : null;
+  const ssoConnectionId = stampSso ? held.selectedSsoConnection : null;
   const gatePassId = await insertPass(tx, accountId, held, 'pat_create', checks);
   const { rows } = await tx.execute(sql`
     insert into ${pats} (account_id, org_id, sso_organization_id, sso_connection_id, name,

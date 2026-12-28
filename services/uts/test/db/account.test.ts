@@ -2427,8 +2427,8 @@ describe('multi-scope PATs and WorkOS SSO provenance', () => {
           `INSERT INTO uts.personal_access_tokens
              (account_id, name, token_hash, last_four, audience, scope, scopes, org_id,
               sso_organization_id, sso_connection_id, gate_pass_id, expires_at)
-           VALUES ($1, 'bad-personal-sso', $2, 'abcd', 'kilo-gateway', 'kilo-gateway:inference',
-             '{kilo-gateway:inference}', NULL, 'org_workos_1', 'conn_1', $3, now() + interval '30 days')`,
+           VALUES ($1, 'bad-half-sso', $2, 'abcd', 'kilo-gateway', 'kilo-gateway:inference',
+             '{kilo-gateway:inference}', NULL, 'org_workos_1', NULL, $3, now() + interval '30 days')`,
           [holder.accountId, randomBytes(32), badPass1]
         )
       )

@@ -596,6 +596,9 @@ describe('createPat', () => {
         domainSso,
       });
       expect(allowedWithProof.outcome).toBe('created');
+      if (allowedWithProof.outcome === 'created') {
+        expect(allowedWithProof.ssoOrg).toBe(SSO_ORG);
+      }
       expect(warn).not.toHaveBeenCalled();
     } finally {
       warn.mockRestore();

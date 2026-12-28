@@ -1,4 +1,5 @@
 import {
+  SsoDomainSchema,
   UTS_AUTHORITY_VERSION_HEADER,
   UTS_IDEMPOTENCY_KEY_HEADER,
   UTS_SERVICE_ACCOUNTS_HEADER,
@@ -12,9 +13,11 @@ import {
   UTS_PENDING_WORKOS_INVITE_HEADER,
   UTS_SIGNIN_ADMISSION_EXPLICIT,
   UTS_SIGNIN_ADMISSION_HEADER,
+  UTS_SSO_DOMAINS_PATH,
   UTS_SSO_RESOLVE_PATH,
   UTS_SSO_RESOLVE_SCOPE,
   UtsOrgsListResponseSchema,
+  UtsSsoDomainsResponseSchema,
   UtsSsoResolveResponseSchema,
   signInAdmissionOf,
 } from '@kilocode/uts-contracts';
@@ -163,6 +166,90 @@ async function readWebAnswer(
  * under the `web:uts-sso.resolve` STS scope. A failure answers `retry`, so every caller refuses
  * rather than failing open.
  */
+/** Freshness window for the per-isolate SSO domain membership set. */
+export const SSO_DOMAIN_SET_FRESH_MS = 60_000;
+/** Stale-while-revalidate window so a brief Web outage does not 503 non-SSO personal users. */
+export const SSO_DOMAIN_SET_STALE_MS = 5 * 60_000;
+/** Minimum interval between background stale-window refresh attempts in one isolate. */
+export const SSO_DOMAIN_SET_REFRESH_BACKOFF_MS = 10_000;
+/** Response byte cap sized for `UTS_SSO_MAX_CACHED_DOMAINS` (10,000 × 253-char domains + JSON). */
+const SSO_DOMAIN_SET_RESPONSE_MAX_BYTES = 3 * 1024 * 1024;
+
+type DomainSetCacheEntry = {
+  domains: ReadonlySet<string>;
+  fetchedAt: number;
+};
+
+let domainSetCache: DomainSetCacheEntry | null = null;
+let lastDomainSetRefreshAttemptAt = 0;
+
+/** Resets the per-isolate SSO domain-set cache (used by unit tests). */
+export function resetSsoDomainSetCache(): void {
+  domainSetCache = null;
+  lastDomainSetRefreshAttemptAt = 0;
+}
+
+/**
+ * Fetches the SSO domain set from Web and updates the plain-data isolate cache. Never stores a
+ * request-owned Promise in module scope: in Cloudflare Workers a cancelled request's Promise can
+ * remain unsettled forever and would hang later requests in the isolate.
+ */
+async function fetchSsoDomainSet(
+  binding: Env['STS'],
+  config: UtsConfig,
+  context: WaitUntil,
+  brokerProof: WebBrokerProof,
+  options?: { signal?: AbortSignal; timeoutMs?: number }
+): Promise<ReadonlySet<string> | null> {
+  const startedAt = Date.now();
+  const answer = await readWebAnswer(
+    binding,
+    config,
+    context,
+    {
+      scope: UTS_SSO_RESOLVE_SCOPE,
+      path: UTS_SSO_DOMAINS_PATH,
+      body: {},
+      ...(options?.signal === undefined ? {} : { signal: options.signal }),
+      ...(options?.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
+    },
+    'uts.sso_authority.failed',
+    brokerProof,
+    SSO_DOMAIN_SET_RESPONSE_MAX_BYTES
+  );
+  const parsed = UtsSsoDomainsResponseSchema.safeParse(answer?.body);
+  if (!parsed.success) return null;
+  const domains = new Set(parsed.data.domains.map(d => d.toLowerCase()));
+  if (domainSetCache === null || startedAt >= domainSetCache.fetchedAt) {
+    domainSetCache = { domains, fetchedAt: startedAt };
+  }
+  return domains;
+}
+
+async function lookupCachedSsoDomainSet(
+  binding: Env['STS'],
+  config: UtsConfig,
+  context: WaitUntil,
+  brokerProof: WebBrokerProof,
+  options?: { signal?: AbortSignal; timeoutMs?: number }
+): Promise<ReadonlySet<string> | null> {
+  const now = Date.now();
+  if (domainSetCache !== null) {
+    const age = now - domainSetCache.fetchedAt;
+    if (age < SSO_DOMAIN_SET_FRESH_MS) return domainSetCache.domains;
+    if (age < SSO_DOMAIN_SET_STALE_MS) {
+      if (now - lastDomainSetRefreshAttemptAt >= SSO_DOMAIN_SET_REFRESH_BACKOFF_MS) {
+        lastDomainSetRefreshAttemptAt = now;
+        context.waitUntil(
+          fetchSsoDomainSet(binding, config, context, brokerProof).catch(() => null)
+        );
+      }
+      return domainSetCache.domains;
+    }
+  }
+  return fetchSsoDomainSet(binding, config, context, brokerProof, options);
+}
+
 export function stsSsoAuthority(
   binding: Env['STS'],
   config: UtsConfig,
@@ -170,6 +257,23 @@ export function stsSsoAuthority(
   brokerProof: WebBrokerProof
 ): SsoAuthority {
   return async (input, options) => {
+    if (options?.signal?.aborted === true) return { outcome: 'retry' };
+    if (input.kind === 'domain' && options?.allowCachedDomainMiss === true) {
+      const normalized = SsoDomainSchema.safeParse(input.domain.toLowerCase());
+      if (normalized.success) {
+        const domainSet = await lookupCachedSsoDomainSet(
+          binding,
+          config,
+          context,
+          brokerProof,
+          options
+        );
+        if (options.signal?.aborted) return { outcome: 'retry' };
+        if (domainSet !== null && !domainSet.has(normalized.data)) {
+          return { outcome: 'not_found' };
+        }
+      }
+    }
     const answer = await readWebAnswer(
       binding,
       config,

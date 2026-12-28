@@ -11,13 +11,16 @@ export type WorkflowGrantSsoColumns = {
  * The effective WorkOS connection and organization of a workflow grant: the work source's value
  * when present, otherwise the grant's own binding.
  */
-export function effectiveSsoBinding(grant: WorkflowGrantSsoColumns) {
+export function effectiveSsoBinding(
+  grant: WorkflowGrantSsoColumns,
+  workSource: WorkflowGrantSsoColumns = workSources
+) {
   return {
     ssoConnectionId: sql<
       string | null
-    >`COALESCE(${workSources.ssoConnectionId}, ${grant.ssoConnectionId})`,
+    >`COALESCE(${workSource.ssoConnectionId}, ${grant.ssoConnectionId})`,
     ssoOrganizationId: sql<
       string | null
-    >`COALESCE(${workSources.ssoOrganizationId}, ${grant.ssoOrganizationId})`,
+    >`COALESCE(${workSource.ssoOrganizationId}, ${grant.ssoOrganizationId})`,
   };
 }

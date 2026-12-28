@@ -83,6 +83,10 @@ export type SignInMethodChallenge = {
   expiresAt: number;
 };
 
+/** Shown before a ChatGPT account is linked. */
+export const CHATGPT_LINK_NOTICE =
+  "Once linked, a ChatGPT account can't be used with a different Kilo account.";
+
 export type SignInMethodCodeDialogProps = {
   open: boolean;
   change: 'link' | 'unlink';
@@ -247,6 +251,10 @@ export function SignInMethodCodeDialog({
                 : 'Enter the code we sent to your email.'}
           </DialogDescription>
         </DialogHeader>
+
+        {change === 'link' && provider === 'openai' && (
+          <p className="text-sm">{CHATGPT_LINK_NOTICE}</p>
+        )}
 
         <form className="flex flex-col gap-2" onSubmit={handleSubmit}>
           <Label htmlFor={CODE_INPUT_ID}>Code</Label>

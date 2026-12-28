@@ -1542,6 +1542,12 @@ describe('create card', () => {
       ...view,
     });
 
+  it('warns only a ChatGPT sign-up that the identity stays with this account', async () => {
+    const warning = "You can't use this ChatGPT account with a different Kilo account later";
+    expect(await card({ provider: 'openai' }).text()).toContain(warning);
+    expect(await card().text()).not.toContain(warning);
+  });
+
   it('runs the quiet create widget and names the client origin in form-action', async () => {
     const response = card();
     const policy = response.headers.get('Content-Security-Policy');

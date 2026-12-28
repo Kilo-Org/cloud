@@ -203,7 +203,7 @@ import {
 } from '@/lib/user';
 import type * as impactReferral from '@/lib/impact/referral';
 import { hashNormalizedEmailForDeletionTombstone } from '@/lib/impact/referral';
-import { disableUserAccessForDeletion } from './deletion-queue/deletion-access';
+import { prepareOpenAiIdentityHasher } from './blocked-openai-identities';
 import { enqueueUserDeletionTargets } from './deletion-queue/deletion-enqueue';
 import { runDeletionPreflight } from './deletion-queue/deletion-preflight';
 import { DeletionHmacError } from './deletion-queue/deletion-hmac';
@@ -828,9 +828,17 @@ describe('User', () => {
     it.each([
       { path: 'queued', block: { blocked_reason: 'abuse' } },
       { path: 'direct', block: { blocked_at: new Date().toISOString() } },
+      { path: 'queued', block: {} },
+      { path: 'direct', block: {} },
     ])(
-      'keeps a blocked ChatGPT identity unavailable after $path deletion',
-      async ({ path, block }) => {
+      'keeps a ChatGPT identity unavailable after $path deletion of an account with block $block',
+      async ({
+        path,
+        block,
+      }: {
+        path: string;
+        block: { blocked_reason?: string; blocked_at?: string };
+      }) => {
         const user = await insertTestUser(block);
         const providerAccountId = `https://auth.openai.com#${randomUUID()}`;
         await db.insert(user_auth_provider).values({
@@ -858,7 +866,9 @@ describe('User', () => {
               kind: 'skipped',
               reason: 'retryable',
             });
-            expect((await findUserById(user.id))?.blocked_reason).toBe('abuse');
+            expect((await findUserById(user.id))?.blocked_reason).toBe(
+              block.blocked_reason ?? null
+            );
           } finally {
             env.restore();
           }
@@ -866,7 +876,8 @@ describe('User', () => {
             kind: 'promoted',
             userId: user.id,
           });
-          await db.transaction(tx => anonymizeCloudUserData(tx, user.id));
+          const hashIdentity = await prepareOpenAiIdentityHasher();
+          await db.transaction(tx => anonymizeCloudUserData(tx, user.id, true, hashIdentity));
         } else {
           await softDeleteUser(user.id);
         }
@@ -874,6 +885,7 @@ describe('User', () => {
         expect(await getUserAuthProviders(user.id)).toEqual([]);
         const [reservation] = await db.select().from(blocked_openai_identities);
         expect(reservation.provider_account_hmac).toMatch(/^[0-9a-f]{64}$/);
+        expect(reservation.kilo_user_id).toBeNull();
         const identity = {
           provider: 'openai' as const,
           provider_account_id: providerAccountId,
@@ -888,7 +900,7 @@ describe('User', () => {
         try {
           await expect(createOrUpdateUser(identity, undefined, true)).resolves.toMatchObject({
             success: false,
-            error: 'BLOCKED',
+            error: 'ACCOUNT-ALREADY-LINKED',
           });
           expect(createStripeCustomer).not.toHaveBeenCalled();
           await expect(linkAccountToExistingUser(target.id, identity)).resolves.toMatchObject({
@@ -953,8 +965,8 @@ describe('User', () => {
       }
     );
 
-    it('does not treat the deletion queue’s own block as a ChatGPT ban', async () => {
-      const user = await insertTestUser();
+    it('reserves a ChatGPT identity whose access an older worker disabled without reserving it', async () => {
+      const user = await insertTestUser({ blocked_reason: 'deletion-in-progress' });
       const provider = {
         provider: 'openai' as const,
         provider_account_id: `https://auth.openai.com#${randomUUID()}`,
@@ -964,19 +976,13 @@ describe('User', () => {
         hosted_domain: null,
       };
       await db.insert(user_auth_provider).values({ ...provider, kilo_user_id: user.id });
-      await db.transaction(tx =>
-        disableUserAccessForDeletion(tx, {
-          userId: user.id,
-          requestedByKiloUserId: null,
-          nowIso: new Date().toISOString(),
-        })
-      );
-      await db.transaction(tx => anonymizeCloudUserData(tx, user.id));
+      const hashIdentity = await prepareOpenAiIdentityHasher();
+      await db.transaction(tx => anonymizeCloudUserData(tx, user.id, true, hashIdentity));
 
       const target = await insertTestUser();
       await expect(
         linkAuthProviderToUser({ ...provider, kilo_user_id: target.id })
-      ).resolves.toMatchObject({ success: true });
+      ).resolves.toEqual({ success: false, error: 'ACCOUNT-ALREADY-LINKED' });
     });
 
     it('keeps the erased user on routing usage like general usage, with organization totals and labels', async () => {

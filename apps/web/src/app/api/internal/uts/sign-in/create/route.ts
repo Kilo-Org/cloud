@@ -318,6 +318,7 @@ async function create(
       ? settleExisting(provider, raced.kilo_user_id, identity)
       : { outcome: 'email_in_use' };
   }
+  if (result.error === 'ACCOUNT-ALREADY-LINKED') return { outcome: 'method_in_use' };
   if (result.error === 'EMAIL-SIGNUP-DISABLED') return { outcome: 'email_signup_disabled' };
   if (result.error === 'SIGNUP-RATE-LIMITED') return { outcome: 'rate_limited' };
   if (result.error === 'SIGNUP-STEP-UP') return { outcome: 'step_up', methods: result.methods };

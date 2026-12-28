@@ -133,6 +133,7 @@ describe('the sign-up contract', () => {
   it.each([
     { outcome: 'ready', accountId: 'user-1' },
     { outcome: 'email_in_use' },
+    { outcome: 'method_in_use' },
     { outcome: 'sso_required' },
     { outcome: 'email_signup_disabled' },
     { outcome: 'rate_limited' },

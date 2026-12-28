@@ -4250,6 +4250,13 @@
       "when": 1798443629000,
       "tag": "0606_cloud_agent_worktrees_tenant_git_branch_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 607,
+      "version": "7",
+      "when": 1798460464954,
+      "tag": "0607_reserve_unlinked_chatgpt_identities",
+      "breakpoints": true
     }
   ]
 }

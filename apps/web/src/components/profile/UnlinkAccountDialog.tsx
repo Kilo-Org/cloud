@@ -14,6 +14,8 @@ import {
 type UnlinkAccountDialogProps = {
   open: boolean;
   providerName: string;
+  /** What else the unlink changes for this provider. */
+  notice?: string;
   onConfirm: () => void;
   onCancel: () => void;
 };
@@ -21,6 +23,7 @@ type UnlinkAccountDialogProps = {
 export function UnlinkAccountDialog({
   open,
   providerName,
+  notice,
   onConfirm,
   onCancel,
 }: UnlinkAccountDialogProps) {
@@ -37,6 +40,7 @@ export function UnlinkAccountDialog({
             to sign in using this method. We will email you a code to confirm the change.
           </DialogDescription>
         </DialogHeader>
+        {notice && <p className="text-sm">{notice}</p>}
         <DialogFooter>
           <Button variant="outline" onClick={onCancel}>
             Cancel

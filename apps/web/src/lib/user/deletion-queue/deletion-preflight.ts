@@ -11,7 +11,10 @@ import {
 import { assertNoLiveSubscriptionsForSoftDelete, SoftDeletePreconditionError } from '@/lib/user';
 import { persistPreflightOutcomeTx } from '@/lib/user/deletion-queue/deletion-outcomes';
 import { accountDeletedAuthorityEvent } from './deletion-access';
-import { prepareOpenAiIdentityHasher } from '../blocked-openai-identities';
+import {
+  assertOpenAiIdentitiesReservable,
+  prepareOpenAiIdentityHasher,
+} from '../blocked-openai-identities';
 import {
   requiresWebAuthorityHold,
   runHeldWebAuthorityMutation,
@@ -169,6 +172,7 @@ export async function runDeletionPreflight(requestId: string): Promise<Preflight
     };
   };
   try {
+    await assertOpenAiIdentitiesReservable(subject, hashOpenAiIdentity);
     const heldResult =
       (await runHeldWebAuthorityMutation({
         subject,

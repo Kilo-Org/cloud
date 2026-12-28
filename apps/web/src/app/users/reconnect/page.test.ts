@@ -60,6 +60,40 @@ describe('ReconnectPage', () => {
     ).rejects.toThrow('redirect:/profile');
   });
 
+  it.each([
+    ['CRLF', '/cloud\r\nSet-Cookie: a=b'],
+    ['NUL control character', '/profile?x=\x00'],
+    ['DEL control character', '/cloud\x7f'],
+    ['non-ByteString character', '/profile#\u0100'],
+    ['surrogate half', '/profile\ud800'],
+  ])(
+    'falls back to root for a signed-in browser with an invalid callbackPath (%s)',
+    async (_label, callbackPath) => {
+      mockGetBrowserSessionState.mockResolvedValue({
+        status: 'signed_in',
+        family: 'uts',
+        expires: '2026-12-03T00:00:00.000Z',
+        isNewUser: false,
+      });
+      await expect(
+        ReconnectPage({ searchParams: Promise.resolve({ callbackPath }) })
+      ).rejects.toThrow('redirect:/');
+    }
+  );
+
+  it('drops a callbackPath with invalid HTTP header characters from the reconnect link', async () => {
+    mockHeaders.mockResolvedValue(
+      new Headers({ cookie: 'next-auth.session-token=legacy-credential' })
+    );
+    const html = renderToStaticMarkup(
+      await ReconnectPage({
+        searchParams: Promise.resolve({ callbackPath: '/cloud\r\nSet-Cookie: a=b' }),
+      })
+    );
+    expect(html).toContain('href="/api/auth/uts/start?callbackPath=%2Fusers%2Fafter-sign-in"');
+    expect(html).not.toContain('Set-Cookie');
+  });
+
   it('does not offer to replace a legacy cookie while a UTS session cannot be checked', async () => {
     mockHeaders.mockResolvedValue(
       new Headers({ cookie: 'next-auth.session-token=legacy; kilo-web-session=synthetic' })

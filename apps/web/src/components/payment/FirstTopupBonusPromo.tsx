@@ -7,7 +7,7 @@ import {
 
 export function FirstTopupBonusPromo() {
   return (
-    <div className="bg-surface-inset border-border rounded-lg border p-3">
+    <div className="bg-surface-inset rounded-lg p-3">
       <div className="flex items-start gap-2">
         <div className="flex-1">
           <p className="text-foreground text-sm font-semibold">

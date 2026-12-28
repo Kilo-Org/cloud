@@ -673,7 +673,6 @@ export class GitTokenRPCEntrypoint
     const { data } = gitTokenRpcPropsSchema.safeParse(this.secretsCtx.props);
     const admission = await gitTokenRpcReceiver.admit(auth, this.env, route, {
       waitUntil: promise => this.ctx.waitUntil(promise),
-      mode: 'enforce',
       expectedCaller: data?.caller,
     });
     if (admission.status !== 'admitted') return admission.status;

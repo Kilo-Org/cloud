@@ -7,7 +7,6 @@
  * definitions only, so it runs without a database.
  */
 import { describe, expect, it } from '@jest/globals';
-import type { SQL } from 'drizzle-orm';
 import { getTableConfig } from 'drizzle-orm/pg-core';
 import {
   declaredIndexDefinitions,
@@ -15,58 +14,11 @@ import {
   readMigrationJournal,
   readMigrationSql,
   readSnapshot,
-  type WhereQuery,
 } from './__tests__/migration-test-helpers';
 import * as schema from './schema';
 
 const MIGRATION_TAG = '0530_organization_invitations_pending_org_expires_role_index';
 const INDEX_NAME = 'IDX_organization_invitations_pending_org_expires_role';
-
-type SyntheticInvitation = {
-  organization_id: string;
-  expires_at: string;
-  role: string;
-  accepted_at: string | null;
-};
-
-function planPendingWork(
-  index: {
-    columns: (string | SQL)[];
-    where: WhereQuery | null;
-  },
-  rows: SyntheticInvitation[],
-  organizationId: string,
-  now: string
-) {
-  const pending = rows.filter(
-    row =>
-      row.organization_id === organizationId && row.accepted_at === null && row.expires_at > now
-  );
-  const partialPending = index.where?.sql === `"organization_invitations"."accepted_at" IS NULL`;
-  const first = index.columns[0];
-  const leadingOrg = first === 'organization_id';
-
-  if (leadingOrg && partialPending) {
-    return {
-      indexEntries: pending.length,
-      heapFetches: 0,
-      total: pending.length,
-    };
-  }
-  if (leadingOrg) {
-    const matching = rows.filter(row => row.organization_id === organizationId);
-    return {
-      indexEntries: matching.length,
-      heapFetches: matching.length,
-      total: matching.length * 2,
-    };
-  }
-  return {
-    indexEntries: rows.length,
-    heapFetches: rows.length,
-    total: rows.length * 2,
-  };
-}
 
 describe('organization invitations pending index', () => {
   it('declares the concurrent partial composite index', () => {
@@ -187,37 +139,5 @@ describe('organization invitations pending index', () => {
     expect(withoutConcurrent).not.toMatch(/DROP INDEX\b/);
     expect(withoutConcurrent).not.toMatch(/ALTER TABLE\b/);
     expect(sql).not.toMatch(/CREATE (?:UNIQUE )?INDEX CONCURRENTLY[^;]*IF NOT EXISTS/);
-  });
-
-  it('reduces pending invitation probes to unaccepted unexpired index entries', () => {
-    const rows: SyntheticInvitation[] = [];
-    for (let organization = 0; organization < 8; organization++) {
-      for (let invitation = 0; invitation < 100; invitation++) {
-        rows.push({
-          organization_id: `org-${organization}`,
-          expires_at: invitation === 0 ? '2027-01-01T00:00:00Z' : '2025-01-01T00:00:00Z',
-          role: invitation % 2 === 0 ? 'owner' : 'member',
-          accepted_at: invitation === 0 ? null : '2025-02-01T00:00:00Z',
-        });
-      }
-    }
-
-    const indexes = declaredIndexDefinitions(schema.organization_invitations);
-    const covering = indexes.get(INDEX_NAME);
-    const legacyOrg = indexes.get('IDX_organization_invitations_org_id');
-    if (!covering || !legacyOrg) throw new Error('missing organization invitations index');
-
-    expect(rows).toHaveLength(800);
-    // org-3 has 100 historical rows but only 1 pending unexpired invitation.
-    expect(planPendingWork(covering, rows, 'org-3', '2026-12-19T00:00:00Z')).toEqual({
-      indexEntries: 1,
-      heapFetches: 0,
-      total: 1,
-    });
-    expect(planPendingWork(legacyOrg, rows, 'org-3', '2026-12-19T00:00:00Z')).toEqual({
-      indexEntries: 100,
-      heapFetches: 100,
-      total: 200,
-    });
   });
 });

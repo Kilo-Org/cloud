@@ -11,6 +11,7 @@ import {
   parseServiceFeeRefundAllocationMetadata,
 } from '@/lib/service-fees/refunds';
 import {
+  SERVICE_FEE_ROLLBACK_CONCURRENCY,
   SERVICE_FEE_ROLLBACK_MAX_ATTEMPTS,
   SERVICE_FEE_ROLLBACK_METADATA_KEY,
   SERVICE_FEE_ROLLBACK_STALE_PENDING_MS,
@@ -424,6 +425,47 @@ describe('executeServiceFeeRollbackBatch', () => {
     expect(results).toHaveLength(5);
     expect(stripe.creates).toHaveLength(5);
   });
+
+  test('overlaps independent candidates with bounded concurrency', async () => {
+    const stripe = createFakeStripe();
+    const candidates: { assessmentKey: string }[] = [];
+    for (let i = 0; i < SERVICE_FEE_ROLLBACK_CONCURRENCY + 3; i++) {
+      candidates.push(await seedChargedFee({ kiloUserId: customerId, stripe }));
+    }
+
+    let inFlight = 0;
+    let peakInFlight = 0;
+    let releasePair: () => void = () => {};
+    const pairReleased = new Promise<void>(resolve => {
+      releasePair = resolve;
+    });
+    const deadline = new Promise<void>(resolve => {
+      setTimeout(resolve, 2_000);
+    });
+    const originalRetrieve = stripe.client.charges.retrieve;
+    stripe.client.charges.retrieve = async (
+      id: string,
+      params?: Stripe.ChargeRetrieveParams,
+      options?: Stripe.RequestOptions
+    ) => {
+      inFlight += 1;
+      peakInFlight = Math.max(peakInFlight, inFlight);
+      if (inFlight >= 2) releasePair();
+      await Promise.race([pairReleased, deadline]);
+      try {
+        return await originalRetrieve.call(stripe.client.charges, id, params, options);
+      } finally {
+        inFlight -= 1;
+      }
+    };
+
+    const results = await runBatch(stripe, candidates.length);
+
+    expect(peakInFlight).toBeGreaterThan(1);
+    expect(peakInFlight).toBeLessThanOrEqual(SERVICE_FEE_ROLLBACK_CONCURRENCY);
+    expect(results).toHaveLength(candidates.length);
+    expect(results.map(row => row.status)).toEqual(candidates.map(() => 'refunded'));
+  });
 });
 
 describe('executeServiceFeeRollbackBatch retry handling', () => {
@@ -549,6 +591,63 @@ describe('executeServiceFeeRollbackBatch retry handling', () => {
 
 describe('reconcileStaleServiceFeeRollbackClaims', () => {
   const later = () => new Date(Date.now() + SERVICE_FEE_ROLLBACK_STALE_PENDING_MS + 60_000);
+
+  test('overlaps independent stale claims with bounded concurrency', async () => {
+    const stripe = createFakeStripe();
+    const staleAt = new Date(
+      Date.now() - SERVICE_FEE_ROLLBACK_STALE_PENDING_MS - 60_000
+    ).toISOString();
+    const assessmentKeys: string[] = [];
+    for (let i = 0; i < SERVICE_FEE_ROLLBACK_CONCURRENCY + 3; i++) {
+      const seeded = await seedChargedFee({ kiloUserId: customerId, stripe });
+      assessmentKeys.push(seeded.assessmentKey);
+      await db.insert(service_fee_rollback_refunds).values({
+        assessment_key: seeded.assessmentKey,
+        status: 'pending',
+        attempt: 1,
+        currency: 'usd',
+        created_at: staleAt,
+        updated_at: staleAt,
+      });
+    }
+
+    let inFlight = 0;
+    let peakInFlight = 0;
+    let releasePair: () => void = () => {};
+    const pairReleased = new Promise<void>(resolve => {
+      releasePair = resolve;
+    });
+    const deadline = new Promise<void>(resolve => {
+      setTimeout(resolve, 2_000);
+    });
+    const originalList = stripe.client.refunds.list;
+    stripe.client.refunds.list = (async (
+      params: Stripe.RefundListParams,
+      options?: Stripe.RequestOptions
+    ) => {
+      inFlight += 1;
+      peakInFlight = Math.max(peakInFlight, inFlight);
+      if (inFlight >= 2) releasePair();
+      await Promise.race([pairReleased, deadline]);
+      try {
+        return await originalList.call(stripe.client.refunds, params, options);
+      } finally {
+        inFlight -= 1;
+      }
+    }) as unknown as typeof stripe.client.refunds.list;
+
+    const results = await reconcileStaleServiceFeeRollbackClaims({
+      database: db,
+      stripe: stripe.client,
+      now: later(),
+    });
+
+    expect(peakInFlight).toBeGreaterThan(1);
+    expect(peakInFlight).toBeLessThanOrEqual(SERVICE_FEE_ROLLBACK_CONCURRENCY);
+    expect(results).toHaveLength(assessmentKeys.length);
+    expect(new Set(results.map(row => row.assessmentKey))).toEqual(new Set(assessmentKeys));
+    expect(results.every(row => row.status === 'failed')).toBe(true);
+  });
 
   test('marks a stale pending claim succeeded when its refund exists on Stripe', async () => {
     const stripe = createFakeStripe({ createError: () => new Error('timeout') });

@@ -15395,6 +15395,18 @@ export const stripe_service_fee_assessments = pgTable(
       .onDelete('restrict')
       .onUpdate('cascade'),
     index('IDX_stripe_service_fee_assessments_stripe_customer_id').on(table.stripe_customer_id),
+    index('IDX_stripe_service_fee_assessments_rollback_candidates')
+      .on(table.created_at, table.assessment_key)
+      .where(
+        sql`${table.outcome} = 'charged' AND ${table.settled_at} IS NOT NULL AND ${table.charged_fee_minor} > 0 AND (${table.charged_fee_minor} - ${table.refunded_fee_minor} - ${table.disputed_fee_minor}) > 0`
+      )
+      .concurrently(),
+    index('IDX_stripe_service_fee_assessments_unsettled_charged')
+      .on(table.created_at)
+      .where(
+        sql`${table.outcome} = 'charged' AND ${table.settled_at} IS NULL AND ${table.charged_fee_minor} > 0`
+      )
+      .concurrently(),
     uniqueIndex('UQ_stripe_service_fee_assessments_checkout_session_id')
       .on(table.stripe_checkout_session_id)
       .where(isNotNull(table.stripe_checkout_session_id)),
@@ -15546,6 +15558,10 @@ export const service_fee_rollback_refunds = pgTable(
       .on(table.stripe_refund_id)
       .where(isNotNull(table.stripe_refund_id)),
     index('IDX_service_fee_rollback_refunds_status').on(table.status),
+    index('IDX_service_fee_rollback_refunds_pending_updated_at')
+      .on(table.updated_at)
+      .where(sql`${table.status} = 'pending'`)
+      .concurrently(),
     enumCheck(
       'service_fee_rollback_refunds_status_check',
       table.status,

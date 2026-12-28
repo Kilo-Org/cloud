@@ -1168,6 +1168,97 @@ it('migration 0602 adds retry-safe concurrent actor email and target id indexes 
   });
 });
 
+it('migration 0607 adds retry-safe concurrent partial indexes for service fee rollback', () => {
+  const migration = fs.readFileSync(
+    path.join(__dirname, 'migrations/0607_service_fee_rollback_partial_indexes.sql'),
+    'utf8'
+  );
+  const statements = migration.split('--> statement-breakpoint').map(statement => statement.trim());
+  const candidatePredicate =
+    '"stripe_service_fee_assessments"."outcome" = \'charged\' AND "stripe_service_fee_assessments"."settled_at" IS NOT NULL AND "stripe_service_fee_assessments"."charged_fee_minor" > 0 AND ("stripe_service_fee_assessments"."charged_fee_minor" - "stripe_service_fee_assessments"."refunded_fee_minor" - "stripe_service_fee_assessments"."disputed_fee_minor") > 0';
+  const unsettledPredicate =
+    '"stripe_service_fee_assessments"."outcome" = \'charged\' AND "stripe_service_fee_assessments"."settled_at" IS NULL AND "stripe_service_fee_assessments"."charged_fee_minor" > 0';
+  const pendingPredicate = `"service_fee_rollback_refunds"."status" = 'pending'`;
+
+  expect(statements).toEqual([
+    'COMMIT;',
+    'SET statement_timeout = 0;',
+    'SET lock_timeout = 0;',
+    'DROP INDEX CONCURRENTLY IF EXISTS "IDX_stripe_service_fee_assessments_rollback_candidates";',
+    `CREATE INDEX CONCURRENTLY "IDX_stripe_service_fee_assessments_rollback_candidates" ON "stripe_service_fee_assessments" USING btree ("created_at","assessment_key") WHERE ${candidatePredicate};`,
+    'DROP INDEX CONCURRENTLY IF EXISTS "IDX_stripe_service_fee_assessments_unsettled_charged";',
+    `CREATE INDEX CONCURRENTLY "IDX_stripe_service_fee_assessments_unsettled_charged" ON "stripe_service_fee_assessments" USING btree ("created_at") WHERE ${unsettledPredicate};`,
+    'DROP INDEX CONCURRENTLY IF EXISTS "IDX_service_fee_rollback_refunds_pending_updated_at";',
+    `CREATE INDEX CONCURRENTLY "IDX_service_fee_rollback_refunds_pending_updated_at" ON "service_fee_rollback_refunds" USING btree ("updated_at") WHERE ${pendingPredicate};`,
+    'RESET lock_timeout;',
+    'RESET statement_timeout;',
+    'BEGIN;',
+  ]);
+
+  const journal = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/_journal.json'), 'utf8')
+  ) as { entries: { idx: number; when: number; tag: string }[] };
+  const entry = journal.entries.find(
+    candidate => candidate.tag === '0607_service_fee_rollback_partial_indexes'
+  );
+  expect(entry?.idx).toBe(607);
+  if (!entry) throw new Error('missing journal entry');
+  for (const earlier of journal.entries.slice(0, journal.entries.indexOf(entry))) {
+    expect(entry.when).toBeGreaterThan(earlier.when);
+  }
+
+  const previousSnapshot = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/0606_snapshot.json'), 'utf8')
+  ) as { id: string };
+  const currentSnapshot = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/0607_snapshot.json'), 'utf8')
+  ) as {
+    prevId: string;
+    tables: Record<string, { indexes: Record<string, unknown> }>;
+  };
+  expect(currentSnapshot.prevId).toBe(previousSnapshot.id);
+  expect(
+    currentSnapshot.tables['public.stripe_service_fee_assessments']?.indexes?.[
+      'IDX_stripe_service_fee_assessments_rollback_candidates'
+    ]
+  ).toMatchObject({ isUnique: false, concurrently: true, where: candidatePredicate });
+  expect(
+    currentSnapshot.tables['public.stripe_service_fee_assessments']?.indexes?.[
+      'IDX_stripe_service_fee_assessments_unsettled_charged'
+    ]
+  ).toMatchObject({ isUnique: false, concurrently: true, where: unsettledPredicate });
+  expect(
+    currentSnapshot.tables['public.service_fee_rollback_refunds']?.indexes?.[
+      'IDX_service_fee_rollback_refunds_pending_updated_at'
+    ]
+  ).toMatchObject({ isUnique: false, concurrently: true, where: pendingPredicate });
+
+  const assessments = new Map(
+    getTableConfig(schema.stripe_service_fee_assessments).indexes.map(index => [
+      index.config.name,
+      index.config,
+    ])
+  );
+  expect(assessments.get('IDX_stripe_service_fee_assessments_rollback_candidates')).toMatchObject({
+    unique: false,
+    concurrently: true,
+  });
+  expect(assessments.get('IDX_stripe_service_fee_assessments_unsettled_charged')).toMatchObject({
+    unique: false,
+    concurrently: true,
+  });
+  const refunds = new Map(
+    getTableConfig(schema.service_fee_rollback_refunds).indexes.map(index => [
+      index.config.name,
+      index.config,
+    ])
+  );
+  expect(refunds.get('IDX_service_fee_rollback_refunds_pending_updated_at')).toMatchObject({
+    unique: false,
+    concurrently: true,
+  });
+});
+
 type CreditTransactionIndexDefinition = {
   columns: string[];
   unique: boolean;

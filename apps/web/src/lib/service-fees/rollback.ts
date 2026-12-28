@@ -1,6 +1,7 @@
 import 'server-only';
 
 import { captureException } from '@sentry/nextjs';
+import pLimit from 'p-limit';
 import Stripe from 'stripe';
 import { and, asc, desc, eq, gt, isNotNull, isNull, lt, or, sql } from 'drizzle-orm';
 
@@ -26,6 +27,7 @@ export { SERVICE_FEE_ROLLBACK_MAX_BATCH_SIZE };
 export const SERVICE_FEE_ROLLBACK_METADATA_KEY = 'serviceFeeRollback';
 export const SERVICE_FEE_ROLLBACK_STALE_PENDING_MS = 10 * 60 * 1000;
 export const SERVICE_FEE_ROLLBACK_MAX_ATTEMPTS = 3;
+export const SERVICE_FEE_ROLLBACK_CONCURRENCY = 5;
 
 const LIST_LIMIT = 1_000;
 // Stripe rejections that repeat on every retry; retrying only wastes batch slots.
@@ -263,11 +265,10 @@ export async function executeServiceFeeRollbackBatch(params: {
     SERVICE_FEE_ROLLBACK_MAX_BATCH_SIZE
   );
   const candidates = await listServiceFeeRollbackCandidates(params.database, limit);
-  const results: ServiceFeeRollbackRowResult[] = [];
-  for (const candidate of candidates) {
-    results.push(await refundCandidate({ ...params, candidate }));
-  }
-  return results;
+  const limitConcurrency = pLimit(SERVICE_FEE_ROLLBACK_CONCURRENCY);
+  return Promise.all(
+    candidates.map(candidate => limitConcurrency(() => refundCandidate({ ...params, candidate })))
+  );
 }
 
 async function refundCandidate(params: {
@@ -651,88 +652,108 @@ export async function reconcileStaleServiceFeeRollbackClaims(params: {
     )
     .limit(SERVICE_FEE_ROLLBACK_MAX_BATCH_SIZE);
 
-  const results: ServiceFeeRollbackReconcileResult[] = [];
-  for (const row of stale) {
-    const base = {
-      assessmentKey: row.assessmentKey,
-      flow: row.flow,
-      kiloUserId: row.kiloUserId,
-      organizationId: row.organizationId,
-      currency: row.currency,
-    };
-    try {
-      const chargeId =
-        row.stripeChargeId ??
-        (await resolveChargeId(params.stripe, {
-          stripeChargeId: row.assessmentChargeId,
-          stripePaymentIntentId: row.stripePaymentIntentId,
-        }));
-      const refunds = chargeId ? await listAllChargeRefunds(params.stripe, chargeId) : [];
-      const ours = refunds.find(
-        refund =>
-          isLiveRefund(refund) &&
-          refund.metadata?.[SERVICE_FEE_ROLLBACK_METADATA_KEY] === row.assessmentKey
-      );
-      if (ours && !isCountedRefund(ours)) {
-        results.push({
-          ...base,
-          status: 'pending',
-          amountMinor: ours.amount,
-          stripeChargeId: chargeId,
-          stripeRefundId: ours.id,
-          reason: AWAITING_COMPLETION_REASON,
-        });
-        continue;
-      }
-      const next = ours
-        ? {
-            status: ServiceFeeRollbackRefundStatus.Succeeded,
-            amount_minor: ours.amount,
-            stripe_refund_id: ours.id,
-            reason: null,
-          }
-        : {
-            status: ServiceFeeRollbackRefundStatus.Failed,
-            amount_minor: 0,
-            stripe_refund_id: null,
-            reason: 'Reconciled: no rollback refund found on the charge',
-          };
-      const updated = await params.database
-        .update(service_fee_rollback_refunds)
-        .set({ ...next, stripe_charge_id: chargeId, updated_at: sql`now()` })
-        .where(
-          and(
-            eq(service_fee_rollback_refunds.assessment_key, row.assessmentKey),
-            eq(service_fee_rollback_refunds.status, ServiceFeeRollbackRefundStatus.Pending),
-            lt(service_fee_rollback_refunds.updated_at, staleBefore)
-          )
-        )
-        .returning({ assessmentKey: service_fee_rollback_refunds.assessment_key });
-      if (updated.length === 0) continue;
-      results.push({
+  const limitConcurrency = pLimit(SERVICE_FEE_ROLLBACK_CONCURRENCY);
+  const results = await Promise.all(
+    stale.map(row => limitConcurrency(() => reconcileStaleClaim({ ...params, row, staleBefore })))
+  );
+  return results.filter((result): result is ServiceFeeRollbackReconcileResult => result !== null);
+}
+
+type StaleClaimRow = {
+  assessmentKey: string;
+  stripeChargeId: string | null;
+  assessmentChargeId: string | null;
+  stripePaymentIntentId: string | null;
+  flow: StripeServiceFeeFlow;
+  kiloUserId: string | null;
+  organizationId: string | null;
+  currency: string;
+};
+
+async function reconcileStaleClaim(params: {
+  database: Db;
+  stripe: ServiceFeeRollbackStripeClient;
+  staleBefore: string;
+  row: StaleClaimRow;
+}): Promise<ServiceFeeRollbackReconcileResult | null> {
+  const { row } = params;
+  const base = {
+    assessmentKey: row.assessmentKey,
+    flow: row.flow,
+    kiloUserId: row.kiloUserId,
+    organizationId: row.organizationId,
+    currency: row.currency,
+  };
+  try {
+    const chargeId =
+      row.stripeChargeId ??
+      (await resolveChargeId(params.stripe, {
+        stripeChargeId: row.assessmentChargeId,
+        stripePaymentIntentId: row.stripePaymentIntentId,
+      }));
+    const refunds = chargeId ? await listAllChargeRefunds(params.stripe, chargeId) : [];
+    const ours = refunds.find(
+      refund =>
+        isLiveRefund(refund) &&
+        refund.metadata?.[SERVICE_FEE_ROLLBACK_METADATA_KEY] === row.assessmentKey
+    );
+    if (ours && !isCountedRefund(ours)) {
+      return {
         ...base,
-        status: ours ? 'succeeded' : 'failed',
-        amountMinor: next.amount_minor,
+        status: 'pending',
+        amountMinor: ours.amount,
         stripeChargeId: chargeId,
-        stripeRefundId: ours?.id ?? null,
-        reason: next.reason,
-      });
-    } catch (error) {
-      captureException(error, {
-        tags: { source: 'service_fee_rollback', stage: 'reconcile' },
-        extra: { assessmentKey: row.assessmentKey },
-      });
-      results.push({
-        ...base,
-        status: 'error',
-        amountMinor: 0,
-        stripeChargeId: row.stripeChargeId,
-        stripeRefundId: null,
-        reason: errorMessage(error),
-      });
+        stripeRefundId: ours.id,
+        reason: AWAITING_COMPLETION_REASON,
+      };
     }
+    const next = ours
+      ? {
+          status: ServiceFeeRollbackRefundStatus.Succeeded,
+          amount_minor: ours.amount,
+          stripe_refund_id: ours.id,
+          reason: null,
+        }
+      : {
+          status: ServiceFeeRollbackRefundStatus.Failed,
+          amount_minor: 0,
+          stripe_refund_id: null,
+          reason: 'Reconciled: no rollback refund found on the charge',
+        };
+    const updated = await params.database
+      .update(service_fee_rollback_refunds)
+      .set({ ...next, stripe_charge_id: chargeId, updated_at: sql`now()` })
+      .where(
+        and(
+          eq(service_fee_rollback_refunds.assessment_key, row.assessmentKey),
+          eq(service_fee_rollback_refunds.status, ServiceFeeRollbackRefundStatus.Pending),
+          lt(service_fee_rollback_refunds.updated_at, params.staleBefore)
+        )
+      )
+      .returning({ assessmentKey: service_fee_rollback_refunds.assessment_key });
+    if (updated.length === 0) return null;
+    return {
+      ...base,
+      status: ours ? 'succeeded' : 'failed',
+      amountMinor: next.amount_minor,
+      stripeChargeId: chargeId,
+      stripeRefundId: ours?.id ?? null,
+      reason: next.reason,
+    };
+  } catch (error) {
+    captureException(error, {
+      tags: { source: 'service_fee_rollback', stage: 'reconcile' },
+      extra: { assessmentKey: row.assessmentKey },
+    });
+    return {
+      ...base,
+      status: 'error',
+      amountMinor: 0,
+      stripeChargeId: row.stripeChargeId,
+      stripeRefundId: null,
+      reason: errorMessage(error),
+    };
   }
-  return results;
 }
 
 /**

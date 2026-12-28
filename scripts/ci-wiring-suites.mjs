@@ -47,6 +47,7 @@ export const wiringSuites = [
   'scripts/ci/verify-kwf-verified-pr.test.mjs',
   'scripts/ci/match-path-filters.test.mjs',
   'scripts/ci/cloud-agent-plan.test.mjs',
+  'scripts/ci/full-inventory.test.mjs',
   'scripts/pnpm-store-node-cache.test.mjs',
   'scripts/ci/check-cache-key.test.mjs',
   'scripts/ci/check-uts-migrations-needed.test.mjs',

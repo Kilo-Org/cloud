@@ -23,8 +23,10 @@ set -euo pipefail
 script_dir=$(cd "$(dirname "$0")" && pwd)
 excludes=()
 includes=()
+all_workspaces=false
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --all) all_workspaces=true; shift ;;
     --exclude|--include)
       if [[ $# -lt 2 ]]; then
         echo "Error: $1 requires a value" >&2; exit 1
@@ -86,7 +88,7 @@ fi
 # detector runs below. A local run supplies nothing here, and an unreadable
 # document fails the same check.
 selection=""
-if [ -n "${AFFECTED:-}" ] \
+if [ "$all_workspaces" != "true" ] && [ -n "${AFFECTED:-}" ] \
     && [ "$(jq -r --arg base "$base" 'if (.dirs | type) == "array" and ((.base // "") == $base) then 1 else 0 end' <<< "$AFFECTED" 2>/dev/null)" = "1" ]; then
   selection="$AFFECTED"
   echo "selection: reusing the affected-workspace document for ${base:-no base revision}" >&2
@@ -95,11 +97,16 @@ fi
 # One selection pass unless one was supplied. The detector answers with every
 # workspace when no base is available, which is the selection the script used
 # before.
-if [ -z "$selection" ]; then
+if [ "$all_workspaces" != "true" ] && [ -z "$selection" ]; then
   selection=$(node scripts/affected-workspaces.mjs "$base") || selection=""
 fi
 
-if [ -n "$selection" ]; then
+if [ "$all_workspaces" = "true" ]; then
+  candidate_dirs=$(DETECTOR="$script_dir/affected-workspaces.mjs" node --input-type=module -e "
+    const { workspaceDirs } = await import(process.env.DETECTOR);
+    for (const dir of workspaceDirs()) console.log(dir);
+  ")
+elif [ -n "$selection" ]; then
   candidate_dirs=$(jq -r '.dirs[]' <<< "$selection")
 else
   # Standalone path for a local run without detector output, for example when

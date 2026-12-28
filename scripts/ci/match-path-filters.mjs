@@ -132,7 +132,7 @@ export const WEB_SOURCE_GUARD_TESTS = [
   'packages/web-shared/src/lib/auth/openai/config.test.ts',
 ];
 const MAX_RELATED_FILES = 30;
-const FULL_WEB_SHARDS = Array.from({ length: 36 }, (_, index) => index + 1);
+export const FULL_WEB_SHARDS = Array.from({ length: 36 }, (_, index) => index + 1);
 
 // Workspaces proven disjoint from Jest `web-test` (apps/web/src, packages/web-shared/src,
 // apps/ai-gateway/src). Enforced against the live workspace + relativeReferences graph
@@ -274,7 +274,7 @@ export function webTestFromTestOnly(affected) {
 // selection files outside `uts`), and on a push to main it also runs
 // whenever `uts` matched, keeping its pre-filter behaviour as a post-merge
 // safety net. Row order matches the static matrix this replaced.
-const utsPostgresSuites = ({ uts, gate, eventName }) =>
+export const utsPostgresSuites = ({ uts, gate, eventName }) =>
   JSON.stringify([
     ...(uts
       ? ['identity-store-1', 'identity-store-2', 'identity-store-3', 'identity-store-4']
@@ -287,10 +287,22 @@ export function evaluateFilters({
   changedFiles,
   baseValid,
   mainReused = false,
+  full = false,
   eventName = '',
   filters = loadFilters(),
 }) {
   const outputs = {};
+  if (full) {
+    for (const name of Object.keys(filters)) outputs[name] = 'true';
+    outputs.uts_postgres_suites = utsPostgresSuites({ uts: true, gate: true, eventName });
+    outputs.manifests = 'true';
+    outputs.web_test_mode = 'full';
+    outputs.web_test_shards = JSON.stringify(FULL_WEB_SHARDS);
+    outputs.web_test_files = '[]';
+    outputs.cloud_agent_next_targeted_parts = '[]';
+    outputs.cloud_agent_next_targeted_files = '[]';
+    return outputs;
+  }
   if (mainReused) {
     for (const name of Object.keys(filters)) outputs[name] = 'false';
     outputs.uts_postgres_suites = '[]';

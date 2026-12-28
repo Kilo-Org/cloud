@@ -1820,6 +1820,26 @@ function detect(base, worktree, omitReaderEdges = []) {
   );
 }
 
+export function fullSelection({ base = '', baseValid = true, items = workspaces() } = {}) {
+  const dirs = items.map(item => item.dir).sort();
+  const nameOf = new Map(items.map(item => [item.dir, item.name]));
+  return {
+    base,
+    base_valid: baseValid,
+    full: true,
+    reasons: ['explicit-full'],
+    full_checks: ['lint', 'typecheck'],
+    dirs,
+    deploy_dirs: dirs,
+    packages: dirs.map(dir => nameOf.get(dir)).sort(),
+    test_only_dirs: [],
+    test_only_packages: [],
+    test_only_files: [],
+    own_test_only_dirs: [],
+    config_test_dirs: [],
+  };
+}
+
 // Print the CI matrix groups for the selection JSON on standard input.
 function printGroups() {
   console.log(JSON.stringify(selectGroups(JSON.parse(readFileSync(0, 'utf8')))));

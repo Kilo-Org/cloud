@@ -54,6 +54,89 @@ export function narrowGithubAppTokenGrant(
   return { repositories, permissions };
 }
 
+/** One grant with its repositories pre-lowercased, built once per workload and sweep. */
+export type PreparedGithubAppTokenGrant = {
+  readonly grant: GithubAppTokenGrant;
+  readonly repositories: ReadonlySet<string>;
+};
+
+/** Grants grouped by installation, with repository lookup sets built once. */
+export type PreparedGithubAppTokenGrants = ReadonlyMap<
+  string,
+  readonly PreparedGithubAppTokenGrant[]
+>;
+
+/** Builds the per-workload grant grouping used by the revocation sweep. */
+export function prepareGithubAppTokenGrants(
+  grants: readonly GithubAppTokenGrant[]
+): PreparedGithubAppTokenGrants {
+  const byInstallation = new Map<string, PreparedGithubAppTokenGrant[]>();
+  for (const grant of grants) {
+    const repositories = new Set<string>();
+    for (const name of grant.repositories) repositories.add(name.toLowerCase());
+    const prepared: PreparedGithubAppTokenGrant = { grant, repositories };
+    const existing = byInstallation.get(grant.installation);
+    if (existing === undefined) byInstallation.set(grant.installation, [prepared]);
+    else existing.push(prepared);
+  }
+  return byInstallation;
+}
+
+function preparedGithubAppTokenGrantCovers(
+  prepared: PreparedGithubAppTokenGrant,
+  repositories: readonly string[],
+  permissions: Readonly<Record<string, GithubAppPermissionLevel>>,
+  allowImplicitMetadataRead: boolean
+): boolean {
+  for (const name of repositories) {
+    if (!prepared.repositories.has(name.toLowerCase())) return false;
+  }
+  let permissionCount = 0;
+  for (const name in permissions) {
+    if (!Object.prototype.hasOwnProperty.call(permissions, name)) continue;
+    const level = permissions[name];
+    if (
+      level === undefined ||
+      !isGithubAppPermissionAllowed(
+        prepared.grant.permissions,
+        name,
+        level,
+        allowImplicitMetadataRead
+      )
+    ) {
+      return false;
+    }
+    permissionCount += 1;
+  }
+  if (permissionCount === 0) return false;
+  return (
+    repositories.length > 0 ||
+    (allowImplicitMetadataRead && isOrganizationOnlyGithubAppPermissions(permissions))
+  );
+}
+
+/**
+ * Sweep coverage check with the same semantics as `selectGithubAppTokenGrant(..., true)`:
+ * repositories compare case-insensitively, `metadata:read` is implicit only during revocation,
+ * org-only empty repository sets stay covered, empty permissions deny, and grants never union.
+ */
+export function isGithubAppTokenGrantCovered(
+  grants: readonly PreparedGithubAppTokenGrant[] | undefined,
+  repositories: readonly string[],
+  permissions: Readonly<Record<string, GithubAppPermissionLevel>>,
+  allowImplicitMetadataRead = true
+): boolean {
+  if (grants === undefined || grants.length === 0) return false;
+  for (const grant of grants) {
+    if (
+      preparedGithubAppTokenGrantCovers(grant, repositories, permissions, allowImplicitMetadataRead)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /** Multi-entry policies bind to one grant and require explicit repositories; never a union. */
 export function selectGithubAppTokenGrant(
   grants: readonly GithubAppTokenGrant[],

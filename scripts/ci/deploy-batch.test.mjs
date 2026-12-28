@@ -152,6 +152,27 @@ test('history gaps retry instead of admitting', () => {
   }
 });
 
+test('a cyclic graph and an absent baseline block instead of throwing or admitting', () => {
+  const cyclic = decideBatch(
+    input({
+      candidateSha: sha(1),
+      verifiedBaselineSha: sha(3),
+      commits: [
+        { sha: sha(1), parents: [sha(2)] },
+        { sha: sha(2), parents: [sha(1)] },
+        { sha: sha(3), parents: [] },
+      ],
+    })
+  );
+  assert.equal(cyclic.state, 'blocked');
+  assert.equal(cyclic.reason, 'invalid-graph');
+  const absent = decideBatch(
+    input({ verifiedBaselineSha: sha(99), baselineState: 'expired' })
+  );
+  assert.equal(absent.state, 'blocked');
+  assert.equal(absent.reason, 'baseline-not-in-graph');
+});
+
 test('invalid input blocks with bounded problems', () => {
   const decision = decideBatch({ candidateSha: 'not-a-sha' });
   assert.equal(decision.state, 'blocked');

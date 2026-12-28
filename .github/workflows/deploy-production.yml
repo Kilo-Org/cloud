@@ -25,6 +25,9 @@ jobs:
   # Scheduled coalesced deploys (unless paused via vars.DEPLOY_RECONCILER_PAUSED)
   # and manual dispatches look up the latest CI-green canonical main push.
   check-changes:
+    permissions:
+      actions: read
+      contents: read
     # Guard: privileged workflow — only the canonical repo may run it.
     if: >-
       github.repository == 'Kilo-Org/cloud' &&
@@ -200,6 +203,7 @@ jobs:
       vars.ENV_SYNC_VERCEL_OIDC_POLICY_ID != '' &&
       (needs.decide-apps.outputs.app != 'false' || needs.decide-apps.outputs.ai_gateway != 'false')
     permissions:
+      actions: read
       contents: read
       id-token: write
     uses: ./.github/workflows/reconcile-env-vars.yml
@@ -231,6 +235,7 @@ jobs:
       needs.decide-apps.outputs.app != 'false' &&
       (needs.sync-vercel-env.result == 'success' || needs.sync-vercel-env.result == 'skipped')
     permissions:
+      actions: read
       contents: read
       id-token: write
     uses: ./.github/workflows/stage-vercel-deployment.yml
@@ -252,6 +257,7 @@ jobs:
       needs.decide-apps.outputs.ai_gateway != 'false' &&
       (needs.sync-vercel-env.result == 'success' || needs.sync-vercel-env.result == 'skipped')
     permissions:
+      actions: read
       contents: read
       id-token: write
     uses: ./.github/workflows/stage-vercel-deployment.yml
@@ -280,6 +286,7 @@ jobs:
         )
       }}
     permissions:
+      actions: read
       contents: read
       id-token: write
     uses: ./.github/workflows/promote-vercel-deployment.yml
@@ -308,6 +315,7 @@ jobs:
         needs.vercel-cli.result == 'success'
       }}
     permissions:
+      actions: read
       contents: read
       id-token: write
     uses: ./.github/workflows/promote-vercel-deployment.yml
@@ -436,6 +444,7 @@ jobs:
       needs.check-changes.outputs.github_egress_changed == 'true'
     # Ceiling for the reusable workflow's deploy job (AWS OIDC role assumption).
     permissions:
+      actions: read
       contents: read
       id-token: write
     uses: ./.github/workflows/deploy-github-egress.yml
@@ -489,6 +498,7 @@ jobs:
     # exceed the caller). The release job's tag and open-pr steps mint scoped
     # Kilo Maintainer App tokens from STS, so id-token must be granted here too.
     permissions:
+      actions: read
       contents: write
       pull-requests: write
       issues: write
@@ -538,10 +548,10 @@ jobs:
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 5
     permissions:
+      contents: read
+      actions: read
       deployments: write
     steps:
-      # Exact-case classification: GitHub expression comparisons are
-      # case-insensitive, so the raw variable value is classified in shell.
       - name: Classify deploy gate mode
         id: deploy_gate_mode
         shell: bash
@@ -553,10 +563,6 @@ jobs:
             enforce|hold) echo "gate=on" >> "$GITHUB_OUTPUT" ;;
             *) echo "::error::CI_DEPLOY_GATE must be empty, off, shadow, enforce or hold" >&2; exit 1 ;;
           esac
-
-      # Outside the legacy deploy-gate modes (off, absent or shadow) a release
-      # is recorded only while its SHA is still admitted, so a held or partial
-      # release is never recorded as complete.
       - name: Checkout trusted deploy gate reader
         if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
         uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
@@ -573,6 +579,7 @@ jobs:
         if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
         uses: ./.deploy-gate-trusted/.github/actions/require-deploy-gate # zizmor: ignore[self-repository]
         with:
+          checkout-path: .deploy-gate-trusted
           mode: ${{ vars.CI_DEPLOY_GATE }}
           sha: ${{ needs.check-changes.outputs.target_sha }}
 
@@ -596,6 +603,7 @@ jobs:
       github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main' &&
       vars.BYOC_PROXY_RELEASE_ENABLED == 'true'
     permissions:
+      actions: read
       contents: read
       id-token: write
     uses: ./.github/workflows/byoc-proxy-release.yml

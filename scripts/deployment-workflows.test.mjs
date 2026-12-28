@@ -1484,6 +1484,13 @@ test('nested checkout replay retries only evidence errors and restores a clean r
         .map(line => JSON.parse(line));
       return { result, calls };
     };
+    for (const job of [workflow('cloud-agent-runtime-publish').jobs['publish-sts'], workflow('deploy-cloud-agent-next').jobs.deploy]) {
+      const [pair] = gatePairs(job);
+      assert.ok(pair.requireIndex < job.steps.findIndex(step => step.uses?.includes('/checkout@') && !step.with?.path));
+      const { result } = execute('0', {}, 'enforce', pair.require.with['checkout-path']);
+      assert.equal(result.status, 0, result.stderr);
+      verifyRuntimeSourceCheckout(source, cwd);
+    }
     for (const [verdicts, expected, mode] of [
       ['0', 0, 'enforce'],
       ['1', 1, 'hold'],
@@ -1602,6 +1609,108 @@ function stepIndex(job, name) {
   return (job.steps ?? []).findIndex(step => step.name === name);
 }
 
+const exemptions = {
+  'check-vercel-firewall-rules/verify': 'Read-only firewall comparison',
+  'ci/vercel-firewall-rules': 'Read-only firewall comparison',
+  'ci/uts-migrations': 'Automatic migrations are part of CI itself, before the verdict',
+  'decide-vercel-apps/verify': 'Reads deployment metadata only',
+  'deploy-ai-gateway-secure-proxy/sync-vercel-env': 'Delegates admission to reconcile-env-vars.yml',
+  'deploy-ai-gateway-secure-proxy/stage-secure-proxy': 'Delegates admission to stage-vercel-deployment.yml',
+  'deploy-ai-gateway-secure-proxy/promote-secure-proxy': 'Delegates admission to promote-vercel-deployment.yml',
+  'deploy-production/decide-apps': 'Reads deployment metadata only',
+  'deploy-production/firewall-gate': 'Read-only firewall comparison',
+  'deploy-production/sync-vercel-env': 'Delegates admission to reconcile-env-vars.yml',
+  'deploy-production/stage-app': 'Delegates admission to stage-vercel-deployment.yml',
+  'deploy-production/stage-ai-gateway': 'Delegates admission to stage-vercel-deployment.yml',
+  'deploy-production/promote-app': 'Delegates admission to promote-vercel-deployment.yml',
+  'deploy-production/promote-ai-gateway': 'Delegates admission to promote-vercel-deployment.yml',
+  'deploy-production/detect-workers': 'Delegates admission to deploy-workers.yml',
+  'deploy-production/deploy-github-egress': 'Delegates admission to deploy-github-egress.yml',
+  'deploy-production/deploy-workers': 'Delegates admission to deploy-workers.yml',
+  'deploy-production/kilo-mcp-release': 'Delegates admission to kilo-mcp-release.yml',
+  'deploy-production/byoc-proxy-release': 'Delegates admission to byoc-proxy-release.yml',
+  'deploy-workers/deploy-pinned-version': 'Operator recovery selects an existing Worker version',
+  'deploy-workers/upload-cloud-agent-sentry': 'Delegates admission to cloud-agent-sentry-sourcemaps.yml',
+  'deploy-workers/deploy-cloud-agent-after-dependencies-sts': 'Delegates admission to deploy-cloud-agent-next.yml',
+  'deploy-workers/deploy-sts-first-sts': 'Delegates admission to deploy-sts.yml',
+  'deploy-workers/deploy-uts-sts': 'Delegates admission to deploy-uts.yml',
+  'deploy-workers/deploy-uts-feed-after-uts-sts': 'Delegates admission to deploy-uts-feed.yml',
+  'deploy-workers/deploy-audit-relay-sts': 'Delegates admission to deploy-audit-relay.yml',
+  'deploy-workers/deploy-internal-read-proxy-sts': 'Delegates admission to deploy-internal-read-proxy.yml',
+  'deploy-workers/deploy-cloud-agent-next-sts': 'Delegates admission to deploy-cloud-agent-next.yml',
+  'explorer-ios-release/probe': 'Simulator artifact for a test tool, not a store release',
+  'explorer-ios-release/upload': 'Simulator artifact for a test tool, not a store release',
+  'extension-store-release/bump-version': 'Post-release branch, PR or annotation only',
+  'extension-store-release/open-pr': 'Post-release branch, PR or annotation only',
+  'extension-store-release/annotate-release': 'Post-release branch, PR or annotation only',
+  'infra-apply/drift': 'Read-only drift detection',
+  'infra-self-serve-apply/plan': 'Produces a plan only',
+  'kilo-app-changelog-history/rewrite': 'Changelog PR only',
+  'kilo-app-changelog-history/open-pr': 'Changelog PR only',
+  'kilo-app-release/changelog': 'Post-release changelog, PR or annotation only',
+  'kilo-app-release/open-pr': 'Post-release changelog, PR or annotation only',
+  'kilo-app-release/publish-kwf-e2e-apk': 'Test automation APK, not store distribution',
+  'kilo-app-release/annotate-release': 'Post-release changelog, PR or annotation only',
+  'kilo-mcp-catalog-publish/commit-catalog': 'Updates PR branches only',
+  'kilo-mcp-catalog/catalog-merge': 'Checks regenerated files; index writes run separately',
+  'kilo-mcp-release/open-pr': 'Changelog PR only',
+  'meta-janitor-approve/approve': 'Repository review automation only',
+  'prod-operator-script/run-read-only': 'Operator diagnostics and incident response; no source deployment',
+  'prod-operator-script/run-write': 'Operator diagnostics and incident response; no source deployment',
+  'prod-operator-script/run-http-read': 'Operator diagnostics and incident response; no source deployment',
+  'prod-operator-script/run-http-write': 'Operator diagnostics and incident response; no source deployment',
+  'publish-ci-pnpm-seed/publish': 'CI dependency cache only',
+  'redeploy-web/stage-app': 'Delegates admission to stage-vercel-deployment.yml',
+  'redeploy-web/promote-app': 'Delegates admission to promote-vercel-deployment.yml',
+  'sbom/source-sbom': 'Signs a source inventory only',
+  'sync-env-vars/sync-github': 'Administrative variable sync or drift plan; no Vercel apply',
+  'sync-env-vars/sync-eas': 'Administrative variable sync or drift plan; no Vercel apply',
+  'sync-env-vars/drift-vercel': 'Administrative variable sync or drift plan; no Vercel apply',
+  'worker-version-deploy/deploy': 'Operator recovery selects an existing Worker version',
+  'worker-version-deploy/deploy-uts': 'Operator recovery selects an existing Worker version',
+  'worker-version-deploy/deploy-uts-feed': 'Operator recovery selects an existing Worker version',
+  'worker-version-deploy/deploy-audit-relay': 'Operator recovery selects an existing Worker version',
+  'worker-version-deploy/deploy-internal-read-proxy': 'Operator recovery selects an existing Worker version',
+  'worker-version-deploy/deploy-cloud-agent-next': 'Operator recovery selects an existing Worker version',
+  'worker-version-deploy/deploy-sts': 'Operator recovery selects an existing Worker version',
+};
+
+test('every privileged workflow job admits its source or has a current exemption', () => {
+  const dir = new URL('../.github/workflows/', import.meta.url);
+  const workflows = new Map(readdirSync(dir).map(file => [file, load(readFileSync(new URL(file, dir), 'utf8'))]));
+  const unused = new Set(Object.keys(exemptions));
+  const mutation = /\b(?:wrangler\s+deploy|vercel\s+(?:deploy|promote)|(?:terraform|tofu)\s+apply|eas\s+submit|docker\s+push|npm\s+publish)\b/i;
+  for (const [file, doc] of workflows) {
+    for (const [name, job] of Object.entries(doc.jobs)) {
+      const key = file.replace(/\.ya?ml$/, '') + '/' + name;
+      const permissions = job.permissions ?? doc.permissions;
+      const pairs = gatePairs(job);
+      const called = workflows.get(job.uses?.replace(/^\.\/.github\/workflows\//, ''));
+      if (pairs.length || Object.values(called?.jobs ?? {}).some(child => gatePairs(child).length)) {
+        assert.equal(job.permissions?.actions, 'read', key);
+        assert.ok(['read', 'write'].includes(job.permissions?.contents), key);
+      }
+      if (pairs.length) {
+        assert.ok(assertClassifier(job, key) < pairs[0].checkoutIndex, key);
+        if (key !== 'deploy-workers/admit-manual') {
+          const before = job.steps.slice(0, pairs[0].checkoutIndex);
+          for (const step of before) {
+            assert.ok(['Classify deploy gate mode', 'Verify main branch', 'Authorize pinned deployment operator', 'Authorize manual deployment operator', "Find this attempt's map handoff", 'Validate source_sha input format'].includes(step.name), key + ': ' + step.name);
+          }
+          for (const pair of pairs) assert.equal(pair.require.with['checkout-path'], pair.checkout.with.path, key);
+        }
+        continue;
+      }
+      if (permissions === 'write-all' || ['id-token','contents','deployments','packages'].some(scope => permissions?.[scope] === 'write') || /prod/i.test(job.environment?.name ?? job.environment ?? '') || job.steps?.some(step => mutation.test(step.run))) {
+        assert.ok(exemptions[key]?.trim(), key);
+        if (exemptions[key].startsWith('Delegates')) assert.ok(Object.values(called.jobs).some(child => gatePairs(child).length), key);
+        unused.delete(key);
+      }
+    }
+  }
+  assert.deepEqual([...unused], []);
+});
+
 test('remaining consumers admit the deployed SHA before their first credential mint or mutation', () => {
   const rows = [
     // [workflow, job, admitted SHA, first mint/mutation step, extra if conjunct]
@@ -1624,7 +1733,7 @@ test('remaining consumers admit the deployed SHA before their first credential m
     [
       'deploy-github-egress',
       'build',
-      '${{ steps.resolve.outputs.sha }}',
+      '${{ inputs.source_sha || github.sha }}',
       'Build and verify GitHub egress bundle',
       '',
     ],
@@ -1654,7 +1763,7 @@ test('remaining consumers admit the deployed SHA before their first credential m
       'reconcile',
       '${{ inputs.source_sha || github.sha }}',
       'Mint GitHub App token (actions_variables) via STS',
-      " && inputs.mode == 'apply' && steps.targets.outputs.has_targets == 'true'",
+      " && inputs.mode == 'apply' && inputs.kind == 'vercel'",
     ],
     [
       'cloud-agent-sentry-sourcemaps',
@@ -1709,13 +1818,11 @@ test('remaining consumers admit the deployed SHA before their first credential m
       'Mint 15-minute Cloudflare token from STS',
       '',
     ],
-    [
-      'explorer-ios-release',
-      'upload',
-      '${{ github.sha }}',
-      'Require existing scoped upload identity',
-      '',
-    ],
+    ['byoc-proxy-release', 'release', '${{ inputs.source_sha }}', null, " && needs.build.result == 'success'"],
+    ['kilo-mcp-release', 'publish', '${{ inputs.source_sha }}', null, ""],
+    ['kilo-app-release', 'check-changes', '${{ github.sha }}', null, ""],
+    ['kilo-mcp-catalog', 'catalog-index-sts', '${{ github.sha }}', null, ""],
+    ['uts-production-migrations', 'migrate', '${{ github.sha }}', null, " && github.event_name == 'workflow_dispatch' && inputs.mode == 'apply'"],
     [
       'deploy-production',
       'record-deployment',
@@ -1798,7 +1905,7 @@ test('remaining consumers admit the deployed SHA before their first credential m
     '${{ needs.build.outputs.resolved_sha }}'
   );
   const runtime = workflow('cloud-agent-runtime-publish').jobs['publish-sts'];
-  assert.equal(runtime.steps[0].with.ref, '${{ needs.admit.outputs.source_sha }}');
+  assert.equal(runtime.steps.find(step => step.uses?.includes('/checkout@') && !step.with?.path).with.ref, '${{ needs.admit.outputs.source_sha }}');
   const proxyBuild = workflow('byoc-proxy-release').jobs.build;
   const proxyCheckout = proxyBuild.steps.findIndex(
     step => step.with?.ref === '${{ inputs.source_sha }}'
@@ -1856,22 +1963,19 @@ test('promotion re-admits the staged source at promotion time (red-after-staging
     stageDoc.on.workflow_call.outputs.source_sha.value,
     '${{ jobs.stage.outputs.source_sha }}'
   );
-  assert.equal(stageDoc.jobs.stage.outputs.source_sha, '${{ steps.source.outputs.sha }}');
-  assert.equal(
-    stageDoc.jobs.stage.steps[stepIndex(stageDoc.jobs.stage, 'Resolve the source SHA')].env
-      .SOURCE_SHA,
-    gatePairs(stageDoc.jobs.stage)[0].require.with.sha
-  );
+  assert.equal(stageDoc.jobs.stage.outputs.source_sha, '${{ steps.deploy.outputs.sha }}');
+  const deploy = stageDoc.jobs.stage.steps.find(step => step.id === 'deploy');
+  assert.ok(deploy.run.includes('echo "sha=$SOURCE_SHA" >> "$GITHUB_OUTPUT"'));
+  assert.equal(stepIndex(stageDoc.jobs.stage, 'Resolve the source SHA'), -1);
   // Manual funnels: no credential job starts before the verify-main gate.
   assert.ok([redeploy.jobs['stage-app'].needs].flat().includes('verify-main'));
   assert.ok([secureProxy.jobs['sync-vercel-env'].needs].flat().includes('verify-main'));
   assert.ok([secureProxy.jobs['stage-secure-proxy'].needs].flat().includes('verify-main'));
 });
 
-test('pinned Worker recovery requires an admitted operator SHA outside legacy modes and stays a no-op in them', () => {
-  assert.equal(pinnedWorker.on.workflow_dispatch.inputs.source_sha.default, '');
-  const admit = pinnedWorker.jobs['admit-recovery'];
-  assertGatePair(gatePairs(admit)[0], { sha: '${{ inputs.source_sha }}' });
+test('pinned Worker recovery is independent of main health', () => {
+  assert.equal(pinnedWorker.jobs['admit-recovery'], undefined);
+  assert.equal(pinnedWorker.on.workflow_dispatch.inputs.source_sha, undefined);
   for (const jobName of [
     'deploy',
     'deploy-uts',
@@ -1881,7 +1985,7 @@ test('pinned Worker recovery requires an admitted operator SHA outside legacy mo
     'deploy-cloud-agent-next',
     'deploy-sts',
   ]) {
-    assert.ok([pinnedWorker.jobs[jobName].needs].flat().includes('admit-recovery'), jobName);
+    assert.equal(pinnedWorker.jobs[jobName].needs, undefined, jobName);
   }
   // The dedicated callees exempt the pin itself: their gate requires no pin.
   const uts = workflow('deploy-uts').jobs.deploy;
@@ -1918,13 +2022,14 @@ test('app release re-admits before the marker, submissions and tag; infra plan p
   const reconcileExpr = gatePairs(
     workflow('reconcile-env-vars').jobs.reconcile
   )[0].require.if.replace(/^\$\{\{|\}\}$/g, '');
-  const recCtx = mode => ({
+  const recCtx = (mode, kind = 'vercel') => ({
     steps: {
       deploy_gate_mode: { outputs: { gate: 'on' } },
       targets: { outputs: { has_targets: 'true' } },
     },
-    inputs: { mode },
+    inputs: { mode, kind },
   });
+  for (const kind of ['github-repo', 'eas']) assert.equal(evaluateExpression(reconcileExpr, recCtx('apply', kind)), false);
   assert.equal(evaluateExpression(reconcileExpr, recCtx('apply')), true);
   assert.equal(evaluateExpression(reconcileExpr, recCtx('check')), false);
 });
@@ -1952,7 +2057,8 @@ test('legacy differential: every remaining-consumer gate step is skipped in lega
     'extension-store-release',
     'infra-apply',
     'infra-self-serve-apply',
-    'explorer-ios-release',
+    'uts-production-migrations',
+    'kilo-mcp-catalog',
     'deploy-production',
     'reconcile-env-vars',
     'cloud-agent-sentry-sourcemaps',
@@ -1990,7 +2096,8 @@ test('legacy differential: every remaining-consumer gate step is skipped in lega
             const context = expr.includes('vars.CI_DEPLOY_GATE')
               ? {
                   vars: { CI_DEPLOY_GATE: value },
-                  inputs: { pinned_version_id: '', mode: 'apply' },
+                  inputs: { pinned_version_id: '', mode: 'apply', kind: 'vercel' },
+                  needs: { build: { result: 'success' } }, github: { event_name: 'workflow_dispatch' },
                 }
               : {
                   steps: {
@@ -1998,7 +2105,8 @@ test('legacy differential: every remaining-consumer gate step is skipped in lega
                     targets: { outputs: { has_targets: 'true' } },
                     handoff: { outputs: { artifact_id: '1' } },
                   },
-                  inputs: { pinned_version_id: '', mode: 'apply' },
+                  inputs: { pinned_version_id: '', mode: 'apply', kind: 'vercel' },
+                  needs: { build: { result: 'success' } }, github: { event_name: 'workflow_dispatch' },
                 };
             assert.equal(
               evaluateExpression(expr, context),
@@ -2014,7 +2122,7 @@ test('legacy differential: every remaining-consumer gate step is skipped in lega
   // 2 steps per pair x 5 reachable mode values; covers every pair this slice
   // added plus the pairs the admission slice added to deploy-production and
   // deploy-workers (either interface form).
-  assert.ok(evaluated >= 320, `evaluated ${evaluated} legacy-differential cases`);
+  assert.ok(evaluated === 420, `evaluated ${evaluated} legacy-differential cases`);
 });
 
 test('web promotion waits for a completed or deliberately skipped gateway rollout', () => {

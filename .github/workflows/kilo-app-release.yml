@@ -40,6 +40,37 @@ jobs:
       version: ${{ steps.check.outputs.version }}
       notes: ${{ steps.notes.outputs.notes }}
     steps:
+      - name: Classify deploy gate mode
+        id: deploy_gate_mode
+        shell: bash
+        env:
+          CI_DEPLOY_GATE: ${{ vars.CI_DEPLOY_GATE }}
+        run: |
+          case "$CI_DEPLOY_GATE" in
+            ''|off|shadow) echo "gate=legacy" >> "$GITHUB_OUTPUT" ;;
+            enforce|hold) echo "gate=on" >> "$GITHUB_OUTPUT" ;;
+            *) echo "::error::CI_DEPLOY_GATE must be empty, off, shadow, enforce or hold" >&2; exit 1 ;;
+          esac
+      - name: Checkout trusted deploy gate reader
+        if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          ref: ${{ github.sha }}
+          path: .deploy-gate-trusted
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+
+      - name: Require deploy gate admission
+        if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
+        uses: ./.deploy-gate-trusted/.github/actions/require-deploy-gate # zizmor: ignore[self-repository]
+        with:
+          checkout-path: .deploy-gate-trusted
+          mode: ${{ vars.CI_DEPLOY_GATE }}
+          sha: ${{ github.sha }}
+
       - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
         env:
           BLACKSMITH_VM_ID: ''
@@ -444,25 +475,10 @@ jobs:
       name: release-expo-preflight
       deployment: false
     permissions:
+      actions: read
       contents: read
       id-token: write
     steps:
-      - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
-        env:
-          BLACKSMITH_VM_ID: ''
-        with:
-          lfs: true
-
-      - name: Setup Node
-        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
-        with:
-          node-version-file: '.nvmrc'
-
-      # Before the installed closure reaches the runner: every step ahead of the
-      # read is trusted. The action fails the job on any error, so there is no
-      # fallback.
-      # Exact-case classification: GitHub expression comparisons are
-      # case-insensitive, so the raw variable value is classified in shell.
       - name: Classify deploy gate mode
         id: deploy_gate_mode
         shell: bash
@@ -474,10 +490,6 @@ jobs:
             enforce|hold) echo "gate=on" >> "$GITHUB_OUTPUT" ;;
             *) echo "::error::CI_DEPLOY_GATE must be empty, off, shadow, enforce or hold" >&2; exit 1 ;;
           esac
-      # Outside the legacy deploy-gate modes (off, absent or shadow) the release
-      # SHA (the dispatch/schedule SHA every checkout in this workflow uses)
-      # must be admitted before the first credential read. Reuse of a first
-      # mobile shard result is not production authority in those modes.
       - name: Checkout trusted deploy gate reader
         if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
         uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
@@ -494,9 +506,24 @@ jobs:
         if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
         uses: ./.deploy-gate-trusted/.github/actions/require-deploy-gate # zizmor: ignore[self-repository]
         with:
+          checkout-path: .deploy-gate-trusted
           mode: ${{ vars.CI_DEPLOY_GATE }}
           sha: ${{ github.sha }}
 
+      - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          lfs: true
+
+      - name: Setup Node
+        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version-file: '.nvmrc'
+
+      # Before the installed closure reaches the runner: every step ahead of the
+      # read is trusted. The action fails the job on any error, so there is no
+      # fallback.
       - name: Read EXPO_TOKEN from STS
         id: sts
         uses: ./.github/actions/sts-bundle
@@ -568,6 +595,7 @@ jobs:
     # and the scoped GitHub App installation-token mints.
     environment: release
     permissions:
+      actions: read
       contents: write
       id-token: write
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
@@ -577,22 +605,6 @@ jobs:
       android_build: ${{ steps.identity.outputs.android_build }}
       e2e_aab_artifact: ${{ steps.kwf-e2e-aab.outputs.artifact-id != '' && format('mobile-android-aab-{0}', github.run_attempt) || '' }}
     steps:
-      - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
-        env:
-          BLACKSMITH_VM_ID: ''
-        with:
-          lfs: true
-
-      - name: Setup Node
-        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
-        with:
-          node-version-file: '.nvmrc'
-
-      # Before the installed closure reaches the runner: every step ahead of the
-      # read is trusted. The action fails the job on any error, so there is no
-      # fallback.
-      # Exact-case classification: GitHub expression comparisons are
-      # case-insensitive, so the raw variable value is classified in shell.
       - name: Classify deploy gate mode
         id: deploy_gate_mode
         shell: bash
@@ -604,8 +616,6 @@ jobs:
             enforce|hold) echo "gate=on" >> "$GITHUB_OUTPUT" ;;
             *) echo "::error::CI_DEPLOY_GATE must be empty, off, shadow, enforce or hold" >&2; exit 1 ;;
           esac
-      # Re-admitted in the submitting job itself, before its first credential
-      # read, outside the legacy deploy-gate modes (off, absent or shadow).
       - name: Checkout trusted deploy gate reader
         if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
         uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
@@ -622,9 +632,24 @@ jobs:
         if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
         uses: ./.deploy-gate-trusted/.github/actions/require-deploy-gate # zizmor: ignore[self-repository]
         with:
+          checkout-path: .deploy-gate-trusted
           mode: ${{ vars.CI_DEPLOY_GATE }}
           sha: ${{ github.sha }}
 
+      - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          lfs: true
+
+      - name: Setup Node
+        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version-file: '.nvmrc'
+
+      # Before the installed closure reaches the runner: every step ahead of the
+      # read is trusted. The action fails the job on any error, so there is no
+      # fallback.
       - name: Read mobile release credentials from STS
         id: sts
         uses: ./.github/actions/sts-bundle
@@ -774,6 +799,7 @@ jobs:
         if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
         uses: ./.deploy-gate-trusted/.github/actions/require-deploy-gate # zizmor: ignore[self-repository]
         with:
+          checkout-path: .deploy-gate-trusted
           mode: ${{ vars.CI_DEPLOY_GATE }}
           sha: ${{ github.sha }}
 
@@ -943,10 +969,42 @@ jobs:
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 10
     permissions:
+      actions: read
       contents: write # push the bump branch
     outputs:
       branch: ${{ steps.pending.outputs.branch || steps.bump.outputs.branch }}
     steps:
+      - name: Classify deploy gate mode
+        id: deploy_gate_mode
+        shell: bash
+        env:
+          CI_DEPLOY_GATE: ${{ vars.CI_DEPLOY_GATE }}
+        run: |
+          case "$CI_DEPLOY_GATE" in
+            ''|off|shadow) echo "gate=legacy" >> "$GITHUB_OUTPUT" ;;
+            enforce|hold) echo "gate=on" >> "$GITHUB_OUTPUT" ;;
+            *) echo "::error::CI_DEPLOY_GATE must be empty, off, shadow, enforce or hold" >&2; exit 1 ;;
+          esac
+      - name: Checkout trusted deploy gate reader
+        if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          ref: ${{ github.sha }}
+          path: .deploy-gate-trusted
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+
+      - name: Require deploy gate admission
+        if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
+        uses: ./.deploy-gate-trusted/.github/actions/require-deploy-gate # zizmor: ignore[self-repository]
+        with:
+          checkout-path: .deploy-gate-trusted
+          mode: ${{ vars.CI_DEPLOY_GATE }}
+          sha: ${{ github.sha }}
+
       - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
         env:
           BLACKSMITH_VM_ID: ''
@@ -995,40 +1053,6 @@ jobs:
       # commit GitHub creates and signs, a compare-and-swap on this worktree's
       # main. createCommitOnBranch requires an existing ref, so seed the branch
       # at HEAD first and delete it if the commit mutation fails.
-      # Exact-case classification: GitHub expression comparisons are
-      # case-insensitive, so the raw variable value is classified in shell.
-      - name: Classify deploy gate mode
-        id: deploy_gate_mode
-        shell: bash
-        env:
-          CI_DEPLOY_GATE: ${{ vars.CI_DEPLOY_GATE }}
-        run: |
-          case "$CI_DEPLOY_GATE" in
-            ''|off|shadow) echo "gate=legacy" >> "$GITHUB_OUTPUT" ;;
-            enforce|hold) echo "gate=on" >> "$GITHUB_OUTPUT" ;;
-            *) echo "::error::CI_DEPLOY_GATE must be empty, off, shadow, enforce or hold" >&2; exit 1 ;;
-          esac
-      # The version bump is part of the release: outside the legacy deploy-gate
-      # modes it runs only for an admitted release SHA.
-      - name: Checkout trusted deploy gate reader
-        if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
-        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
-        env:
-          BLACKSMITH_VM_ID: ''
-        with:
-          ref: ${{ github.sha }}
-          path: .deploy-gate-trusted
-          fetch-depth: 0
-          filter: blob:none
-          persist-credentials: false
-
-      - name: Require deploy gate admission
-        if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
-        uses: ./.deploy-gate-trusted/.github/actions/require-deploy-gate # zizmor: ignore[self-repository]
-        with:
-          mode: ${{ vars.CI_DEPLOY_GATE }}
-          sha: ${{ github.sha }}
-
       - name: Commit the bump through the API
         if: steps.pending.outputs.open == '0'
         env:

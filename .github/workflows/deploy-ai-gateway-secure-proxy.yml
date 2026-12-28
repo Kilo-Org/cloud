@@ -12,6 +12,9 @@ concurrency:
 
 jobs:
   verify-main:
+    permissions:
+      actions: read
+      contents: read
     # This job holds no secrets, so it can report the reason a dispatch is
     # rejected instead of being silently skipped. The jobs that use repo
     # secrets carry the canonical-repo guard.
@@ -61,6 +64,7 @@ jobs:
         if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
         uses: ./.deploy-gate-trusted/.github/actions/require-deploy-gate # zizmor: ignore[self-repository]
         with:
+          checkout-path: .deploy-gate-trusted
           mode: ${{ vars.CI_DEPLOY_GATE }}
           sha: ${{ github.sha }}
 
@@ -83,6 +87,7 @@ jobs:
       !cancelled() &&
       vars.ENV_SYNC_VERCEL_OIDC_POLICY_ID != ''
     permissions:
+      actions: read
       contents: read
       id-token: write
     uses: ./.github/workflows/reconcile-env-vars.yml
@@ -109,6 +114,7 @@ jobs:
       needs.vercel-cli.result == 'success' &&
       (needs.sync-vercel-env.result == 'success' || needs.sync-vercel-env.result == 'skipped')
     permissions:
+      actions: read
       contents: read
       id-token: write
     uses: ./.github/workflows/stage-vercel-deployment.yml
@@ -130,6 +136,7 @@ jobs:
       needs.vercel-cli.result == 'success'
     # This caller requests no Axiom dataset or annotation token.
     permissions:
+      actions: read
       contents: read
       id-token: write
     uses: ./.github/workflows/promote-vercel-deployment.yml

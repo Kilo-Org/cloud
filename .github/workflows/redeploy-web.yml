@@ -12,6 +12,9 @@ concurrency:
 
 jobs:
   verify-main:
+    permissions:
+      actions: read
+      contents: read
     # This job holds no secrets, so it can report the reason a dispatch is
     # rejected instead of being silently skipped. The jobs that use repo
     # credentials carry the canonical-repo guard.
@@ -61,6 +64,7 @@ jobs:
         if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
         uses: ./.deploy-gate-trusted/.github/actions/require-deploy-gate # zizmor: ignore[self-repository]
         with:
+          checkout-path: .deploy-gate-trusted
           mode: ${{ vars.CI_DEPLOY_GATE }}
           sha: ${{ github.sha }}
 
@@ -75,6 +79,7 @@ jobs:
     needs: [verify-main, vercel-cli]
     if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main'
     permissions:
+      actions: read
       contents: read
       id-token: write
     uses: ./.github/workflows/stage-vercel-deployment.yml
@@ -89,6 +94,7 @@ jobs:
     needs: [stage-app, vercel-cli]
     if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main'
     permissions:
+      actions: read
       contents: read
       id-token: write
     uses: ./.github/workflows/promote-vercel-deployment.yml

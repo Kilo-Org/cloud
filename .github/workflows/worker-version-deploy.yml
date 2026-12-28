@@ -53,62 +53,11 @@ on:
         description: Reason for the deployment (visible in GitHub and Cloudflare)
         required: true
         type: string
-      source_sha:
-        description: 'Full SHA the pinned version was deployed from; required outside legacy deploy-gate modes (no version provenance record exists yet)'
-        required: false
-        type: string
-        default: ''
 
 permissions: {}
 
 jobs:
-  # No provenance record maps a Worker version to the SHA it was deployed from,
-  # so outside the legacy deploy-gate modes the operator supplies that SHA and
-  # it must be admitted before any pin job runs. In legacy modes both steps are
-  # skipped and this job is a no-op. The pin itself deploys no new source.
-  admit-recovery:
-    if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
-    timeout-minutes: 5
-    permissions:
-      contents: read
-      actions: read
-    steps:
-      # Exact-case classification: GitHub expression comparisons are
-      # case-insensitive, so the raw variable value is classified in shell.
-      - name: Classify deploy gate mode
-        id: deploy_gate_mode
-        shell: bash
-        env:
-          CI_DEPLOY_GATE: ${{ vars.CI_DEPLOY_GATE }}
-        run: |
-          case "$CI_DEPLOY_GATE" in
-            ''|off|shadow) echo "gate=legacy" >> "$GITHUB_OUTPUT" ;;
-            enforce|hold) echo "gate=on" >> "$GITHUB_OUTPUT" ;;
-            *) echo "::error::CI_DEPLOY_GATE must be empty, off, shadow, enforce or hold" >&2; exit 1 ;;
-          esac
-
-      - name: Checkout trusted deploy gate reader
-        if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
-        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
-        env:
-          BLACKSMITH_VM_ID: ''
-        with:
-          ref: ${{ github.sha }}
-          path: .deploy-gate-trusted
-          fetch-depth: 0
-          filter: blob:none
-          persist-credentials: false
-
-      - name: Require deploy gate admission
-        if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
-        uses: ./.deploy-gate-trusted/.github/actions/require-deploy-gate # zizmor: ignore[self-repository]
-        with:
-          mode: ${{ vars.CI_DEPLOY_GATE }}
-          sha: ${{ inputs.source_sha }}
-
   deploy:
-    needs: admit-recovery
     if: >-
       github.repository == 'Kilo-Org/cloud' &&
       github.ref == 'refs/heads/main' &&
@@ -135,7 +84,6 @@ jobs:
   # same shared Worker deploy lock as the deploy-workers.yml call, so only one production deploy
   # runs at a time.
   deploy-uts:
-    needs: admit-recovery
     if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main' && inputs.worker == 'uts'
     concurrency:
       group: deploy-workers-production
@@ -151,7 +99,6 @@ jobs:
       pinned_reason: ${{ inputs.reason }}
 
   deploy-uts-feed:
-    needs: admit-recovery
     if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main' && inputs.worker == 'uts-feed'
     concurrency:
       group: deploy-workers-production
@@ -167,7 +114,6 @@ jobs:
       pinned_reason: ${{ inputs.reason }}
 
   deploy-audit-relay:
-    needs: admit-recovery
     if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main' && inputs.worker == 'audit-relay'
     concurrency:
       group: deploy-workers-production
@@ -183,7 +129,6 @@ jobs:
       pinned_reason: ${{ inputs.reason }}
 
   deploy-internal-read-proxy:
-    needs: admit-recovery
     if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main' && inputs.worker == 'internal-read-proxy'
     concurrency:
       group: deploy-workers-production
@@ -199,7 +144,6 @@ jobs:
       pinned_reason: ${{ inputs.reason }}
 
   deploy-cloud-agent-next:
-    needs: admit-recovery
     if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main' && inputs.worker == 'cloud-agent-next'
     concurrency:
       group: deploy-workers-production
@@ -215,7 +159,6 @@ jobs:
       pinned_reason: ${{ inputs.reason }}
 
   deploy-sts:
-    needs: admit-recovery
     if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main' && inputs.worker == 'sts'
     concurrency:
       group: deploy-workers-production

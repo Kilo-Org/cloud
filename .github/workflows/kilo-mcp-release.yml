@@ -183,9 +183,41 @@ jobs:
     timeout-minutes: 15
     environment: release-kilo-mcp
     permissions:
+      actions: read
       contents: write # push the release tag
       id-token: write # request the GitHub OIDC token the STS policy verifies
     steps:
+      - name: Classify deploy gate mode
+        id: deploy_gate_mode
+        shell: bash
+        env:
+          CI_DEPLOY_GATE: ${{ vars.CI_DEPLOY_GATE }}
+        run: |
+          case "$CI_DEPLOY_GATE" in
+            ''|off|shadow) echo "gate=legacy" >> "$GITHUB_OUTPUT" ;;
+            enforce|hold) echo "gate=on" >> "$GITHUB_OUTPUT" ;;
+            *) echo "::error::CI_DEPLOY_GATE must be empty, off, shadow, enforce or hold" >&2; exit 1 ;;
+          esac
+      - name: Checkout trusted deploy gate reader
+        if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          ref: ${{ github.sha }}
+          path: .deploy-gate-trusted
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+
+      - name: Require deploy gate admission
+        if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
+        uses: ./.deploy-gate-trusted/.github/actions/require-deploy-gate # zizmor: ignore[self-repository]
+        with:
+          checkout-path: .deploy-gate-trusted
+          mode: ${{ vars.CI_DEPLOY_GATE }}
+          sha: ${{ inputs.source_sha }}
+
       - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
         env:
           BLACKSMITH_VM_ID: ''
@@ -227,41 +259,6 @@ jobs:
       # branch tip, and the deployed commit is often behind main. STS mints the
       # scoped installation token directly; the token reaches only this step,
       # never .git/config.
-      # Exact-case classification: GitHub expression comparisons are
-      # case-insensitive, so the raw variable value is classified in shell.
-      - name: Classify deploy gate mode
-        id: deploy_gate_mode
-        shell: bash
-        env:
-          CI_DEPLOY_GATE: ${{ vars.CI_DEPLOY_GATE }}
-        run: |
-          case "$CI_DEPLOY_GATE" in
-            ''|off|shadow) echo "gate=legacy" >> "$GITHUB_OUTPUT" ;;
-            enforce|hold) echo "gate=on" >> "$GITHUB_OUTPUT" ;;
-            *) echo "::error::CI_DEPLOY_GATE must be empty, off, shadow, enforce or hold" >&2; exit 1 ;;
-          esac
-      # Outside the legacy deploy-gate modes (off, absent or shadow) the deployed
-      # commit must still be admitted before the first release token mint, so a
-      # held release is never tagged or published.
-      - name: Checkout trusted deploy gate reader
-        if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
-        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
-        env:
-          BLACKSMITH_VM_ID: ''
-        with:
-          ref: ${{ github.sha }}
-          path: .deploy-gate-trusted
-          fetch-depth: 0
-          filter: blob:none
-          persist-credentials: false
-
-      - name: Require deploy gate admission
-        if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
-        uses: ./.deploy-gate-trusted/.github/actions/require-deploy-gate # zizmor: ignore[self-repository]
-        with:
-          mode: ${{ vars.CI_DEPLOY_GATE }}
-          sha: ${{ inputs.source_sha }}
-
       - name: Mint the release tag token
         id: release-token
         if: steps.tag-check.outputs.exists != 'true'
@@ -298,8 +295,40 @@ jobs:
     runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 15
     permissions:
+      actions: read
       contents: write # push the changelog branch, publish the release
     steps:
+      - name: Classify deploy gate mode
+        id: deploy_gate_mode
+        shell: bash
+        env:
+          CI_DEPLOY_GATE: ${{ vars.CI_DEPLOY_GATE }}
+        run: |
+          case "$CI_DEPLOY_GATE" in
+            ''|off|shadow) echo "gate=legacy" >> "$GITHUB_OUTPUT" ;;
+            enforce|hold) echo "gate=on" >> "$GITHUB_OUTPUT" ;;
+            *) echo "::error::CI_DEPLOY_GATE must be empty, off, shadow, enforce or hold" >&2; exit 1 ;;
+          esac
+      - name: Checkout trusted deploy gate reader
+        if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          ref: ${{ github.sha }}
+          path: .deploy-gate-trusted
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+
+      - name: Require deploy gate admission
+        if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
+        uses: ./.deploy-gate-trusted/.github/actions/require-deploy-gate # zizmor: ignore[self-repository]
+        with:
+          checkout-path: .deploy-gate-trusted
+          mode: ${{ vars.CI_DEPLOY_GATE }}
+          sha: ${{ inputs.source_sha }}
+
       - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
         env:
           BLACKSMITH_VM_ID: ''

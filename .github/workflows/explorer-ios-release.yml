@@ -295,41 +295,6 @@ jobs:
       WIF_PROVIDER: ${{ vars.KWF_IOS_WORKLOAD_IDENTITY_PROVIDER }}
       UPLOAD_ACCOUNT: ${{ vars.KWF_IOS_UPLOAD_SERVICE_ACCOUNT }}
     steps:
-      # Exact-case classification: GitHub expression comparisons are
-      # case-insensitive, so the raw variable value is classified in shell.
-      - name: Classify deploy gate mode
-        id: deploy_gate_mode
-        shell: bash
-        env:
-          CI_DEPLOY_GATE: ${{ vars.CI_DEPLOY_GATE }}
-        run: |
-          case "$CI_DEPLOY_GATE" in
-            ''|off|shadow) echo "gate=legacy" >> "$GITHUB_OUTPUT" ;;
-            enforce|hold) echo "gate=on" >> "$GITHUB_OUTPUT" ;;
-            *) echo "::error::CI_DEPLOY_GATE must be empty, off, shadow, enforce or hold" >&2; exit 1 ;;
-          esac
-      # Outside the legacy deploy-gate modes (off, absent or shadow) the dispatch
-      # SHA the artifact was built from must be admitted before the upload
-      # identity is used.
-      - name: Checkout trusted deploy gate reader
-        if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
-        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
-        env:
-          BLACKSMITH_VM_ID: ''
-        with:
-          ref: ${{ github.sha }}
-          path: .deploy-gate-trusted
-          fetch-depth: 0
-          filter: blob:none
-          persist-credentials: false
-
-      - name: Require deploy gate admission
-        if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
-        uses: ./.deploy-gate-trusted/.github/actions/require-deploy-gate # zizmor: ignore[self-repository]
-        with:
-          mode: ${{ vars.CI_DEPLOY_GATE }}
-          sha: ${{ github.sha }}
-
       - name: Require existing scoped upload identity
         run: |
           set -euo pipefail

@@ -116,6 +116,8 @@ function installDom() {
   ]) {
     previous.set(name, globals[name]);
   }
+  // linkedom has no layout or page scrolling.
+  window.scrollBy = () => undefined;
   Object.assign(globals, {
     React,
     window,
@@ -603,7 +605,9 @@ describe('providers and models tabs', () => {
       providerSlugs: ['one'],
       preferredIndex: undefined,
     }));
-    const container = mount(createElement(ModelsTab, modelProps({ filteredModelRows: rows })));
+    const container = mount(
+      createElement(ModelsTab, modelProps({ scope: 'group', filteredModelRows: rows }))
+    );
     const table = container.querySelector('[aria-label="Models"]');
     if (!table) throw new Error('Models table missing');
     const dataRows = () =>
@@ -625,6 +629,81 @@ describe('providers and models tabs', () => {
     expect(dataRows().length).toBeLessThan(40);
     expect(dataRows().at(-1)?.textContent).toContain('Model 603');
   });
+
+  it('windows organization models against the page instead of a nested scroll area', () => {
+    const rows: ModelRow[] = Array.from({ length: 604 }, (_, index) => ({
+      modelId: `vendor/model-${index}`,
+      modelName: `Model ${index}`,
+      providerSlugs: ['one'],
+      preferredIndex: undefined,
+    }));
+    const container = mount(createElement(ModelsTab, modelProps({ filteredModelRows: rows })));
+    const wrapper = container.querySelector('[aria-label="Models"]')?.parentElement;
+    if (!wrapper) throw new Error('Models table missing');
+    expect(wrapper.className).not.toContain('overflow-y-auto');
+    expect(wrapper.className).toContain('[overflow-anchor:none]');
+
+    const renderedIds = () =>
+      Array.from(container.querySelectorAll('tr[data-model-id]')).map(row =>
+        row.getAttribute('data-model-id')
+      );
+    const scrollPageTo = (top: number) => {
+      Object.defineProperty(wrapper, 'getBoundingClientRect', {
+        configurable: true,
+        value: () => ({ top }),
+      });
+      act(() => {
+        window.dispatchEvent(new Event('scroll'));
+      });
+    };
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 960 });
+    const restoreDom = cleanup;
+    cleanup = () => {
+      // linkedom writes window properties through to the shared global object.
+      Reflect.deleteProperty(window, 'innerHeight');
+      restoreDom?.();
+    };
+    scrollPageTo(300);
+    expect(renderedIds()[0]).toBe('vendor/model-0');
+    // 20 rows fill the page, plus 8 rows of overscan.
+    expect(renderedIds()).toHaveLength(28);
+
+    scrollPageTo(-100 * modelsTabModule.MODELS_TABLE_ROW_HEIGHT);
+    expect(renderedIds()[0]).toBe('vendor/model-92');
+    expect(renderedIds().at(-1)).toBe('vendor/model-127');
+
+    scrollPageTo(-604 * modelsTabModule.MODELS_TABLE_ROW_HEIGHT);
+    expect(renderedIds().at(-1)).toBe('vendor/model-603');
+  });
+
+  it.each(['models', 'providers'] as const)(
+    'returns the page to the first row when the %s search changes mid-list',
+    kind => {
+      const element = (search: string) =>
+        kind === 'models'
+          ? createElement(ModelsTab, modelProps({ search }))
+          : createElement(ProvidersTab, providerProps({ search }));
+      const container = mount(element(''));
+      const wrapper = container.querySelector('table')?.parentElement;
+      if (!wrapper) throw new Error('Table missing');
+      let top = -1000;
+      Object.defineProperty(wrapper, 'getBoundingClientRect', { value: () => ({ top }) });
+      const scrollBy = jest.fn();
+      Object.defineProperty(window, 'scrollBy', { configurable: true, value: scrollBy });
+      const restoreDom = cleanup;
+      cleanup = () => {
+        Reflect.deleteProperty(window, 'scrollBy');
+        restoreDom?.();
+      };
+      act(() => root?.render(element('')));
+      expect(scrollBy).not.toHaveBeenCalled();
+      act(() => root?.render(element('a')));
+      expect(scrollBy).toHaveBeenCalledWith({ top: -1116, behavior: 'instant' });
+      top = 300;
+      act(() => root?.render(element('ab')));
+      expect(scrollBy).toHaveBeenCalledTimes(1);
+    }
+  );
 
   it('collapses the policy help until it is requested', () => {
     const container = mount(createElement(ProvidersTab, providerProps()));
@@ -710,7 +789,7 @@ describe('providers and models tabs', () => {
       providerSlugs: ['one'],
       preferredIndex: undefined,
     }));
-    const props = modelProps({ filteredModelRows: rows });
+    const props = modelProps({ scope: 'group', filteredModelRows: rows });
     const container = mount(createElement(ModelsTab, props));
     const table = container.querySelector('[aria-label="Models"]');
     if (!table) throw new Error('Models table missing');
@@ -757,7 +836,7 @@ describe('providers and models tabs', () => {
         providerSlugs: ['one'],
         preferredIndex: undefined,
       }));
-    const props = modelProps({ filteredModelRows: rowsFor(28) });
+    const props = modelProps({ scope: 'group', filteredModelRows: rowsFor(28) });
     const container = mount(createElement(ModelsTab, props));
     const table = container.querySelector('[aria-label="Models"]');
     if (!table) throw new Error('Models table missing');
@@ -804,7 +883,7 @@ describe('providers and models tabs', () => {
       providerSlugs: ['one'],
       preferredIndex: undefined,
     }));
-    const props = modelProps({ filteredModelRows: rows });
+    const props = modelProps({ scope: 'group', filteredModelRows: rows });
     const container = mount(createElement(ModelsTab, props));
     const table = container.querySelector('[aria-label="Models"]');
     if (!table) throw new Error('Models table missing');

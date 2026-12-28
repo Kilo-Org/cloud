@@ -378,14 +378,23 @@ const EXECUTION_IDENTITY_CHUNK_CONCURRENCY = 4;
 
 const executionIdentitiesResponseSchema = z.object({
   executionUserIds: z.record(z.string(), z.string().nullable()),
+  errors: z.record(z.string(), z.string()).optional(),
 });
 
 export type OrgWorkerTriggerExecutionUserIdsResult =
-  | { supported: true; executionUserIds: Map<string, string | null> }
+  | {
+      supported: true;
+      executionUserIds: Map<string, string | null>;
+      unreadableTriggerIds?: ReadonlySet<string>;
+    }
   | { supported: false };
 
 type ExecutionIdentityChunkOutcome =
-  | { kind: 'supported'; entries: Record<string, string | null> }
+  | {
+      kind: 'supported';
+      entries: Record<string, string | null>;
+      errors: Record<string, string>;
+    }
   | { kind: 'unsupported' }
   | { kind: 'failed'; error: unknown }
   | { kind: 'skipped' };
@@ -469,7 +478,11 @@ export async function getOrgWorkerTriggerExecutionUserIds(
               stopRemainingChunks('failed', error);
               return { kind: 'failed', error };
             }
-            return { kind: 'supported', entries: parsed.data.executionUserIds };
+            return {
+              kind: 'supported',
+              entries: parsed.data.executionUserIds,
+              errors: parsed.data.errors ?? {},
+            };
           } catch (error) {
             // In-flight chunks aborted because another chunk already decided
             // the outcome are skipped rather than reported as a second failure.
@@ -499,13 +512,22 @@ export async function getOrgWorkerTriggerExecutionUserIds(
       return { supported: false };
     }
 
+    const unreadableTriggerIds = new Set<string>();
     for (const result of chunkResults) {
       if (result.kind !== 'supported') continue;
       for (const [triggerId, executionUserId] of Object.entries(result.entries)) {
         executionUserIds.set(triggerId, executionUserId);
       }
+      for (const triggerId of Object.keys(result.errors)) {
+        unreadableTriggerIds.add(triggerId);
+      }
     }
-    return { supported: true, executionUserIds };
+    for (const triggerId of uniqueTriggerIds) {
+      if (!executionUserIds.has(triggerId)) unreadableTriggerIds.add(triggerId);
+    }
+    return unreadableTriggerIds.size > 0
+      ? { supported: true, executionUserIds, unreadableTriggerIds }
+      : { supported: true, executionUserIds };
   } finally {
     callerSignal?.removeEventListener('abort', onCallerAbort);
   }
@@ -553,10 +575,13 @@ export async function deleteWorkerTrigger(
   userId: string | undefined,
   organizationId: string | undefined,
   triggerId: string,
-  options?: WorkerRequestOptions
+  options?: WorkerRequestOptions & { registryRowId?: string }
 ): Promise<{ success: boolean; error?: string }> {
   const namespace = buildNamespace(userId, organizationId);
-  const path = buildTriggerPath(namespace, triggerId);
+  const basePath = buildTriggerPath(namespace, triggerId);
+  const path = options?.registryRowId
+    ? `${basePath}?registryRowId=${encodeURIComponent(options.registryRowId)}`
+    : basePath;
 
   const result = await workerFetch<{ message: string }>(path, { method: 'DELETE' }, options);
 

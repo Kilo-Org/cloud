@@ -638,7 +638,12 @@ export function webhookTriggerErasureOutboxId(userId: string): string {
   return `${hash.slice(0, 8)}-${hash.slice(8, 12)}-5${hash.slice(13, 16)}-a${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
 }
 
-/** Enqueues durable worker cleanup for triggers removed from the registry. */
+/**
+ * Enqueues durable worker cleanup for triggers removed from the registry.
+ * A deterministic marker per user means repeated removals (for example a
+ * recovery followed by account deletion) merge into the existing row instead
+ * of dropping trigger ids that still need worker cleanup.
+ */
 export async function enqueueWebhookTriggerErasure(
   database: SideEffectOutboxDatabase,
   payload: WebhookTriggerErasureOutboxPayload
@@ -650,7 +655,110 @@ export async function enqueueWebhookTriggerErasure(
       invitation_id: webhookTriggerErasureOutboxId(payload.userId),
       payload,
     })
-    .onConflictDoNothing({ target: external_side_effect_outbox.invitation_id });
+    .onConflictDoUpdate({
+      target: external_side_effect_outbox.invitation_id,
+      setWhere: eq(external_side_effect_outbox.operation, WEBHOOK_TRIGGER_ERASURE_OPERATION),
+      set: {
+        operation: WEBHOOK_TRIGGER_ERASURE_OPERATION,
+        payload: sql<WebhookTriggerErasureOutboxPayload>`jsonb_strip_nulls(jsonb_build_object(
+          'userId', excluded.payload->>'userId',
+          'personalTriggerIds', (
+            SELECT coalesce(jsonb_agg(DISTINCT personal.trigger_id), '[]'::jsonb)
+            FROM jsonb_array_elements_text(
+              coalesce(${external_side_effect_outbox.payload}->'personalTriggerIds', '[]'::jsonb)
+              || coalesce(excluded.payload->'personalTriggerIds', '[]'::jsonb)
+            ) AS personal(trigger_id)
+          ),
+          'personalTriggerRowIds', CASE
+            WHEN ${external_side_effect_outbox.payload}->'personalTriggerRowIds' IS NOT NULL
+              OR excluded.payload->'personalTriggerRowIds' IS NOT NULL THEN
+              coalesce(${external_side_effect_outbox.payload}->'personalTriggerRowIds', '{}'::jsonb)
+              || coalesce(excluded.payload->'personalTriggerRowIds', '{}'::jsonb)
+            ELSE NULL
+          END,
+          'organizationTriggers', (
+            SELECT coalesce(
+              jsonb_agg(chosen.trigger_row ORDER BY chosen.organization_id, chosen.trigger_id),
+              '[]'::jsonb
+            )
+            FROM (
+              SELECT DISTINCT ON (
+                item.trigger_row->>'organizationId',
+                item.trigger_row->>'triggerId'
+              )
+                item.trigger_row->>'organizationId' AS organization_id,
+                item.trigger_row->>'triggerId' AS trigger_id,
+                item.trigger_row
+              FROM (
+                SELECT trigger_row, 1 AS source_order
+                FROM jsonb_array_elements(
+                  coalesce(${external_side_effect_outbox.payload}->'organizationTriggers', '[]'::jsonb)
+                ) AS stored(trigger_row)
+                UNION ALL
+                SELECT trigger_row, 0 AS source_order
+                FROM jsonb_array_elements(
+                  coalesce(excluded.payload->'organizationTriggers', '[]'::jsonb)
+                ) AS added(trigger_row)
+              ) AS item
+              ORDER BY
+                item.trigger_row->>'organizationId',
+                item.trigger_row->>'triggerId',
+                CASE
+                  WHEN item.trigger_row->>'deleteTrigger' = 'true' THEN 0
+                  ELSE 1
+                END,
+                CASE
+                  WHEN item.trigger_row->'rowId' IS NOT NULL THEN 0
+                  ELSE 1
+                END,
+                item.source_order
+            ) AS chosen
+          ),
+          'organizationCreatorDetach', CASE
+            WHEN ${external_side_effect_outbox.payload}->'organizationCreatorDetach'->>'organizationIds' IS NOT NULL
+              OR excluded.payload->'organizationCreatorDetach'->>'organizationIds' IS NOT NULL THEN
+              jsonb_build_object(
+                'organizationIds', (
+                  SELECT coalesce(jsonb_agg(DISTINCT organization.id), '[]'::jsonb)
+                  FROM jsonb_array_elements_text(
+                    coalesce(${external_side_effect_outbox.payload}->'organizationCreatorDetach'->'organizationIds', '[]'::jsonb)
+                    || coalesce(excluded.payload->'organizationCreatorDetach'->'organizationIds', '[]'::jsonb)
+                  ) AS organization(id)
+                ),
+                'createdBefore', to_jsonb(GREATEST(
+                  (${external_side_effect_outbox.payload}->'organizationCreatorDetach'->>'createdBefore')::timestamptz,
+                  (excluded.payload->'organizationCreatorDetach'->>'createdBefore')::timestamptz
+                )::text)
+              )
+            ELSE NULL
+          END
+        ))`,
+        status: sql`CASE
+          WHEN ${external_side_effect_outbox.status} = 'sending' THEN ${external_side_effect_outbox.status}
+          ELSE 'pending'
+        END`,
+        attempts: sql`CASE
+          WHEN ${external_side_effect_outbox.status} = 'sending' THEN ${external_side_effect_outbox.attempts}
+          ELSE 0
+        END`,
+        next_attempt_at: sql`CASE
+          WHEN ${external_side_effect_outbox.status} = 'sending' THEN ${external_side_effect_outbox.next_attempt_at}
+          ELSE NULL
+        END`,
+        claimed_at: sql`CASE
+          WHEN ${external_side_effect_outbox.status} = 'sending' THEN ${external_side_effect_outbox.claimed_at}
+          ELSE NULL
+        END`,
+        delivered_at: sql`CASE
+          WHEN ${external_side_effect_outbox.status} = 'sending' THEN ${external_side_effect_outbox.delivered_at}
+          ELSE NULL
+        END`,
+        last_error: sql`CASE
+          WHEN ${external_side_effect_outbox.status} = 'sending' THEN ${external_side_effect_outbox.last_error}
+          ELSE NULL
+        END`,
+      },
+    });
 }
 
 export async function getWebhookTriggerErasure(
@@ -670,19 +778,39 @@ export async function getWebhookTriggerErasure(
   return row ?? null;
 }
 
-/** Removes a user's completed webhook trigger erasure marker, if one exists. */
+/**
+ * Removes a user's completed webhook trigger erasure marker, if one exists.
+ * When a claim or stored-data expectation is supplied the delete is fenced on
+ * it, so a marker that merged more work while the caller was running stays live.
+ */
 export async function deleteWebhookTriggerErasure(
   database: SideEffectOutboxDatabase,
-  userId: string
-): Promise<void> {
-  await database
+  userId: string,
+  options: {
+    id?: string;
+    claimedAt?: string | null;
+    expectedMarkerData?: WebhookTriggerErasureOutboxPayload;
+  } = {}
+): Promise<boolean> {
+  const deleted = await database
     .delete(external_side_effect_outbox)
     .where(
       and(
         eq(external_side_effect_outbox.operation, WEBHOOK_TRIGGER_ERASURE_OPERATION),
-        eq(external_side_effect_outbox.invitation_id, webhookTriggerErasureOutboxId(userId))
+        eq(external_side_effect_outbox.invitation_id, webhookTriggerErasureOutboxId(userId)),
+        options.id ? eq(external_side_effect_outbox.id, options.id) : undefined,
+        options.claimedAt !== undefined
+          ? options.claimedAt === null
+            ? isNull(external_side_effect_outbox.claimed_at)
+            : eq(external_side_effect_outbox.claimed_at, options.claimedAt)
+          : undefined,
+        options.expectedMarkerData
+          ? sql`${external_side_effect_outbox.payload} = cast(${JSON.stringify(options.expectedMarkerData)} as jsonb)`
+          : undefined
       )
-    );
+    )
+    .returning({ id: external_side_effect_outbox.id });
+  return deleted.length > 0;
 }
 
 /** Claims due pending webhook trigger erasure rows with `FOR UPDATE SKIP LOCKED`. */

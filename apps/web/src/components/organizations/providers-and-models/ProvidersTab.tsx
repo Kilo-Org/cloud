@@ -1,7 +1,7 @@
-import { useId } from 'react';
+import { useId, useRef } from 'react';
 import { Checkbox } from '@/components/ui/checkbox';
-import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
+import { cn } from '@/lib/utils';
 import {
   Table,
   TableBody,
@@ -12,6 +12,7 @@ import {
 } from '@/components/ui/table';
 import { LockableContainer } from '@/components/organizations/LockableContainer';
 import { ProviderCountry } from './ProviderCountry';
+import { AccessListToolbar, useListTopOnFilterChange } from './AccessListToolbar';
 import { ProviderFilters } from './ProviderFilters';
 import { ProviderLogo } from './ProviderLogo';
 import { Info } from 'lucide-react';
@@ -74,6 +75,14 @@ export function ProvidersTab({
   showOpenRouterRequired?: boolean;
 }) {
   const id = useId();
+  // The organization page scrolls as a whole; the group policy drawer keeps its own scroll area.
+  const scrollsWithPage = scope === 'organization';
+  const listRef = useRef<HTMLDivElement>(null);
+  useListTopOnFilterChange(
+    listRef,
+    JSON.stringify([search, enabledOnly, filters, providerHeadquartersFilter]),
+    scrollsWithPage
+  );
   const providersToEnable = filteredProviderRows
     .filter(row => !enabledProviderSlugs.has(row.providerSlug))
     .map(row => row.providerSlug);
@@ -89,6 +98,9 @@ export function ProvidersTab({
             ? 'Choose which providers organization members can use.'
             : 'An enabled provider grants every model it offers, including models the organization disabled.'}
         </p>
+        {!isLoading && !canEdit && (
+          <p>Only organization owners and admins can change provider access.</p>
+        )}
         <PolicyExplanation>
           {scope === 'organization' && (
             <p>Group policies can also give their members access to other providers.</p>
@@ -114,14 +126,12 @@ export function ProvidersTab({
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-3 px-4 pt-3">
-              <Input
-                value={search}
-                onChange={e => onSearchChange(e.target.value)}
-                placeholder="Search providers…"
-                aria-label="Search providers"
-                className="min-w-40 flex-1"
-              />
+            <AccessListToolbar
+              search={search}
+              onSearchChange={onSearchChange}
+              label="Search providers"
+              sticky={scrollsWithPage}
+            >
               <label className="flex shrink-0 items-center gap-2 text-sm">
                 <Checkbox checked={enabledOnly} onCheckedChange={onEnabledOnlyChange} />
                 Show enabled only
@@ -146,7 +156,7 @@ export function ProvidersTab({
                   Disable all shown ({providersToDisable.length})
                 </Button>
               </div>
-            </div>
+            </AccessListToolbar>
             <div className="border-b px-4 py-3">
               <ProviderFilters
                 filters={filters}
@@ -159,9 +169,21 @@ export function ProvidersTab({
                 }}
               />
             </div>
-            <div className="@container relative max-h-[560px] overflow-y-auto">
+            <div
+              ref={listRef}
+              className={cn(
+                '@container relative',
+                !scrollsWithPage && 'max-h-[560px] overflow-y-auto'
+              )}
+            >
               <Table aria-label="Providers" className="table-fixed [&_td]:py-1">
-                <TableHeader className="bg-card sticky top-0 z-10 border-b-0 shadow-[inset_0_-1px_0_var(--border)] [&_th]:h-9 [&_tr]:h-9 [&_tr]:border-b-0">
+                <TableHeader
+                  className={cn(
+                    'bg-card sticky z-10 border-b-0 shadow-[inset_0_-1px_0_var(--border)] [&_th]:h-9 [&_tr]:h-9 [&_tr]:border-b-0',
+                    // Clears the sticky app top bar and toolbar.
+                    scrollsWithPage ? 'top-29' : 'top-0'
+                  )}
+                >
                   <TableRow>
                     <TableHead scope="col" className="w-11 pl-4">
                       <span className="sr-only">Allowed</span>
@@ -288,12 +310,6 @@ export function ProvidersTab({
               )}
             </div>
           </div>
-
-          {!canEdit ? (
-            <div className="text-muted-foreground text-sm">
-              Only organization owners and admins can change provider access.
-            </div>
-          ) : null}
         </LockableContainer>
       )}
     </div>

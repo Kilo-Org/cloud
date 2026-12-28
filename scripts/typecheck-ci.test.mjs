@@ -2964,7 +2964,7 @@ test('packed cloud-agent-next rows run every logical part with its original comm
         assert.match(
           run.summary,
           new RegExp(
-            `\\| cloud-agent-next \\(${scenario.row.replace('+', '\\+')}\\) \\| \`${logical}\` \\| passed \\|`
+            `\\| cloud-agent-next \\(${scenario.row.replaceAll('+', '\\+')}\\) \\| \`${logical}\` \\| passed \\|`
           )
         );
       }

@@ -1540,7 +1540,12 @@ test('nested checkout replay retries only evidence errors and restores a clean r
         spawnSync('/bin/bash', ['-eo', 'pipefail', '-c', guard.run], {
           cwd,
           encoding: 'utf8',
-          env: { ...process.env, GITHUB_WORKSPACE: cwd, GITHUB_OUTPUT: receipt, GITHUB_ENV: envFile },
+          env: {
+            ...process.env,
+            GITHUB_WORKSPACE: cwd,
+            GITHUB_OUTPUT: receipt,
+            GITHUB_ENV: envFile,
+          },
         });
       mkdirSync(root);
       assert.equal(check().status, 1);

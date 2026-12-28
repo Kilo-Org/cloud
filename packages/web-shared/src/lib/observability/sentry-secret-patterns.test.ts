@@ -512,9 +512,9 @@ describe('redactSecretValues', () => {
   //   characters or backtracks a lot on each fragment fails too, although its
   //   growth is linear.
   // Every span redacts 100,000 characters in total, which floors each sample
-  // far above the microsecond resolution of `process.cpuUsage` (smallest
-  // sample measured under full CPU load: about 190 µs). Each span's sample is
-  // the minimum over RUNS repetitions, with the three spans interleaved per
+  // far above the microsecond resolution of `process.cpuUsage` (smallest of
+  // the 177 span samples measured under full CPU load: 742 µs). Each span's
+  // sample is the minimum over RUNS repetitions, with the three spans interleaved per
   // round: load and GC only ever add CPU time to a sample, so the minimum is
   // the cleanest span, and no span is measured in a different load window
   // from the others. The growth exponent restates the growth ratio in

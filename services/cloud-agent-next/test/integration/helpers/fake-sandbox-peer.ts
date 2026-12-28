@@ -60,7 +60,10 @@ export class FakeSandboxPeer implements ControlPlaneSandboxPeer {
   deliverResult: ControlPlaneDeliverResult = 'sent';
   /** When set, `prepare` rejects (a transport failure, not a route view). */
   prepareError: Error | null = null;
-  deliverDelayMs = 0;
+  /** When set, `deliver` waits on this promise before answering. */
+  deliverGate: Promise<void> | null = null;
+  /** True once a `deliver` call has answered (or thrown), for ordering assertions. */
+  deliverReturned = false;
   deliverError: Error | null = null;
   statusError: Error | null = null;
   /** Optional status queues: each call throws the next error, else returns the next view. */
@@ -108,11 +111,13 @@ export class FakeSandboxPeer implements ControlPlaneSandboxPeer {
 
   async deliver(payload: ControlPlaneDeliverPayload): Promise<ControlPlaneDeliverResult> {
     this.deliverCalls.push(payload);
-    if (this.deliverError !== null) throw this.deliverError;
-    if (this.deliverDelayMs > 0) {
-      await new Promise(resolve => setTimeout(resolve, this.deliverDelayMs));
+    try {
+      if (this.deliverError !== null) throw this.deliverError;
+      if (this.deliverGate !== null) await this.deliverGate;
+      return this.deliverResults.shift() ?? this.deliverResult;
+    } finally {
+      this.deliverReturned = true;
     }
-    return this.deliverResults.shift() ?? this.deliverResult;
   }
 
   async abort(payload: { sessionId: string }): Promise<'sent'> {

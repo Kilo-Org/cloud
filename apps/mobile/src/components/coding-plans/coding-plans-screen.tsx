@@ -1,4 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
+import { type Href, useRouter } from 'expo-router';
 import { type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
@@ -57,6 +58,7 @@ const STATUS_BADGE_TEXT_CLASS = {
 
 function CodingPlanRow({ subscription }: Readonly<{ subscription: CodingPlanSubscription }>) {
   const { t, i18n } = useTranslation();
+  const router = useRouter();
   const locale = i18n.language;
   const status = getCodingPlanDisplayStatus(subscription);
   const billingDate = getCodingPlanBillingDate(subscription);
@@ -77,7 +79,13 @@ function CodingPlanRow({ subscription }: Readonly<{ subscription: CodingPlanSubs
   const title = `${subscription.providerName} ${subscription.planName}`;
 
   return (
-    <RowFrame icon={Code}>
+    <RowFrame
+      icon={Code}
+      trailing={{ kind: 'chevron' }}
+      onPress={() => {
+        router.push(`/(app)/(tabs)/(3_profile)/coding-plans/${subscription.id}` as Href);
+      }}
+    >
       <View className="gap-1">
         <Text
           numberOfLines={2}

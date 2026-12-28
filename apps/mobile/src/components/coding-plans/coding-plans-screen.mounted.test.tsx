@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- one suite covers the list view states and row navigation */
 import { createElement, type ReactNode } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -9,6 +10,9 @@ import { renderWithProviders } from '@/test/render-with-providers';
 import { CodingPlansListView } from './coding-plans-screen';
 import { formatTimestamp, subscription, texts } from './coding-plans-screen.test-helpers';
 
+const routerPush = vi.hoisted(() => vi.fn<(href: string) => void>());
+
+vi.mock('expo-router', () => ({ useRouter: () => ({ push: routerPush }) }));
 vi.mock('react-native', () => ({ View: 'View' }));
 vi.mock('@/components/screen-header', () => ({ ScreenHeader: 'ScreenHeader' }));
 vi.mock('@/components/tab-screen', () => ({ TabScreenScrollView: 'TabScreenScrollView' }));
@@ -38,8 +42,18 @@ vi.mock('@/components/ui/section', () => ({
     ),
 }));
 vi.mock('@/components/ui/row-frame', () => ({
-  RowFrame: (props: { children?: ReactNode; footer?: ReactNode }) =>
-    createElement('RowFrame', null, props.children ?? null, props.footer ?? null),
+  RowFrame: (props: {
+    children?: ReactNode;
+    footer?: ReactNode;
+    onPress?: () => void;
+    trailing?: unknown;
+  }) =>
+    createElement(
+      'RowFrame',
+      { onPress: props.onPress, trailing: props.trailing },
+      props.children ?? null,
+      props.footer ?? null
+    ),
 }));
 vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
@@ -279,6 +293,25 @@ describe('CodingPlansListView', () => {
       (retry.props.onPress as () => void)();
     });
     expect(onRetry).toHaveBeenCalledTimes(1);
+    unmount();
+  });
+
+  it('navigates to the subscription detail when a row is pressed', async () => {
+    routerPush.mockReset();
+    const active = subscription({ id: 'sub-active' });
+    const state = deriveCodingPlansListState({
+      isPending: false,
+      isError: false,
+      data: [active],
+    });
+    const { renderer, unmount } = await renderView({ state });
+
+    const row = renderer.root.findByType('RowFrame');
+    expect(row.props.trailing).toEqual({ kind: 'chevron' });
+    act(() => {
+      (row.props.onPress as () => void)();
+    });
+    expect(routerPush).toHaveBeenCalledWith('/(app)/(tabs)/(3_profile)/coding-plans/sub-active');
     unmount();
   });
 

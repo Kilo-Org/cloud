@@ -1,13 +1,26 @@
+/* eslint-disable max-lines -- one suite covers the list, quota, detail, and billing-history helpers of the Coding Plan domain */
 import { describe, expect, it } from 'vitest';
 
 import {
   codingPlanAttentionNoteKey,
   codingPlanBillingDateLabelKey,
+  type CodingPlanBillingHistory,
+  codingPlanBillingHistoryNextCursor,
+  codingPlanQuotaPeriodLabelKey,
   codingPlanStatusLabelKey,
   type CodingPlanSubscription,
+  type CodingPlanSubscriptionDetail,
+  type CodingPlanUsage,
+  deriveCodingPlanBillingHistoryViewState,
+  deriveCodingPlanDetailState,
   deriveCodingPlansListState,
+  deriveCodingPlanUsageState,
   getCodingPlanBillingDate,
   getCodingPlanDisplayStatus,
+  getCodingPlanQuotaDepletion,
+  getCodingPlanQuotaRemainingPercent,
+  isCodingPlanQuotaLow,
+  LOW_QUOTA_REMAINING_PERCENT_THRESHOLD,
   partitionCodingPlanSubscriptions,
 } from './coding-plans';
 
@@ -325,5 +338,178 @@ describe('deriveCodingPlansListState', () => {
     );
     expect(codingPlanAttentionNoteKey('active')).toBeNull();
     expect(codingPlanAttentionNoteKey('canceled')).toBeNull();
+  });
+});
+
+function usage(overrides: Partial<CodingPlanUsage> = {}): CodingPlanUsage {
+  return {
+    schemaVersion: 1,
+    fetchedAt: '2026-01-15T12:00:00.000Z',
+    subscription: {
+      id: 'sub-active',
+      planId: 'minimax-token-plan-plus',
+      planName: 'Token Plan Plus',
+      providerId: 'minimax',
+      providerName: 'MiniMax',
+      windows: [
+        {
+          id: 'hourly',
+          remainingPercent: 40,
+          resetsAt: '2026-01-15T17:00:00.000Z',
+          period: { unit: 'hour', value: 5 },
+        },
+      ],
+    },
+    ...overrides,
+  };
+}
+
+describe('Coding Plan quota helpers', () => {
+  it('treats a remaining percentage at or below ten percent as low', () => {
+    expect(LOW_QUOTA_REMAINING_PERCENT_THRESHOLD).toBe(10);
+    expect(isCodingPlanQuotaLow(10)).toBe(true);
+    expect(isCodingPlanQuotaLow(10.01)).toBe(false);
+    expect(isCodingPlanQuotaLow(0)).toBe(true);
+    expect(isCodingPlanQuotaLow(100)).toBe(false);
+  });
+
+  it('clamps quota depletion to the zero-to-hundred bar range', () => {
+    expect(getCodingPlanQuotaDepletion(40)).toBe(60);
+    expect(getCodingPlanQuotaDepletion(100)).toBe(0);
+    expect(getCodingPlanQuotaDepletion(0)).toBe(100);
+    expect(getCodingPlanQuotaDepletion(135)).toBe(0);
+    expect(getCodingPlanQuotaDepletion(-25)).toBe(100);
+  });
+
+  it('clamps quota remaining percentage to the zero-to-hundred bar range', () => {
+    expect(getCodingPlanQuotaRemainingPercent(40)).toBe(40);
+    expect(getCodingPlanQuotaRemainingPercent(100)).toBe(100);
+    expect(getCodingPlanQuotaRemainingPercent(0)).toBe(0);
+    expect(getCodingPlanQuotaRemainingPercent(135)).toBe(100);
+    expect(getCodingPlanQuotaRemainingPercent(-25)).toBe(0);
+  });
+
+  it('maps each quota period unit to its label key', () => {
+    expect(codingPlanQuotaPeriodLabelKey('hour')).toBe('codingPlans.quotaPeriodHour');
+    expect(codingPlanQuotaPeriodLabelKey('day')).toBe('codingPlans.quotaPeriodDay');
+    expect(codingPlanQuotaPeriodLabelKey('week')).toBe('codingPlans.quotaPeriodWeek');
+    expect(codingPlanQuotaPeriodLabelKey('month')).toBe('codingPlans.quotaPeriodMonth');
+  });
+});
+
+describe('codingPlanBillingHistoryNextCursor', () => {
+  function page(overrides: Partial<CodingPlanBillingHistory> = {}): CodingPlanBillingHistory {
+    return {
+      entries: [
+        {
+          kind: 'credits',
+          id: 'entry-1',
+          date: '2026-01-01T12:00:00.000Z',
+          amountMicrodollars: 20_000_000,
+          description: 'Coding plan: MiniMax Token Plan Plus',
+        },
+      ],
+      hasMore: true,
+      cursor: '25',
+      ...overrides,
+    };
+  }
+
+  it('returns the cursor only while more rows exist', () => {
+    expect(codingPlanBillingHistoryNextCursor(page())).toBe('25');
+    expect(codingPlanBillingHistoryNextCursor(page({ hasMore: false }))).toBeUndefined();
+    expect(codingPlanBillingHistoryNextCursor(page({ cursor: null }))).toBeUndefined();
+  });
+});
+
+describe('deriveCodingPlanDetailState', () => {
+  it('derives loading, error, and ready states', () => {
+    const detail: CodingPlanSubscriptionDetail = subscription();
+    expect(deriveCodingPlanDetailState({ isPending: true, data: undefined })).toEqual({
+      kind: 'loading',
+    });
+    expect(deriveCodingPlanDetailState({ isPending: false, data: undefined })).toEqual({
+      kind: 'error',
+    });
+    expect(deriveCodingPlanDetailState({ isPending: false, data: detail })).toEqual({
+      kind: 'ready',
+      subscription: detail,
+    });
+  });
+});
+
+describe('deriveCodingPlanUsageState', () => {
+  it('derives loading, error, and ready states', () => {
+    const quota = usage();
+    expect(deriveCodingPlanUsageState({ isPending: true, data: undefined })).toEqual({
+      kind: 'loading',
+    });
+    expect(deriveCodingPlanUsageState({ isPending: false, data: undefined })).toEqual({
+      kind: 'error',
+    });
+    expect(deriveCodingPlanUsageState({ isPending: false, data: quota })).toEqual({
+      kind: 'ready',
+      usage: quota,
+    });
+  });
+});
+
+describe('deriveCodingPlanBillingHistoryViewState', () => {
+  const entries: CodingPlanBillingHistory['entries'] = [
+    {
+      kind: 'credits',
+      id: 'entry-1',
+      date: '2026-01-01T12:00:00.000Z',
+      amountMicrodollars: 20_000_000,
+      description: 'Coding plan: MiniMax Token Plan Plus',
+    },
+  ];
+
+  it('derives loading, error, empty, and rows states', () => {
+    expect(
+      deriveCodingPlanBillingHistoryViewState({
+        isPending: true,
+        isError: false,
+        entries: [],
+        hasMore: false,
+        cursor: null,
+      })
+    ).toEqual({ kind: 'loading' });
+    expect(
+      deriveCodingPlanBillingHistoryViewState({
+        isPending: false,
+        isError: true,
+        entries: [],
+        hasMore: false,
+        cursor: null,
+      })
+    ).toEqual({ kind: 'error' });
+    expect(
+      deriveCodingPlanBillingHistoryViewState({
+        isPending: false,
+        isError: false,
+        entries: [],
+        hasMore: false,
+        cursor: null,
+      })
+    ).toEqual({ kind: 'empty' });
+    expect(
+      deriveCodingPlanBillingHistoryViewState({
+        isPending: false,
+        isError: false,
+        entries,
+        hasMore: true,
+        cursor: '1',
+        loadingMore: true,
+        loadMoreFailed: true,
+      })
+    ).toEqual({
+      kind: 'rows',
+      entries,
+      hasMore: true,
+      cursor: '1',
+      loadingMore: true,
+      loadMoreFailed: true,
+    });
   });
 });

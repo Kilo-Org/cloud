@@ -228,7 +228,7 @@ jobs:
             if [[ "$base" == superseded ]]; then
               emit "A newer push already started an index write; skipping this run." false
             elif [ -z "$base" ]; then
-              base=$(git hash-object -w -t tree /dev/null)
+              emit "No reliable admitted receipt; rebuilding the catalog index." true
             elif [[ ! "$base" =~ ^[0-9a-f]{40}$ ]]; then
               echo '::error::Invalid catalog writer SHA' >&2
               exit 1
@@ -241,10 +241,15 @@ jobs:
             *[!0]*) ;;
             *) emit "Push base SHA is all zeros; failing closed and upserting the catalog index." true ;;
           esac
-          if ! git rev-parse --verify "${base}^{tree}" > /dev/null 2>&1; then
-            depth=()
-            if [[ "$GITHUB_JOB" == catalog-detect ]]; then depth=(--depth=1); fi
-            git fetch --no-tags --filter=blob:none "${depth[@]}" origin "$base" > /dev/null 2>&1 \
+          # Resolving a missing SHA in a partial clone triggers an unbounded
+          # lazy fetch. Check the shallow chain before resolving the base.
+          if [[ "$GITHUB_JOB" == catalog-detect ]]; then
+            if ! git rev-list --first-parent --max-count=2 HEAD | grep -Fxq "$base"; then
+              git fetch --no-tags --filter=blob:none --depth=1 origin "$base" >/dev/null 2>&1 ||
+                emit "Could not fetch the index receipt; rebuilding." true
+            fi
+          elif ! git rev-parse --verify "${base}^{tree}" > /dev/null 2>&1; then
+            git fetch --no-tags --filter=blob:none origin "$base" > /dev/null 2>&1 \
               || emit "Could not fetch push base $base; failing closed and upserting the catalog index." true
             git rev-parse --verify "${base}^{commit}" > /dev/null 2>&1 \
               || emit "Push base $base is unreachable; failing closed and upserting the catalog index." true
@@ -260,11 +265,14 @@ jobs:
                 local chain
                 chain=$(git rev-list --first-parent --max-count=31 HEAD) && grep -Fxq "$base" <<< "$chain"
               }
-              if ! covers_base && [[ "$GITHUB_JOB" == catalog-detect ]]; then
-                git fetch --no-tags --filter=blob:none --depth=31 origin "$GITHUB_SHA" >/dev/null 2>&1 ||
+              if ! covers_base; then
+                if [[ "$GITHUB_JOB" != catalog-detect ]] ||
+                  ! git fetch --no-tags --filter=blob:none --depth=31 origin "$GITHUB_SHA" >/dev/null 2>&1 ||
+                  ! covers_base; then
                   emit "Could not read the receipt interval; rebuilding." true
+                fi
               fi
-              if ! covers_base || ! touched=$(git rev-list --first-parent --max-count=1 "$base..HEAD" -- "${inputs[@]}") || [[ -n "$touched" ]]; then
+              if ! touched=$(git rev-list --first-parent --max-count=1 "$base..HEAD" -- "${inputs[@]}") || [[ -n "$touched" ]]; then
                 emit "Index inputs changed or history is incomplete since the last write; rebuilding." true
               fi
             fi

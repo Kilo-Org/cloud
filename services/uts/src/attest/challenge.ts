@@ -19,7 +19,8 @@ import type { ClientAttesters } from './client-attestation';
 
 export const ATTESTATION_CHALLENGE_BUCKET_SECONDS = 300;
 const DOMAIN = 'uts-client-attestation-challenge-v1';
-const CHALLENGE_PATTERN = /^([0-9]{1,12})\.([A-Za-z0-9_-]{22})\.([A-Za-z0-9_-]{43})$/;
+const CHALLENGE_PATTERN =
+  /^(0|[1-9][0-9]{0,11})\.([A-Za-z0-9_-]{21}[AQgw])\.([A-Za-z0-9_-]{42}[AEIMQUYcgkosw048])$/;
 
 async function tagOf(key: CryptoKey, bucket: number, salt: string): Promise<Uint8Array> {
   const message = new TextEncoder().encode(`${DOMAIN}\n${bucket}\n${salt}`);

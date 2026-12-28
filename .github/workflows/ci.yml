@@ -11,7 +11,7 @@ on:
 # Under the enforcing deploy gate, main pushes share one group instead: one
 # full run executes and only the newest pending push waits.
 concurrency:
-  group: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud' && github.workflow_ref == 'Kilo-Org/cloud/.github/workflows/ci.yml@refs/heads/main' && vars.CI_DEPLOY_GATE == 'enforce' && 'ci-main-deploy-gate' || format('{0}-{1}', github.workflow, github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id) }}
+  group: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud' && github.workflow_ref == 'Kilo-Org/cloud/.github/workflows/ci.yml@refs/heads/main' && vars.CI_DEPLOY_GATE == 'enforce' && github.run_attempt == '1' && 'ci-main-deploy-gate' || format('{0}-{1}', github.workflow, github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -563,6 +563,22 @@ jobs:
             ))' <<< "$matrix")
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
 
+      # A re-run of a superseded main push must not select, migrate or gate: only
+      # the run for the current tip of main may carry the full mode.
+      - name: Refuse a stale full-mode re-run
+        if: ${{ env.FORCE_FULL == 'true' && github.run_attempt != '1' }}
+        run: |
+          set -euo pipefail
+          tip=$(timeout 30 git ls-remote origin refs/heads/main | cut -f1)
+          if [ -z "$tip" ]; then
+            echo "::error::could not read the tip of main for this re-run" >&2
+            exit 1
+          fi
+          if [ "$tip" != "$GITHUB_SHA" ]; then
+            echo "::error::stale re-run: this run is for $GITHUB_SHA but main is at $tip; re-run the newest main push instead" >&2
+            exit 1
+          fi
+
       - name: Compute full inventory in shadow
         if: ${{ vars.CI_DEPLOY_GATE != '' }}
         continue-on-error: true
@@ -598,6 +614,7 @@ jobs:
           SELECTED_DB_SUITES: ${{ steps.affected.outputs.test_scripts_db_suites }}
           SELECTED_AGENT_ROWS: ${{ steps.cloud_agent.outputs.rows }}
           SELECTED_WORKSPACES: ${{ steps.workspaces.outputs.matrix }}
+          FIREWALL_CONFIGURED: ${{ vars.VERCEL_FIREWALL_PR_OIDC_POLICY_ID != '' }}
         run: timeout 30 node scripts/ci/full-inventory.mjs
 
   # The workflow wiring suites and the checks that read the workflows. No job
@@ -3399,12 +3416,12 @@ jobs:
   uts-migrations-gated:
     name: uts-migrations
     needs: [changes, full-tests]
-    if: ${{ !cancelled() && needs.changes.outputs.force_full == 'true' && needs.full-tests.result == 'success' }}
+    if: ${{ !cancelled() && needs.changes.outputs.force_full == 'true' && needs.full-tests.result == 'success' && needs.full-tests.outputs.attempt == github.run_attempt }}
     permissions:
       contents: read
       actions: read
       id-token: write
-    uses: $/.github/workflows/uts-production-migrations.yml
+    uses: ./.github/workflows/uts-production-migrations.yml
 
   # The full mode owns the mobile and extension suites; their own main push runs
   # stand down while the deploy gate enforces.
@@ -3471,6 +3488,8 @@ jobs:
     permissions:
       contents: read
       actions: read
+    outputs:
+      attempt: ${{ steps.verdict.outputs.attempt }}
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
@@ -3493,9 +3512,13 @@ jobs:
         run: pnpm --filter kilocode-monorepo install --frozen-lockfile --ignore-scripts
 
       - name: Enforce deploy gate v1
+        id: verdict
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: node scripts/ci/full-verdict.mjs --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --tree "$(git rev-parse 'HEAD^{tree}')" --mode enforce --mobile-qualifier 'mobile-full' --extension-qualifier 'extension-full'
+          FIREWALL_CONFIGURED: ${{ vars.VERCEL_FIREWALL_PR_OIDC_POLICY_ID != '' }}
+        run: |
+          node scripts/ci/full-verdict.mjs --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --tree "$(git rev-parse 'HEAD^{tree}')" --mode enforce --mobile-qualifier 'mobile-full' --extension-qualifier 'extension-full' --firewall-configured "$FIREWALL_CONFIGURED"
+          echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
 
   # Production readers require this job and its versioned step in the same attempt.
   deploy-gate:
@@ -3507,11 +3530,13 @@ jobs:
     steps:
       - name: Enforce deploy gate v1
         env:
+          CHANGES: ${{ needs.changes.result }}
           FULL_TESTS: ${{ needs.full-tests.result }}
+          FULL_TESTS_ATTEMPT: ${{ needs.full-tests.outputs.attempt }}
           MIGRATIONS: ${{ needs.uts-migrations-gated.result }}
         run: |
-          echo "full-tests=$FULL_TESTS uts-migrations=$MIGRATIONS"
-          [ "$FULL_TESTS" = success ] && [ "$MIGRATIONS" = success ]
+          echo "changes=$CHANGES full-tests=$FULL_TESTS (attempt $FULL_TESTS_ATTEMPT of $GITHUB_RUN_ATTEMPT) uts-migrations=$MIGRATIONS"
+          [ "$CHANGES" = success ] && [ "$FULL_TESTS" = success ] && [ "$FULL_TESTS_ATTEMPT" = "$GITHUB_RUN_ATTEMPT" ] && [ "$MIGRATIONS" = success ]
 
   # The UTS identity-store suites need a Postgres 17.12 server with password
   # authentication; the `test (cloudflare-uts)` row of workspace-tests runs only

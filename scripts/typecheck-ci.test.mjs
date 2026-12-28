@@ -6465,6 +6465,7 @@ const gateContext = ({
   ref = 'refs/heads/main',
   repository = 'Kilo-Org/cloud',
   workflowRef = canonicalCi,
+  runAttempt = '1',
   results = {},
   steps = {},
   runner = 'kwf-spot-7',
@@ -6479,6 +6480,7 @@ const gateContext = ({
       repository,
       workflow_ref: workflowRef,
       run_id: 42,
+      run_attempt: runAttempt,
       event: {
         pull_request: {
           number: 7,
@@ -6535,6 +6537,11 @@ test('the full mode is the canonical main push under the enforcing gate and noth
 test('main pushes share one queueing group only under the enforcing gate', () => {
   const { group, 'cancel-in-progress': cancel } = workflows['ci.yml'].concurrency;
   assert.equal(renderGha(group, enforcing()), 'ci-main-deploy-gate');
+  assert.equal(
+    renderGha(group, enforcing({ runAttempt: '2' })),
+    'CI-42',
+    'a re-run cannot join the coalescing group and replace the pending push'
+  );
   assert.equal(evaluateTemplate(cancel, enforcing()), false);
   for (const run of otherRuns) {
     const context = gateContext(run);
@@ -6787,7 +6794,7 @@ test('production migrations and the deploy gate wait for a complete-green verdic
   assert.match(verdict.if, /always\(\)/);
   assert.equal(
     verdict.steps.at(-1).run.trim().split('\n').at(-1),
-    `node scripts/ci/full-verdict.mjs --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --tree "$(git rev-parse 'HEAD^{tree}')" --mode enforce --mobile-qualifier 'mobile-full' --extension-qualifier 'extension-full'`
+    `node scripts/ci/full-verdict.mjs --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --tree "$(git rev-parse 'HEAD^{tree}')" --mode enforce --mobile-qualifier 'mobile-full' --extension-qualifier 'extension-full' --firewall-configured "$FIREWALL_CONFIGURED"`
   );
   assert.ok(verdict.steps.every(step => step['continue-on-error'] === undefined));
 
@@ -6808,25 +6815,89 @@ test('production migrations and the deploy gate wait for a complete-green verdic
     const named = (job.steps ?? []).filter(step => step.name === 'Enforce deploy gate v1').length;
     assert.equal(named, jobName === 'full-tests' || jobName === 'deploy-gate' ? 1 : 0, jobName);
   }
-  const outcomes = ['success', 'failure', 'cancelled', 'skipped', ''];
-  for (const tests of outcomes) {
-    for (const migrations of outcomes) {
-      const context = enforcing({
-        results: { 'full-tests': tests, 'uts-migrations-gated': migrations },
-      });
-      const env = Object.fromEntries(
-        Object.entries(gate.steps[0].env).map(([key, value]) => [key, renderGha(value, context)])
-      );
-      const { status } = spawnSync('bash', ['-e', '-c', gate.steps[0].run], {
-        env: { PATH: process.env.PATH, ...env },
-      });
-      assert.equal(
-        status === 0,
-        tests === 'success' && migrations === 'success',
-        `full-tests ${tests}, migrations ${migrations}`
-      );
+  assert.equal(verdict.outputs.attempt, '${{ steps.verdict.outputs.attempt }}');
+  assert.equal(
+    verdict.steps.at(-1).env.FIREWALL_CONFIGURED,
+    "${{ vars.VERCEL_FIREWALL_PR_OIDC_POLICY_ID != '' }}"
+  );
+  const attemptContext = attempt => {
+    const context = enforcing({ results: { 'full-tests': 'success' } });
+    context.needs['full-tests'] = { result: 'success', outputs: { attempt } };
+    return context;
+  };
+  assert.equal(evaluateStepCondition(gated.if, attemptContext('1')), true);
+  for (const attempt of ['0', '', '2']) {
+    assert.equal(
+      evaluateStepCondition(gated.if, attemptContext(attempt)),
+      false,
+      `a verdict from attempt ${attempt || 'none'} cannot migrate attempt 1`
+    );
+  }
+  const stale = ciJobs.changes.steps.find(
+    step => step.name === 'Refuse a stale full-mode re-run'
+  );
+  assert.ok(stale, 'the changes job refuses stale re-runs');
+  assert.equal(evaluateStepCondition(stale.if, enforcing()), false, 'a first attempt is never stale');
+  assert.equal(evaluateStepCondition(stale.if, enforcing({ runAttempt: '2' })), true);
+  for (const run of otherRuns) {
+    assert.equal(evaluateStepCondition(stale.if, gateContext({ ...run, runAttempt: '2' })), false);
+  }
+  {
+    const root = mkdtempSync(join(tmpdir(), 'ci-stale-rerun-'));
+    try {
+      const git = (args, cwd) => spawnSync('git', args, { cwd, encoding: 'utf8' });
+      git(['init', '--bare', '-q', 'origin.git'], root);
+      git(['init', '-q', 'work'], root);
+      const work = join(root, 'work');
+      git(['remote', 'add', 'origin', join(root, 'origin.git')], work);
+      git(['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'one'], work);
+      const old = git(['rev-parse', 'HEAD'], work).stdout.trim();
+      git(['push', '-q', 'origin', 'HEAD:main'], work);
+      const runStale = sha =>
+        spawnSync('bash', ['-e', '-c', stale.run], {
+          cwd: work,
+          encoding: 'utf8',
+          env: { PATH: process.env.PATH, GITHUB_SHA: sha },
+        });
+      assert.equal(runStale(old).status, 0, 'a re-run of the tip still runs');
+      git(['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'two'], work);
+      git(['push', '-q', 'origin', 'HEAD:main'], work);
+      const refused = runStale(old);
+      assert.notEqual(refused.status, 0, 'a re-run behind the tip stands down');
+      assert.match(refused.stderr, /stale re-run/);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
     }
   }
+  const outcomes = ['success', 'failure', 'cancelled', 'skipped', ''];
+  for (const changesResult of ['success', 'failure']) {
+    for (const tests of outcomes) {
+      for (const migrations of outcomes) {
+        for (const attempt of ['1', '0', '']) {
+          const context = enforcing({
+            results: { 'full-tests': tests, 'uts-migrations-gated': migrations },
+          });
+          context.needs.changes = { result: changesResult, outputs: { force_full: 'true' } };
+          context.needs['full-tests'].outputs = { attempt };
+          const env = Object.fromEntries(
+            Object.entries(gate.steps[0].env).map(([key, value]) => [key, renderGha(value, context)])
+          );
+          const { status } = spawnSync('bash', ['-e', '-c', gate.steps[0].run], {
+            env: { PATH: process.env.PATH, GITHUB_RUN_ATTEMPT: '1', ...env },
+          });
+          assert.equal(
+            status === 0,
+            changesResult === 'success' &&
+              tests === 'success' &&
+              attempt === '1' &&
+              migrations === 'success',
+            `changes ${changesResult}, full-tests ${tests} (attempt ${attempt}), migrations ${migrations}`
+          );
+        }
+      }
+    }
+  }
+
 });
 
 test('the detector steps select exactly the full inventory in the full mode', () => {

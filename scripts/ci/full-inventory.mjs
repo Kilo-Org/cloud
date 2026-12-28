@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { execFileSync } from 'node:child_process';
+import { appendFileSync } from 'node:fs';
 
 import { fullSelection, selectGroups } from '../affected-workspaces.mjs';
 import { isMainModule } from '../validate.mjs';
@@ -569,6 +570,12 @@ export function runFullInventory({
   }
   if (duplicates.length > 0) {
     failures.push(`full inventory has duplicate ownership: ${duplicates.join(', ')}`);
+  }
+  if (env.FIREWALL_CONFIGURED === 'false' && env.GITHUB_STEP_SUMMARY) {
+    appendFileSync(
+      env.GITHUB_STEP_SUMMARY,
+      'Firewall check not configured: vercel-firewall-rules is excluded from the full inventory.\n'
+    );
   }
   if (full) {
     const drift = selectionProblems(inventory, env);

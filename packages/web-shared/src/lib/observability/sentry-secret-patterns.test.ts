@@ -517,8 +517,7 @@ describe('redactSecretValues', () => {
   // sample is the minimum over RUNS repetitions, with the three spans interleaved per
   // round: load and GC only ever add CPU time to a sample, so the minimum is
   // the cleanest span, and no span is measured in a different load window
-  // from the others. The growth exponent restates the growth ratio in
-  // size-invariant form (linear is 1, quadratic is 2) from the same samples.
+  // from the others.
   // Transformation is asserted separately below: exact marker counts, byte
   // identity for near misses, and a fixed point — a second pass over
   // already-redacted text finds nothing new, which is what nested error
@@ -527,7 +526,6 @@ describe('redactSecretValues', () => {
   const SIZE_FACTOR = 16;
   const MAX_GROWTH_RATIO = 4;
   const MAX_COST_RATIO = 16;
-  const MAX_GROWTH_EXPONENT = 1.5;
   const RUNS = 5;
   const redactionTime = (input: string, count: number) => {
     const started = process.cpuUsage();
@@ -661,9 +659,6 @@ describe('redactSecretValues', () => {
     }
     expect(minLarge / Math.max(1, minSmall)).toBeLessThan(MAX_GROWTH_RATIO);
     expect(minLarge / Math.max(1, minPlain)).toBeLessThan(MAX_COST_RATIO);
-    const exponent =
-      Math.log(minLarge / Math.max(1, minSmall / SIZE_FACTOR)) / Math.log(SIZE_FACTOR);
-    expect(exponent).toBeLessThan(MAX_GROWTH_EXPONENT);
   });
 });
 

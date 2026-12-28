@@ -4,6 +4,7 @@ import {
   workerSecretsFor,
   type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
+import { WORKER_SECRET_CONTRACTS } from '@kilocode/sts-contracts';
 import type { KiloClawEnv } from './types';
 
 export async function readNextAuthSecret(
@@ -18,7 +19,7 @@ export async function readNextAuthSecret(
   );
   // An older broker can serve an empty bundle. Never downgrade on a failed read.
   const { values } = await workerSecretsFor(env.STS, { brokerProof }).getMany(
-    ['NEXTAUTH_SECRET'],
+    WORKER_SECRET_CONTRACTS.kiloclaw.baseSecrets,
     ctx
   );
   return values.NEXTAUTH_SECRET ?? env.NEXTAUTH_SECRET;

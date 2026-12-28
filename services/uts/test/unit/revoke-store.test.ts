@@ -20,6 +20,8 @@ import {
   SUBJECT_REVOCATION_RETENTION_MINUTES,
 } from '../../src/subjects/revocation-cutoff';
 import {
+  SSF_REVOKE_OPERATIONS,
+  SSF_SESSION_OPERATIONS,
   SSF_SIGNAL,
   applySubjectOperation,
   botKeyStopsAt,
@@ -1081,7 +1083,9 @@ describe('SSF subject operations', () => {
   }
 
   it('admits only revoke and session-ending operations under workload ssf with reason ssf_signal', () => {
-    for (const operation of ['revoke', 'end-browser-sessions', 'end-device-sessions'] as const) {
+    expect(SSF_REVOKE_OPERATIONS).toEqual(['revoke']);
+    expect(SSF_SESSION_OPERATIONS).toEqual(['end-browser-sessions', 'end-device-sessions']);
+    for (const operation of [...SSF_REVOKE_OPERATIONS, ...SSF_SESSION_OPERATIONS]) {
       expect(operationAllowed(operationInput({ operation }))).toBe(true);
     }
     expect(operationAllowed(operationInput({ operation: 'unblock' }))).toBe(false);

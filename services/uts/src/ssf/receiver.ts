@@ -8,7 +8,11 @@ import { jsonResponse } from '../responses';
 import type { FeedPublish } from '../revocation/publish';
 import { anonymousWriter, requestNetwork } from '../signin/network';
 import { RETRY_AFTER_SECONDS } from '../subjects/operations';
-import { SSF_SIGNAL } from '../subjects/revoke-store';
+import {
+  SSF_REVOKE_OPERATIONS,
+  SSF_SESSION_OPERATIONS,
+  SSF_SIGNAL,
+} from '../subjects/revoke-store';
 import type { OperationInput, OperationRow } from '../subjects/store';
 import { peekWindowRetryAfter, type Window, windowRetryAfter } from '../windows';
 import type { SsfTransmitter } from './config';
@@ -57,8 +61,6 @@ const MAX_SET_BYTES = 64 * 1024;
  * brings no fresh keys (it is cooling down or failed), though it answers `503`.
  */
 const REFUSALS_PER_MINUTE = 30;
-const SESSION_OPERATIONS = ['end-browser-sessions', 'end-device-sessions'] as const;
-const REVOKE_OPERATIONS = ['revoke'] as const;
 
 /** How a subject names its accounts: a provider subject, or a lower-case verified address. */
 export type SubjectLookup = { kind: 'provider_subject' | 'email'; value: string };
@@ -165,53 +167,59 @@ const INVALID: Action = { kind: 'invalid' };
  * credential set. A new credential, a raised level, a compliant device, `phone_number` identifier
  * changes, the stream verification event, and any other event type are accepted and change nothing.
  */
-function actionOf({ eventType, event, subId }: VerifiedSet): Action {
-  switch (eventType) {
-    case CAEP_SESSION_REVOKED:
-      return END_SESSIONS;
-    case CAEP_CREDENTIAL_CHANGE: {
-      const parsed = CredentialChangeSchema.safeParse(event);
-      if (!parsed.success) return INVALID;
-      return parsed.data.change_type === 'create'
-        ? { kind: 'ignore', why: 'credential_created' }
-        : REVOKE;
-    }
-    case CAEP_ASSURANCE_LEVEL_CHANGE: {
-      const parsed = AssuranceLevelChangeSchema.safeParse(event);
-      if (!parsed.success) return INVALID;
-      return parsed.data.change_direction === 'decrease'
-        ? END_SESSIONS
-        : { kind: 'ignore', why: 'assurance_not_lowered' };
-    }
-    case CAEP_DEVICE_COMPLIANCE_CHANGE: {
-      const parsed = DeviceComplianceChangeSchema.safeParse(event);
-      if (!parsed.success) return INVALID;
-      return parsed.data.current_status === 'not-compliant'
-        ? END_SESSIONS
-        : { kind: 'ignore', why: 'device_compliant' };
-    }
-    case CAEP_TOKEN_CLAIMS_CHANGE:
-      return TokenClaimsChangeSchema.safeParse(event).success ? END_SESSIONS : INVALID;
-    case RISC_ACCOUNT_DISABLED:
-    case RISC_ACCOUNT_PURGED:
-    case RISC_ACCOUNT_CREDENTIAL_CHANGE_REQUIRED:
-      return RiscOptionalReasonSchema.safeParse(event).success ? REVOKE : INVALID;
-    case RISC_SESSIONS_REVOKED:
-      return RiscOptionalReasonSchema.safeParse(event).success ? END_SESSIONS : INVALID;
-    case RISC_IDENTIFIER_CHANGED:
-      if (!RiscIdentifierChangedSchema.safeParse(event).success) return INVALID;
-      // RISC 1.0 §2.5 permits `phone_number` subjects; UTS only indexes email/provider subjects, so
-      // accept and ignore phone_number subjects with 202 instead of answering 400 invalid_request.
-      return PhoneNumberSubjectSchema.safeParse(subId).success
-        ? { kind: 'ignore', why: 'unsupported_subject_format' }
-        : REVOKE;
-    case SSF_VERIFICATION:
-      return VerificationSchema.safeParse(event).success
-        ? { kind: 'ignore', why: 'verification' }
-        : INVALID;
-    default:
-      return { kind: 'ignore', why: 'unsupported_event' };
+type EventHandler = (set: VerifiedSet) => Action;
+
+const riscRevoke =
+  (action: Action): EventHandler =>
+  ({ event }) =>
+    RiscOptionalReasonSchema.safeParse(event).success ? action : INVALID;
+
+const EVENT_HANDLERS: Record<string, EventHandler> = {
+  [CAEP_SESSION_REVOKED]: () => END_SESSIONS,
+  [CAEP_CREDENTIAL_CHANGE]: ({ event }) => {
+    const parsed = CredentialChangeSchema.safeParse(event);
+    if (!parsed.success) return INVALID;
+    return parsed.data.change_type === 'create'
+      ? { kind: 'ignore', why: 'credential_created' }
+      : REVOKE;
+  },
+  [CAEP_ASSURANCE_LEVEL_CHANGE]: ({ event }) => {
+    const parsed = AssuranceLevelChangeSchema.safeParse(event);
+    if (!parsed.success) return INVALID;
+    return parsed.data.change_direction === 'decrease'
+      ? END_SESSIONS
+      : { kind: 'ignore', why: 'assurance_not_lowered' };
+  },
+  [CAEP_DEVICE_COMPLIANCE_CHANGE]: ({ event }) => {
+    const parsed = DeviceComplianceChangeSchema.safeParse(event);
+    if (!parsed.success) return INVALID;
+    return parsed.data.current_status === 'not-compliant'
+      ? END_SESSIONS
+      : { kind: 'ignore', why: 'device_compliant' };
+  },
+  [CAEP_TOKEN_CLAIMS_CHANGE]: ({ event }) =>
+    TokenClaimsChangeSchema.safeParse(event).success ? END_SESSIONS : INVALID,
+  [RISC_ACCOUNT_DISABLED]: riscRevoke(REVOKE),
+  [RISC_ACCOUNT_PURGED]: riscRevoke(REVOKE),
+  [RISC_ACCOUNT_CREDENTIAL_CHANGE_REQUIRED]: riscRevoke(REVOKE),
+  [RISC_SESSIONS_REVOKED]: riscRevoke(END_SESSIONS),
+  [RISC_IDENTIFIER_CHANGED]: ({ event, subId }) => {
+    if (!RiscIdentifierChangedSchema.safeParse(event).success) return INVALID;
+    // RISC 1.0 §2.5 permits `phone_number` subjects; UTS only indexes email/provider subjects, so
+    // accept and ignore phone_number subjects with 202 instead of answering 400 invalid_request.
+    return PhoneNumberSubjectSchema.safeParse(subId).success
+      ? { kind: 'ignore', why: 'unsupported_subject_format' }
+      : REVOKE;
+  },
+  [SSF_VERIFICATION]: ({ event }) =>
+    VerificationSchema.safeParse(event).success ? { kind: 'ignore', why: 'verification' } : INVALID,
+};
+
+function actionOf(set: VerifiedSet): Action {
+  if (!Object.hasOwn(EVENT_HANDLERS, set.eventType)) {
+    return { kind: 'ignore', why: 'unsupported_event' };
   }
+  return EVENT_HANDLERS[set.eventType](set);
 }
 
 function normalizedIssuer(raw: string): string | null {
@@ -325,7 +333,7 @@ async function applyEvent(
     const entries = rows.flatMap(row => ('feedEntries' in row ? row.feedEntries : []));
     if ((await store.publish(entries)) === 'unpublished') return unavailable();
     log({
-      outcome: operations === REVOKE_OPERATIONS ? 'subject_revoked' : 'sessions_ended',
+      outcome: operations === SSF_REVOKE_OPERATIONS ? 'subject_revoked' : 'sessions_ended',
       eventType: set.eventType,
       issuer: transmitter.issuer,
       accounts: accounts.length,
@@ -430,9 +438,9 @@ async function receiveSet(request: Request, deps: SsfDeps, refuse: () => void): 
       log({ outcome: 'ignored', why: action.why, eventType: verified.set.eventType });
       return accepted();
     case 'revoke':
-      return applyEvent(verified.set, transmitter, deps, REVOKE_OPERATIONS);
+      return applyEvent(verified.set, transmitter, deps, SSF_REVOKE_OPERATIONS);
     case 'end_sessions':
-      return applyEvent(verified.set, transmitter, deps, SESSION_OPERATIONS);
+      return applyEvent(verified.set, transmitter, deps, SSF_SESSION_OPERATIONS);
   }
 }
 
@@ -447,17 +455,6 @@ export function ssfReceiverMetadata(issuer: string) {
     audience: issuer,
     delivery_methods_supported: [PUSH_DELIVERY_METHOD],
     delivery: { method: PUSH_DELIVERY_METHOD, endpoint_url: `${issuer}${SSF_EVENTS_PATH}` },
-    events_supported: [
-      CAEP_SESSION_REVOKED,
-      CAEP_CREDENTIAL_CHANGE,
-      CAEP_ASSURANCE_LEVEL_CHANGE,
-      CAEP_DEVICE_COMPLIANCE_CHANGE,
-      CAEP_TOKEN_CLAIMS_CHANGE,
-      RISC_ACCOUNT_DISABLED,
-      RISC_ACCOUNT_PURGED,
-      RISC_ACCOUNT_CREDENTIAL_CHANGE_REQUIRED,
-      RISC_IDENTIFIER_CHANGED,
-      SSF_VERIFICATION,
-    ],
+    events_supported: Object.keys(EVENT_HANDLERS),
   };
 }

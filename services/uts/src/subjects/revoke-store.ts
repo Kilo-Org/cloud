@@ -105,14 +105,16 @@ async function newFeedEntriesOfTransaction(
  */
 export const SSF_SIGNAL = { workload: 'ssf', reason: 'ssf_signal', actor: 'system:ssf' } as const;
 
+export const SSF_SESSION_OPERATIONS = ['end-browser-sessions', 'end-device-sessions'] as const;
+export const SSF_REVOKE_OPERATIONS = ['revoke'] as const;
+const SSF_OPERATIONS: ReadonlySet<string> = new Set([
+  ...SSF_REVOKE_OPERATIONS,
+  ...SSF_SESSION_OPERATIONS,
+]);
+
 export function operationAllowed({ workload, operation, reason }: OperationInput): boolean {
   if (workload !== SSF_SIGNAL.workload) return reasonAllowed(operation, reason);
-  return (
-    reason === SSF_SIGNAL.reason &&
-    (operation === 'revoke' ||
-      operation === 'end-browser-sessions' ||
-      operation === 'end-device-sessions')
-  );
+  return reason === SSF_SIGNAL.reason && SSF_OPERATIONS.has(operation);
 }
 
 const now = sql`now()`;

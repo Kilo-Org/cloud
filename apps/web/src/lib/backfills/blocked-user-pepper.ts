@@ -1,6 +1,6 @@
 import { and, count, isNotNull, isNull, sql } from 'drizzle-orm';
 import { kilocode_users } from '@kilocode/db';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { runUserBackfillBatch, type BackfillBatchResult } from '@/lib/backfills/batch';
 
 /**
@@ -20,7 +20,7 @@ export const blockedUserPepperBackfillCandidates = and(
 );
 
 export async function countMissingBlockedUserPeppers(): Promise<number> {
-  const [result] = await db
+  const [result] = await readDb
     .select({ count: count() })
     .from(kilocode_users)
     .where(blockedUserPepperBackfillCandidates);

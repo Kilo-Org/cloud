@@ -38,7 +38,7 @@ dynamic:
     scriptTags: { uts: 'b9f7077af4ae4addbe235d82385fe75f' }
     # uts.kiloapps.io is a Custom Domain, not a route pattern: the deploy attaches no route.
     intendedRoutes: []
-    ttlSeconds: 3600
+    ttlSeconds: 900
     maxActive: 1
     maxPerHour: 12
     maxPerRun: 2
